@@ -2,10 +2,19 @@ import { useState } from 'react';
 import { View, Text, Pressable, ActivityIndicator } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { Button, Input } from 'heroui-native';
+import {
+  Button,
+  Checkbox,
+  InputGroup,
+  Input,
+  Label,
+  TextField,
+  FieldError,
+} from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
+import { CaptchaWebView } from '@/components/CaptchaWebView';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -15,23 +24,47 @@ export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [remember, setRemember] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [captchaVisible, setCaptchaVisible] = useState(false);
 
-  const handleSignIn = async () => {
-    if (!email.trim() || !password.trim()) return;
+  // Called when the captcha WebView solves or is dismissed
+  const handleCaptcha = async (captchaParam: string | null) => {
+    setCaptchaVisible(false);
+    if (!captchaParam) {
+      setLoading(false);
+      return;
+    }
+    // Retry signin now WITH the captcha token
+    await doSignIn(captchaParam);
+  };
+
+  const doSignIn = async (captchaParam?: string) => {
     setLoading(true);
     setError(null);
     try {
-      const session = await api.signin({ email: email.trim(), password });
+      const session = await api.signin({
+        email: email.trim(),
+        password,
+        captcha_verify_param: captchaParam,
+      });
       await signInWithToken(session.token);
       router.replace('/');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign in failed');
+      const msg = err instanceof Error ? err.message : 'Sign in failed';
+      // If captcha is required, show the captcha modal
+      if (msg.toLowerCase().includes('captcha')) {
+        setCaptchaVisible(true);
+        return; // keep loading state — handleCaptcha will continue
+      }
+      setError(msg);
     } finally {
       setLoading(false);
     }
   };
+
+  const handleSignIn = () => doSignIn();
 
   const handleGuest = async () => {
     setLoading(true);
@@ -72,51 +105,70 @@ export default function LoginScreen() {
         <View className="w-16 h-16 rounded-2xl bg-accent items-center justify-center mb-4">
           <Text className="text-3xl font-bold text-accent-foreground">Z</Text>
         </View>
-        <Text className="text-2xl font-bold text-foreground">
-          Welcome back
-        </Text>
-        <Text className="text-sm text-muted mt-1">
-          Sign in to continue to Zai
-        </Text>
+        <Text className="text-2xl font-bold text-foreground">Welcome back</Text>
+        <Text className="text-sm text-muted mt-1">Sign in to continue to Zai</Text>
       </View>
 
       {/* Form */}
       <View className="gap-4">
-        <View>
-          <Text className="text-sm font-medium text-foreground mb-1.5">Email</Text>
-          <Input
-            value={email}
-            onChangeText={setEmail}
-            placeholder="you@example.com"
-            keyboardType="email-address"
-            autoCapitalize="none"
-            autoComplete="email"
-          />
-        </View>
+        {/* Email */}
+        <TextField isRequired>
+          <Label>Email</Label>
+          <InputGroup>
+            <InputGroup.Prefix isDecorative>
+              <Icon name="email-outline" size={18} color="#888" />
+            </InputGroup.Prefix>
+            <InputGroup.Input
+              value={email}
+              onChangeText={setEmail}
+              placeholder="you@example.com"
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoComplete="email"
+            />
+          </InputGroup>
+        </TextField>
 
-        <View>
-          <Text className="text-sm font-medium text-foreground mb-1.5">Password</Text>
-          <Input
-            value={password}
-            onChangeText={setPassword}
-            placeholder="••••••••"
-            secureTextEntry={!showPassword}
-            autoComplete="password"
-          />
-          <Pressable
-            onPress={() => setShowPassword(!showPassword)}
-            className="self-end mt-1.5"
-          >
-            <Text className="text-xs text-accent">
-              {showPassword ? 'Hide' : 'Show'} password
-            </Text>
+        {/* Password */}
+        <TextField isRequired>
+          <Label>Password</Label>
+          <InputGroup>
+            <InputGroup.Prefix isDecorative>
+              <Icon name="lock-outline" size={18} color="#888" />
+            </InputGroup.Prefix>
+            <InputGroup.Input
+              value={password}
+              onChangeText={setPassword}
+              placeholder="••••••••"
+              secureTextEntry={!showPassword}
+              autoComplete="password"
+            />
+            <InputGroup.Suffix>
+              <Pressable onPress={() => setShowPassword(!showPassword)}>
+                <Icon
+                  name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                  size={18}
+                  color="#888"
+                />
+              </Pressable>
+            </InputGroup.Suffix>
+          </InputGroup>
+        </TextField>
+
+        {/* Remember + Forgot */}
+        <View className="flex-row items-center justify-between">
+          <Checkbox isSelected={remember} onSelectedChange={setRemember}>
+            <Text className="text-sm text-foreground">Remember me</Text>
+          </Checkbox>
+          <Pressable>
+            <Text className="text-sm text-accent">Forgot password?</Text>
           </Pressable>
         </View>
 
-        {error && (
-          <Text className="text-sm text-danger">{error}</Text>
-        )}
+        {/* Error */}
+        {error && <Text className="text-sm text-danger">{error}</Text>}
 
+        {/* Sign in */}
         <Button
           variant="primary"
           size="lg"
@@ -133,13 +185,14 @@ export default function LoginScreen() {
           <View className="flex-1 h-px bg-border" />
         </View>
 
-        {/* OAuth buttons */}
+        {/* OAuth */}
         <View className="flex-row gap-3">
           <Button
             variant="outline"
             size="md"
             className="flex-1"
             onPress={() => handleOAuth('google')}
+            isDisabled={loading}
           >
             <Icon name="google" size={18} color="#fff" />
             <Text className="text-foreground ml-2">Google</Text>
@@ -149,13 +202,14 @@ export default function LoginScreen() {
             size="md"
             className="flex-1"
             onPress={() => handleOAuth('github')}
+            isDisabled={loading}
           >
             <Icon name="github" size={18} color="#fff" />
             <Text className="text-foreground ml-2">GitHub</Text>
           </Button>
         </View>
 
-        {/* Guest mode */}
+        {/* Guest */}
         <Button variant="ghost" size="md" onPress={handleGuest} isDisabled={loading}>
           Continue as guest
         </Button>
@@ -164,10 +218,13 @@ export default function LoginScreen() {
       {/* Footer */}
       <View className="flex-row justify-center mt-8">
         <Text className="text-sm text-muted">New to Zai? </Text>
-        <Pressable onPress={() => router.push('/signup')}>
+        <Pressable onPress={() => router.push('/(auth)/signup')}>
           <Text className="text-sm text-accent font-medium">Create account</Text>
         </Pressable>
       </View>
+
+      {/* CAPTCHA modal */}
+      <CaptchaWebView visible={captchaVisible} onClose={handleCaptcha} />
     </View>
   );
 }
