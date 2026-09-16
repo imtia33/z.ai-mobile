@@ -152,7 +152,9 @@ export default function LoginScreen() {
           {/* Remember + Forgot — ControlField wraps checkbox + label in a pressable area */}
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <ControlField isSelected={remember} onSelectedChange={setRemember} style={{ flex: 1 }}>
-              <Label style={{ fontSize: 14, color: textColor, flex: 1 }}>Remember me</Label>
+              <Label style={{ flex: 1 }}>
+                <Text style={{ fontSize: 14, color: textColor }}>Remember me</Text>
+              </Label>
               <ControlField.Indicator variant="checkbox" />
             </ControlField>
             <Pressable>

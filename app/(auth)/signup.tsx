@@ -129,10 +129,12 @@ export default function SignupScreen() {
 
           {/* Terms — ControlField wraps checkbox + label in a pressable area */}
           <ControlField isSelected={agreeTerms} onSelectedChange={setAgreeTerms}>
-            <Label style={{ fontSize: 14, color: mutedColor, flex: 1 }}>
-              I agree to the{' '}
-              <Text style={{ color: '#0d9fff' }}>Terms of Service</Text> and{' '}
-              <Text style={{ color: '#0d9fff' }}>Privacy Policy</Text>
+            <Label style={{ flex: 1 }}>
+              <Text style={{ fontSize: 14, color: mutedColor }}>
+                I agree to the{' '}
+                <Text style={{ color: '#0d9fff' }}>Terms of Service</Text> and{' '}
+                <Text style={{ color: '#0d9fff' }}>Privacy Policy</Text>
+              </Text>
             </Label>
             <ControlField.Indicator variant="checkbox" />
           </ControlField>
