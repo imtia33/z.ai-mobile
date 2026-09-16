@@ -136,11 +136,32 @@ async function request<T>(
   }
 
   if (!res.ok) {
-    const msg = (data as { detail?: string })?.detail || `HTTP ${res.status}`;
-    throw new Error(msg);
+    const rawMsg = (data as { detail?: string })?.detail || `HTTP ${res.status}`;
+    // z.ai returns some error messages in Chinese — translate to English
+    throw new Error(translateError(rawMsg));
   }
 
   return data as T;
+}
+
+/**
+ * Translate Chinese error messages from z.ai to English.
+ * z.ai's backend returns rate-limit and some validation errors in Chinese.
+ */
+function translateError(msg: string): string {
+  const translations: Array<[RegExp, string]> = [
+    [/此邮箱的请求过于频繁.*?重试。/i, 'Too many requests for this email. Please wait 60 seconds and try again.'],
+    [/请求过于频繁/i, 'Too many requests. Please wait a minute and try again.'],
+    [/请于.*?秒后重试/i, 'Please wait a minute and try again.'],
+    [/验证码.*?失败/i, 'Captcha verification failed.'],
+    [/邮箱.*?已存在/i, 'This email is already registered.'],
+    [/密码.*?错误/i, 'Incorrect password.'],
+    [/用户.*?不存在/i, 'User does not exist.'],
+  ];
+  for (const [pattern, english] of translations) {
+    if (pattern.test(msg)) return english;
+  }
+  return msg;
 }
 
 // ─── Auth API (R1 research) ─────────────────────────────────────────────
@@ -156,9 +177,22 @@ export const api = {
   signin: (body: SigninRequest) =>
     request<SessionUser>('/api/v1/auths/signin', { method: 'POST', body }),
 
-  /** POST /api/v1/auths/signup — name + email + password + optional captcha. */
+  /** POST /api/v1/auths/signup — name + email + password + captcha.
+   *  Per R1: z.ai expects {name, email, password, profile_image_url, sso_redirect, captcha_verify_param}.
+   *  On success: returns {token, ...} — auto-creates a session (no separate signin needed).
+   */
   signup: (body: SignupRequest) =>
-    request<SessionUser>('/api/v1/auths/signup', { method: 'POST', body }),
+    request<SessionUser>('/api/v1/auths/signup', {
+      method: 'POST',
+      body: {
+        name: body.name,
+        email: body.email,
+        password: body.password,
+        profile_image_url: '/user.png',
+        sso_redirect: '/',
+        captcha_verify_param: body.captcha_verify_param,
+      },
+    }),
 
   /** GET /api/v1/auths/signout — clears the session. */
   signout: () => request<{ status: boolean }>('/api/v1/auths/signout', { auth: true }),
