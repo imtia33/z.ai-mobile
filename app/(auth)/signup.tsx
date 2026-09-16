@@ -1,14 +1,8 @@
 import { useState } from 'react';
-import { View, Text, Pressable, ActivityIndicator, useColorScheme } from 'react-native';
+import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import {
-  Button,
-  Checkbox,
-  InputGroup,
-  Label,
-  TextField,
-} from 'heroui-native';
+import { Button, Checkbox } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
@@ -22,9 +16,10 @@ export default function SignupScreen() {
   const { signInWithToken } = useSession();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
-  const iconColor = isDark ? '#9aa' : '#666';
   const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
   const mutedColor = isDark ? '#9aa' : '#666';
+  const inputBg = isDark ? '#1a1a1f' : '#f4f4f5';
+  const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -37,10 +32,7 @@ export default function SignupScreen() {
 
   const handleCaptcha = async (captchaParam: string | null) => {
     setCaptchaVisible(false);
-    if (!captchaParam) {
-      setLoading(false);
-      return;
-    }
+    if (!captchaParam) { setLoading(false); return; }
     await doSignUp(captchaParam);
   };
 
@@ -49,59 +41,80 @@ export default function SignupScreen() {
     setError(null);
     try {
       const session = await api.signup({
-        name: name.trim(),
-        email: email.trim(),
-        password,
+        name: name.trim(), email: email.trim(), password,
         captcha_verify_param: captchaParam,
       });
       await signInWithToken(session.token);
       router.replace('/');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign up failed';
-      if (msg.toLowerCase().includes('captcha')) {
-        setCaptchaVisible(true);
-        return;
-      }
+      if (msg.toLowerCase().includes('captcha')) { setCaptchaVisible(true); return; }
       setError(msg);
-    } finally {
-      setLoading(false);
-    }
+    } finally { setLoading(false); }
   };
-
-  const handleSignUp = () => doSignUp();
 
   const handleOAuth = async (provider: 'google' | 'github') => {
     setLoading(true);
     setError(null);
     try {
       const token = await oauth.signInWithProvider(provider);
-      if (token) {
-        await signInWithToken(token);
-        router.replace('/');
-      } else {
-        setError('OAuth cancelled or failed. z.ai may need to whitelist the redirect URI.');
-      }
+      if (token) { await signInWithToken(token); router.replace('/'); }
+      else setError('OAuth cancelled or failed. z.ai may need to whitelist the redirect URI.');
     } catch (err) {
       setError(err instanceof Error ? err.message : `${provider} OAuth failed`);
-    } finally {
-      setLoading(false);
-    }
+    } finally { setLoading(false); }
   };
+
+  // Reusable input field renderer — fixed-width icon containers, no cutoff
+  const renderField = (
+    label: string, icon: string, value: string, onChange: (v: string) => void,
+    placeholder: string, opts?: { secure?: boolean; keyboardType?: 'default' | 'email-address'; autoComplete?: string; trailing?: React.ReactNode }
+  ) => (
+    <View>
+      <Text style={{ fontSize: 14, fontWeight: '500', color: textColor, marginBottom: 6 }}>{label}</Text>
+      <View style={{
+        flexDirection: 'row', alignItems: 'center', height: 52, borderRadius: 12,
+        backgroundColor: inputBg, borderWidth: 1, borderColor: borderColor, paddingHorizontal: 14,
+      }}>
+        <View style={{ width: 24, marginRight: 10, alignItems: 'center' }}>
+          <Icon name={icon} size={20} color={mutedColor} />
+        </View>
+        <TextInput
+          value={value}
+          onChangeText={onChange}
+          placeholder={placeholder}
+          placeholderTextColor={mutedColor}
+          secureTextEntry={opts?.secure}
+          keyboardType={opts?.keyboardType || 'default'}
+          autoComplete={opts?.autoComplete}
+          style={{ flex: 1, fontSize: 16, color: textColor, paddingVertical: 0 }}
+        />
+        {opts?.trailing}
+      </View>
+    </View>
+  );
+
+  const eyeTrailing = (
+    <Pressable onPress={() => setShowPassword(!showPassword)} style={{ width: 24, marginLeft: 10, alignItems: 'center' }}>
+      <Icon name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={20} color={mutedColor} />
+    </Pressable>
+  );
 
   return (
     <ScreenContainer>
-      <View className="flex-1 px-6 justify-center">
+      <View style={{ flex: 1, paddingHorizontal: 24, justifyContent: 'center' }}>
         {/* Back */}
-        <Pressable
-          onPress={() => router.back()}
-          style={{ position: 'absolute', top: 16, left: 24 }}
-        >
+        <Pressable onPress={() => router.back()} style={{ position: 'absolute', top: 16, left: 24 }}>
           <Icon name="arrow-left" size={24} color={textColor} />
         </Pressable>
 
         {/* Logo */}
-        <View className="items-center mb-8">
-          <View className="w-16 h-16 rounded-2xl bg-accent items-center justify-center mb-4">
+        <View style={{ alignItems: 'center', marginBottom: 32 }}>
+          <View style={{
+            width: 64, height: 64, borderRadius: 16,
+            backgroundColor: '#0d9fff', alignItems: 'center', justifyContent: 'center',
+            marginBottom: 16,
+          }}>
             <Text style={{ fontSize: 30, fontWeight: 'bold', color: '#fff' }}>Z</Text>
           </View>
           <Text style={{ fontSize: 24, fontWeight: 'bold', color: textColor }}>Create your account</Text>
@@ -109,65 +122,12 @@ export default function SignupScreen() {
         </View>
 
         {/* Form */}
-        <View className="gap-4">
-          <TextField isRequired>
-            <Label>Name</Label>
-            <InputGroup>
-              <InputGroup.Prefix isDecorative>
-                <Icon name="account-outline" size={18} color={iconColor} />
-              </InputGroup.Prefix>
-              <InputGroup.Input
-                value={name}
-                onChangeText={setName}
-                placeholder="Your name"
-                autoComplete="name"
-              />
-            </InputGroup>
-          </TextField>
+        <View style={{ gap: 16 }}>
+          {renderField('Name', 'account-outline', name, setName, 'Your name', { autoComplete: 'name' })}
+          {renderField('Email', 'email-outline', email, setEmail, 'you@example.com', { keyboardType: 'email-address', autoComplete: 'email' })}
+          {renderField('Password', 'lock-outline', password, setPassword, '••••••••', { secure: !showPassword, autoComplete: 'password-new', trailing: eyeTrailing })}
 
-          <TextField isRequired>
-            <Label>Email</Label>
-            <InputGroup>
-              <InputGroup.Prefix isDecorative>
-                <Icon name="email-outline" size={18} color={iconColor} />
-              </InputGroup.Prefix>
-              <InputGroup.Input
-                value={email}
-                onChangeText={setEmail}
-                placeholder="you@example.com"
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoComplete="email"
-              />
-            </InputGroup>
-          </TextField>
-
-          <TextField isRequired>
-            <Label>Password</Label>
-            <InputGroup>
-              <InputGroup.Prefix isDecorative>
-                <Icon name="lock-outline" size={18} color={iconColor} />
-              </InputGroup.Prefix>
-              <InputGroup.Input
-                value={password}
-                onChangeText={setPassword}
-                placeholder="••••••••"
-                secureTextEntry={!showPassword}
-                autoComplete="password-new"
-              />
-              <InputGroup.Suffix>
-                <Pressable onPress={() => setShowPassword(!showPassword)}>
-                  <Icon
-                    name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                    size={18}
-                    color={iconColor}
-                  />
-                </Pressable>
-              </InputGroup.Suffix>
-            </InputGroup>
-          </TextField>
-
-          {/* Terms checkbox — HeroUI */}
+          {/* Terms — HeroUI Checkbox */}
           <Checkbox isSelected={agreeTerms} onSelectedChange={setAgreeTerms}>
             <Text style={{ fontSize: 14, color: mutedColor, flex: 1 }}>
               I agree to the{' '}
@@ -178,46 +138,29 @@ export default function SignupScreen() {
 
           {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
 
-          <Button
-            variant="primary"
-            size="lg"
-            onPress={handleSignUp}
-            isDisabled={loading || !name.trim() || !email.trim() || !password.trim() || !agreeTerms}
-          >
+          <Button variant="primary" size="lg" onPress={() => doSignUp()} isDisabled={loading || !name.trim() || !email.trim() || !password.trim() || !agreeTerms}>
             {loading ? <ActivityIndicator color="#fff" /> : 'Create account'}
           </Button>
 
-          <View className="flex-row items-center gap-3 my-2">
-            <View className="flex-1 h-px bg-border" />
-            <Text style={{ fontSize: 12, color: mutedColor }}>or continue with</Text>
-            <View className="flex-1 h-px bg-border" />
+          <View style={{ flexDirection: 'row', alignItems: 'center', marginVertical: 8 }}>
+            <View style={{ flex: 1, height: 1, backgroundColor: borderColor }} />
+            <Text style={{ fontSize: 12, color: mutedColor, marginHorizontal: 12 }}>or continue with</Text>
+            <View style={{ flex: 1, height: 1, backgroundColor: borderColor }} />
           </View>
 
-          <View className="flex-row gap-3">
-            <Button
-              variant="outline"
-              size="md"
-              className="flex-1"
-              onPress={() => handleOAuth('google')}
-              isDisabled={loading}
-            >
+          <View style={{ flexDirection: 'row', gap: 12 }}>
+            <Button variant="outline" size="md" style={{ flex: 1 }} onPress={() => handleOAuth('google')} isDisabled={loading}>
               <Icon name="google" size={18} color={textColor} />
               <Text style={{ color: textColor, marginLeft: 8 }}>Google</Text>
             </Button>
-            <Button
-              variant="outline"
-              size="md"
-              className="flex-1"
-              onPress={() => handleOAuth('github')}
-              isDisabled={loading}
-            >
+            <Button variant="outline" size="md" style={{ flex: 1 }} onPress={() => handleOAuth('github')} isDisabled={loading}>
               <Icon name="github" size={18} color={textColor} />
               <Text style={{ color: textColor, marginLeft: 8 }}>GitHub</Text>
             </Button>
           </View>
         </View>
 
-        <View className="flex-row justify-center mt-8">
+        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 32 }}>
           <Text style={{ fontSize: 14, color: mutedColor }}>Already have an account? </Text>
           <Pressable onPress={() => router.push('/(auth)/login')}>
             <Text style={{ fontSize: 14, color: '#0d9fff', fontWeight: '500' }}>Sign in</Text>

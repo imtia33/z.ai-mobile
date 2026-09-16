@@ -46,7 +46,7 @@ const CAPTCHA_HTML = `
 </head>
 <body>
   <div id="captcha-element"></div>
-  <div id="msg">Solving captcha...</div>
+  <div id="msg">Verifying...</div>
   <script>
     window.initAliyunCaptcha({
       SceneId: '${CAPTCHA_CONFIG.SCENE_ID}',
@@ -66,6 +66,27 @@ const CAPTCHA_HTML = `
       getInstance: function(instance) {},
       slideStyle: { width: 300, height: 40 },
       language: 'en',
+      // Explicit English strings — the SDK defaults to Chinese for some
+      // UI text even with language:'en', so we override via captchaGetter.
+      captchaGetter: function(captcha) {
+        return {
+          // Slider strings
+          sliderTitle: 'Slide to verify',
+          sliderSuccessText: 'Verified successfully',
+          sliderFailText: 'Verification failed, please try again',
+          sliderTipText: 'Drag the slider to complete the puzzle',
+          // Intelligent (no-slider) strings
+          intelligentTitle: 'Verifying...',
+          intelligentSuccessText: 'Verification passed',
+          intelligentFailText: 'Verification failed',
+          // Button strings
+          buttonText: 'Submit',
+          // Error strings
+          errorText: 'Network error, please retry',
+          // Retry
+          retryText: 'Retry',
+        };
+      },
     });
   </script>
 </body>
