@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { Button, Checkbox, Label, TextField } from 'heroui-native';
+import { Button, Checkbox, ControlField, Label } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
@@ -149,11 +149,12 @@ export default function LoginScreen() {
             </View>
           </View>
 
-          {/* Remember + Forgot */}
+          {/* Remember + Forgot — ControlField wraps checkbox + label in a pressable area */}
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Checkbox isSelected={remember} onSelectedChange={setRemember}>
-              <Text style={{ fontSize: 14, color: textColor }}>Remember me</Text>
-            </Checkbox>
+            <ControlField isSelected={remember} onSelectedChange={setRemember} style={{ flex: 1 }}>
+              <Label style={{ fontSize: 14, color: textColor, flex: 1 }}>Remember me</Label>
+              <ControlField.Indicator variant="checkbox" />
+            </ControlField>
             <Pressable>
               <Text style={{ fontSize: 14, color: '#0d9fff' }}>Forgot password?</Text>
             </Pressable>

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { Button, Checkbox } from 'heroui-native';
+import { Button, ControlField, Label } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
@@ -127,14 +127,15 @@ export default function SignupScreen() {
           {renderField('Email', 'email-outline', email, setEmail, 'you@example.com', { keyboardType: 'email-address', autoComplete: 'email' })}
           {renderField('Password', 'lock-outline', password, setPassword, '••••••••', { secure: !showPassword, autoComplete: 'password-new', trailing: eyeTrailing })}
 
-          {/* Terms — HeroUI Checkbox */}
-          <Checkbox isSelected={agreeTerms} onSelectedChange={setAgreeTerms}>
-            <Text style={{ fontSize: 14, color: mutedColor, flex: 1 }}>
+          {/* Terms — ControlField wraps checkbox + label in a pressable area */}
+          <ControlField isSelected={agreeTerms} onSelectedChange={setAgreeTerms}>
+            <Label style={{ fontSize: 14, color: mutedColor, flex: 1 }}>
               I agree to the{' '}
               <Text style={{ color: '#0d9fff' }}>Terms of Service</Text> and{' '}
               <Text style={{ color: '#0d9fff' }}>Privacy Policy</Text>
-            </Text>
-          </Checkbox>
+            </Label>
+            <ControlField.Indicator variant="checkbox" />
+          </ControlField>
 
           {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
 
