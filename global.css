@@ -1,0 +1,130 @@
+@import 'tailwindcss';
+@import 'uniwind';
+@import 'heroui-native/styles';
+
+/* Source: scan heroui-native components for classNames */
+@source './node_modules/heroui-native/lib';
+
+/* ============================================================================
+   Z.ai Theme — based on R12 research (actual z.ai bundle CSS variables)
+   Dark mode primary. Geist font. oklch colors.
+   ============================================================================ */
+
+@theme {
+  /* Primitive Colors */
+  --white: oklch(100% 0 0);
+  --black: oklch(0% 0 0);
+
+  /* Border */
+  --border-width: 1px;
+  --field-border-width: 1px;
+
+  /* Base radius */
+  --radius: 0.5rem;
+  --field-radius: calc(var(--radius) * 1.5);
+
+  /* Opacity */
+  --opacity-disabled: 0.5;
+
+  /* Active library theme */
+  --theme: default;
+}
+
+@layer theme {
+  /* DARK MODE (z.ai default) */
+  :root {
+    @variant dark {
+      --background: oklch(0.145 0 0);
+      --foreground: oklch(0.985 0 0);
+
+      --surface: oklch(0.2301 0.0025 247.93);
+      --surface-foreground: oklch(0.985 0 0);
+
+      --surface-secondary: oklch(0.269 0 0);
+      --surface-secondary-foreground: oklch(0.985 0 0);
+
+      --surface-tertiary: oklch(0.269 0 0);
+      --surface-tertiary-foreground: oklch(0.985 0 0);
+
+      --overlay: oklch(0.145 0 0);
+      --overlay-foreground: oklch(0.985 0 0);
+      --backdrop: oklch(0% 0 0 / 60%);
+
+      --muted: oklch(0.708 0 0);
+
+      --default: oklch(0.269 0 0);
+      --default-foreground: oklch(0.985 0 0);
+
+      /* z.ai accent: #0d9fff */
+      --accent: oklch(0.65 0.18 250);
+      --accent-foreground: oklch(0.985 0 0);
+
+      --segment: oklch(0.269 0 0);
+      --segment-foreground: oklch(0.985 0 0);
+
+      --border: oklch(0.269 0 0);
+      --separator: oklch(0.269 0 0);
+      --focus: oklch(0.65 0.18 250);
+      --link: oklch(0.65 0.18 250);
+
+      --success: oklch(0.627 0.196 145.03);
+      --success-foreground: oklch(0.985 0 0);
+
+      --warning: oklch(0.769 0.188 70.08);
+      --warning-foreground: oklch(0.145 0 0);
+
+      --danger: oklch(0.577 0.245 27.325);
+      --danger-foreground: oklch(0.985 0 0);
+    }
+
+    @variant light {
+      --background: oklch(1 0 0);
+      --foreground: oklch(0.145 0 0);
+
+      --surface: oklch(1 0 0);
+      --surface-foreground: oklch(0.145 0 0);
+
+      --surface-secondary: oklch(0.97 0 0);
+      --surface-secondary-foreground: oklch(0.145 0 0);
+
+      --surface-tertiary: oklch(0.97 0 0);
+      --surface-tertiary-foreground: oklch(0.145 0 0);
+
+      --overlay: oklch(1 0 0);
+      --overlay-foreground: oklch(0.145 0 0);
+      --backdrop: oklch(0% 0 0 / 20%);
+
+      --muted: oklch(0.556 0 0);
+
+      --default: oklch(0.97 0 0);
+      --default-foreground: oklch(0.145 0 0);
+
+      --accent: oklch(0.65 0.18 250);
+      --accent-foreground: oklch(0.985 0 0);
+
+      --segment: oklch(0.97 0 0);
+      --segment-foreground: oklch(0.145 0 0);
+
+      --border: oklch(0.922 0 0);
+      --separator: oklch(0.922 0 0);
+      --focus: oklch(0.65 0.18 250);
+      --link: oklch(0.65 0.18 250);
+
+      --success: oklch(0.627 0.196 145.03);
+      --success-foreground: oklch(0.985 0 0);
+
+      --warning: oklch(0.769 0.188 70.08);
+      --warning-foreground: oklch(0.145 0 0);
+
+      --danger: oklch(0.577 0.245 27.325);
+      --danger-foreground: oklch(0.985 0 0);
+    }
+  }
+}
+
+:root {
+  --font-display: Geist, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: Geist Mono, ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-rounded: 'SF Pro Rounded', system-ui, sans-serif;
+  --font-serif: Georgia, 'Times New Roman', serif;
+}

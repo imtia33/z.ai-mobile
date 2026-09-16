@@ -1,0 +1,222 @@
+/**
+ * Z.ai API client — based on R1 research (verified endpoints + shapes).
+ * All endpoints are on https://chat.z.ai (NOT api.z.ai).
+ *
+ * Auth: Bearer token from /api/v1/auths/ (guest or real).
+ * Token stored in expo-secure-store, sent as `Authorization: Bearer <token>`.
+ */
+
+import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
+
+const BASE_URL = 'https://chat.z.ai';
+
+// ─── Types (from R1 research — verified against live API) ───────────────
+
+export interface SessionUser {
+  id: string;
+  email: string;
+  name: string;
+  role: 'guest' | 'user' | 'admin';
+  profile_image_url: string;
+  idp: string;
+  phone_num: string | null;
+  token: string;
+  token_type: 'Bearer';
+  expires_at: string | null;
+  permissions: {
+    workspace: { models: boolean; knowledge: boolean; prompts: boolean; tools: boolean };
+    sharing: { public_models: boolean; public_knowledge: boolean; public_prompts: boolean; public_tools: boolean };
+    chat: { temporary: boolean; temporary_enforced: boolean };
+    features: { direct_tool_servers: boolean; web_search: boolean; image_generation: boolean; code_interpreter: boolean };
+  };
+}
+
+export interface SigninRequest {
+  email: string;
+  password: string;
+  captcha_verify_param?: string;
+}
+
+export interface SignupRequest {
+  name: string;
+  email: string;
+  password: string;
+  captcha_verify_param?: string;
+}
+
+export interface AppConfig {
+  status: boolean;
+  name: string;
+  version: string;
+  default_locale: string;
+  oauth: { providers: Record<string, string> };
+  completion_version: string;
+  default_ppt_model: string;
+  features: {
+    auth: boolean;
+    auth_trusted_header: boolean;
+    enable_ldap: boolean;
+    enable_api_key: boolean;
+    enable_signup: boolean;
+    enable_login_form: boolean;
+    enable_websocket: boolean;
+    enable_upload_image: boolean;
+    enable_artifacts_mode: boolean;
+    enable_mcp: boolean;
+    enable_captcha: boolean;
+  };
+  values: Record<string, unknown>;
+  default_models: string;
+  mcp_servers: Array<{
+    name: string;
+    title: string;
+    title_zh: string;
+    title_en: string;
+    description: string;
+    icon_name: string;
+  }>;
+}
+
+// ─── HTTP helpers ───────────────────────────────────────────────────────
+
+async function getToken(): Promise<string | null> {
+  if (Platform.OS === 'web') {
+    return localStorage.getItem('token');
+  }
+  return SecureStore.getItemAsync('token').catch(() => null);
+}
+
+async function setToken(token: string | null): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (token) localStorage.setItem('token', token);
+    else localStorage.removeItem('token');
+    return;
+  }
+  if (token) {
+    await SecureStore.setItemAsync('token', token, { keychainAccessible: SecureStore.WHEN_UNLOCKED });
+  } else {
+    await SecureStore.deleteItemAsync('token').catch(() => {});
+  }
+}
+
+async function request<T>(
+  path: string,
+  options: {
+    method?: 'GET' | 'POST' | 'DELETE' | 'PATCH';
+    body?: unknown;
+    auth?: boolean;
+    headers?: Record<string, string>;
+  } = {},
+): Promise<T> {
+  const { method = 'GET', body, auth = false, headers = {} } = options;
+
+  const finalHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...headers,
+  };
+
+  if (auth) {
+    const token = await getToken();
+    if (token) finalHeaders['Authorization'] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(`${BASE_URL}${path}`, {
+    method,
+    headers: finalHeaders,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  const text = await res.text();
+  let data: unknown;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+
+  if (!res.ok) {
+    const msg = (data as { detail?: string })?.detail || `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+
+  return data as T;
+}
+
+// ─── Auth API (R1 research) ─────────────────────────────────────────────
+
+export const api = {
+  /** GET /api/config — public, no auth. Boot config. */
+  getConfig: () => request<AppConfig>('/api/config'),
+
+  /** GET /api/v1/auths/ — returns guest session if no Bearer, or real user if Bearer. */
+  getSession: () => request<SessionUser>('/api/v1/auths/', { auth: true }),
+
+  /** POST /api/v1/auths/signin — email + password + optional captcha. */
+  signin: (body: SigninRequest) =>
+    request<SessionUser>('/api/v1/auths/signin', { method: 'POST', body }),
+
+  /** POST /api/v1/auths/signup — name + email + password + optional captcha. */
+  signup: (body: SignupRequest) =>
+    request<SessionUser>('/api/v1/auths/signup', { method: 'POST', body }),
+
+  /** GET /api/v1/auths/signout — clears the session. */
+  signout: () => request<{ status: boolean }>('/api/v1/auths/signout', { auth: true }),
+
+  /** GET /api/oauth/{provider}/login — returns the OAuth redirect URL. */
+  getOAuthUrl: (provider: 'google' | 'github' | 'maas') =>
+    `${BASE_URL}/oauth/${provider}/login`,
+
+  /** Store the token after login/signup/OAuth. */
+  storeToken: setToken,
+  getToken,
+};
+
+// ─── SSO (OAuth) — per R1 research + expo-auth-session pattern ───────────
+//
+// z.ai's OAuth flow (verified live in R1):
+//   1. App opens /oauth/{provider}/login in a web browser (expo-web-browser)
+//   2. z.ai redirects to Google/GitHub/MaaS
+//   3. User authenticates at the provider
+//   4. Provider redirects back to z.ai's /oauth/{provider}/callback
+//   5. z.ai mints a session JWT and redirects to the app with #token=<jwt>
+//
+// For a mobile app, we use expo-web-browser's openAuthSessionAsync to open
+// the z.ai /oauth/{provider}/login URL. After the user authenticates, z.ai
+// redirects back. We parse the token from the redirect URL.
+//
+// NOTE: z.ai's OAuth client whitelist must include our redirect URI. For
+// Expo Go, the redirect is exp://<host>:8081. For dev builds, it's the
+// custom scheme. This may require z.ai to whitelist the redirect URI.
+
+export const oauth = {
+  /**
+   * Open the z.ai OAuth flow for the given provider.
+   * Returns the session token from the redirect URL hash, or null if the
+   * user cancelled / it failed.
+   */
+  signInWithProvider: async (
+    provider: 'google' | 'github' | 'maas',
+  ): Promise<string | null> => {
+    const WebBrowser = await import('expo-web-browser');
+    const { makeRedirectUri } = await import('expo-auth-session');
+
+    const redirectUri = makeRedirectUri({ scheme: 'zai' });
+    const loginUrl = `${BASE_URL}/oauth/${provider}/login?redirect_uri=${encodeURIComponent(redirectUri)}`;
+
+    const result = await WebBrowser.openAuthSessionAsync(loginUrl, redirectUri);
+
+    if (result.type !== 'success') return null;
+
+    // z.ai redirects with #token=<jwt> in the URL hash
+    const url = result.url;
+    const hashMatch = url.match(/[#&]token=([^&]+)/);
+    if (hashMatch) return decodeURIComponent(hashMatch[1]);
+
+    // Some flows use ?token= in the query
+    const queryMatch = url.match(/[?&]token=([^&]+)/);
+    if (queryMatch) return decodeURIComponent(queryMatch[1]);
+
+    return null;
+  },
+};
