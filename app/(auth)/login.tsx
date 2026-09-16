@@ -1,26 +1,31 @@
 import { useState } from 'react';
-import { View, Text, Pressable, ActivityIndicator } from 'react-native';
+import { View, Text, Pressable, ActivityIndicator, useColorScheme } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import {
   Button,
   Checkbox,
   InputGroup,
-  Input,
   Label,
   TextField,
-  FieldError,
 } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
 import { CaptchaWebView } from '@/components/CaptchaWebView';
+import { ScreenContainer } from '@/components/ScreenContainer';
 
 WebBrowser.maybeCompleteAuthSession();
 
 export default function LoginScreen() {
   const router = useRouter();
   const { signInWithToken } = useSession();
+  const colorScheme = useColorScheme();
+  const isDark = colorScheme === 'dark';
+  const iconColor = isDark ? '#9aa' : '#666';
+  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
+  const mutedColor = isDark ? '#9aa' : '#666';
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -29,14 +34,12 @@ export default function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [captchaVisible, setCaptchaVisible] = useState(false);
 
-  // Called when the captcha WebView solves or is dismissed
   const handleCaptcha = async (captchaParam: string | null) => {
     setCaptchaVisible(false);
     if (!captchaParam) {
       setLoading(false);
       return;
     }
-    // Retry signin now WITH the captcha token
     await doSignIn(captchaParam);
   };
 
@@ -53,10 +56,9 @@ export default function LoginScreen() {
       router.replace('/');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign in failed';
-      // If captcha is required, show the captcha modal
       if (msg.toLowerCase().includes('captcha')) {
         setCaptchaVisible(true);
-        return; // keep loading state — handleCaptcha will continue
+        return;
       }
       setError(msg);
     } finally {
@@ -99,132 +101,124 @@ export default function LoginScreen() {
   };
 
   return (
-    <View className="flex-1 bg-background px-6 justify-center">
-      {/* Logo */}
-      <View className="items-center mb-10">
-        <View className="w-16 h-16 rounded-2xl bg-accent items-center justify-center mb-4">
-          <Text className="text-3xl font-bold text-accent-foreground">Z</Text>
+    <ScreenContainer>
+      <View className="flex-1 px-6 justify-center">
+        {/* Logo */}
+        <View className="items-center mb-10">
+          <View className="w-16 h-16 rounded-2xl bg-accent items-center justify-center mb-4">
+            <Text style={{ fontSize: 30, fontWeight: 'bold', color: '#fff' }}>Z</Text>
+          </View>
+          <Text style={{ fontSize: 24, fontWeight: 'bold', color: textColor }}>Welcome back</Text>
+          <Text style={{ fontSize: 14, color: mutedColor, marginTop: 4 }}>Sign in to continue to Zai</Text>
         </View>
-        <Text className="text-2xl font-bold text-foreground">Welcome back</Text>
-        <Text className="text-sm text-muted mt-1">Sign in to continue to Zai</Text>
-      </View>
 
-      {/* Form */}
-      <View className="gap-4">
-        {/* Email */}
-        <TextField isRequired>
-          <Label>Email</Label>
-          <InputGroup>
-            <InputGroup.Prefix isDecorative>
-              <Icon name="email-outline" size={18} color="#888" />
-            </InputGroup.Prefix>
-            <InputGroup.Input
-              value={email}
-              onChangeText={setEmail}
-              placeholder="you@example.com"
-              keyboardType="email-address"
-              autoCapitalize="none"
-              autoComplete="email"
-            />
-          </InputGroup>
-        </TextField>
+        {/* Form */}
+        <View className="gap-4">
+          <TextField isRequired>
+            <Label>Email</Label>
+            <InputGroup>
+              <InputGroup.Prefix isDecorative>
+                <Icon name="email-outline" size={18} color={iconColor} />
+              </InputGroup.Prefix>
+              <InputGroup.Input
+                value={email}
+                onChangeText={setEmail}
+                placeholder="you@example.com"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoComplete="email"
+              />
+            </InputGroup>
+          </TextField>
 
-        {/* Password */}
-        <TextField isRequired>
-          <Label>Password</Label>
-          <InputGroup>
-            <InputGroup.Prefix isDecorative>
-              <Icon name="lock-outline" size={18} color="#888" />
-            </InputGroup.Prefix>
-            <InputGroup.Input
-              value={password}
-              onChangeText={setPassword}
-              placeholder="••••••••"
-              secureTextEntry={!showPassword}
-              autoComplete="password"
-            />
-            <InputGroup.Suffix>
-              <Pressable onPress={() => setShowPassword(!showPassword)}>
-                <Icon
-                  name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                  size={18}
-                  color="#888"
-                />
-              </Pressable>
-            </InputGroup.Suffix>
-          </InputGroup>
-        </TextField>
+          <TextField isRequired>
+            <Label>Password</Label>
+            <InputGroup>
+              <InputGroup.Prefix isDecorative>
+                <Icon name="lock-outline" size={18} color={iconColor} />
+              </InputGroup.Prefix>
+              <InputGroup.Input
+                value={password}
+                onChangeText={setPassword}
+                placeholder="••••••••"
+                secureTextEntry={!showPassword}
+                autoComplete="password"
+              />
+              <InputGroup.Suffix>
+                <Pressable onPress={() => setShowPassword(!showPassword)}>
+                  <Icon
+                    name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                    size={18}
+                    color={iconColor}
+                  />
+                </Pressable>
+              </InputGroup.Suffix>
+            </InputGroup>
+          </TextField>
 
-        {/* Remember + Forgot */}
-        <View className="flex-row items-center justify-between">
-          <Checkbox isSelected={remember} onSelectedChange={setRemember}>
-            <Text className="text-sm text-foreground">Remember me</Text>
-          </Checkbox>
-          <Pressable>
-            <Text className="text-sm text-accent">Forgot password?</Text>
+          <View className="flex-row items-center justify-between">
+            <Checkbox isSelected={remember} onSelectedChange={setRemember}>
+              <Text style={{ fontSize: 14, color: textColor }}>Remember me</Text>
+            </Checkbox>
+            <Pressable>
+              <Text style={{ fontSize: 14, color: '#0d9fff' }}>Forgot password?</Text>
+            </Pressable>
+          </View>
+
+          {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
+
+          <Button
+            variant="primary"
+            size="lg"
+            onPress={handleSignIn}
+            isDisabled={loading || !email.trim() || !password.trim()}
+          >
+            {loading ? <ActivityIndicator color="#fff" /> : 'Sign in'}
+          </Button>
+
+          <View className="flex-row items-center gap-3 my-2">
+            <View className="flex-1 h-px bg-border" />
+            <Text style={{ fontSize: 12, color: mutedColor }}>or continue with</Text>
+            <View className="flex-1 h-px bg-border" />
+          </View>
+
+          <View className="flex-row gap-3">
+            <Button
+              variant="outline"
+              size="md"
+              className="flex-1"
+              onPress={() => handleOAuth('google')}
+              isDisabled={loading}
+            >
+              <Icon name="google" size={18} color={textColor} />
+              <Text style={{ color: textColor, marginLeft: 8 }}>Google</Text>
+            </Button>
+            <Button
+              variant="outline"
+              size="md"
+              className="flex-1"
+              onPress={() => handleOAuth('github')}
+              isDisabled={loading}
+            >
+              <Icon name="github" size={18} color={textColor} />
+              <Text style={{ color: textColor, marginLeft: 8 }}>GitHub</Text>
+            </Button>
+          </View>
+
+          <Button variant="ghost" size="md" onPress={handleGuest} isDisabled={loading}>
+            Continue as guest
+          </Button>
+        </View>
+
+        <View className="flex-row justify-center mt-8">
+          <Text style={{ fontSize: 14, color: mutedColor }}>New to Zai? </Text>
+          <Pressable onPress={() => router.push('/(auth)/signup')}>
+            <Text style={{ fontSize: 14, color: '#0d9fff', fontWeight: '500' }}>Create account</Text>
           </Pressable>
         </View>
-
-        {/* Error */}
-        {error && <Text className="text-sm text-danger">{error}</Text>}
-
-        {/* Sign in */}
-        <Button
-          variant="primary"
-          size="lg"
-          onPress={handleSignIn}
-          isDisabled={loading || !email.trim() || !password.trim()}
-        >
-          {loading ? <ActivityIndicator color="#fff" /> : 'Sign in'}
-        </Button>
-
-        {/* Divider */}
-        <View className="flex-row items-center gap-3 my-2">
-          <View className="flex-1 h-px bg-border" />
-          <Text className="text-xs text-muted">or continue with</Text>
-          <View className="flex-1 h-px bg-border" />
-        </View>
-
-        {/* OAuth */}
-        <View className="flex-row gap-3">
-          <Button
-            variant="outline"
-            size="md"
-            className="flex-1"
-            onPress={() => handleOAuth('google')}
-            isDisabled={loading}
-          >
-            <Icon name="google" size={18} color="#fff" />
-            <Text className="text-foreground ml-2">Google</Text>
-          </Button>
-          <Button
-            variant="outline"
-            size="md"
-            className="flex-1"
-            onPress={() => handleOAuth('github')}
-            isDisabled={loading}
-          >
-            <Icon name="github" size={18} color="#fff" />
-            <Text className="text-foreground ml-2">GitHub</Text>
-          </Button>
-        </View>
-
-        {/* Guest */}
-        <Button variant="ghost" size="md" onPress={handleGuest} isDisabled={loading}>
-          Continue as guest
-        </Button>
       </View>
 
-      {/* Footer */}
-      <View className="flex-row justify-center mt-8">
-        <Text className="text-sm text-muted">New to Zai? </Text>
-        <Pressable onPress={() => router.push('/(auth)/signup')}>
-          <Text className="text-sm text-accent font-medium">Create account</Text>
-        </Pressable>
-      </View>
-
-      {/* CAPTCHA modal */}
       <CaptchaWebView visible={captchaVisible} onClose={handleCaptcha} />
-    </View>
+    </ScreenContainer>
   );
 }

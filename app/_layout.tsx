@@ -1,12 +1,21 @@
 import '../global.css';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import {
+  View,
+  StatusBar,
+  useColorScheme,
+  ActivityIndicator,
+} from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+} from 'react-native-safe-area-context';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+import { useFonts } from 'expo-font';
 import { HeroUINativeProvider } from 'heroui-native';
 
 import { SessionProvider, useSession } from '@/lib/session';
@@ -15,6 +24,31 @@ SplashScreen.preventAutoHideAsync();
 
 export default function RootLayout() {
   const colorScheme = useColorScheme();
+  const isDark = colorScheme === 'dark';
+
+  // Load react-native-vector-icons fonts (per RULES.md + expo-font docs).
+  // Must load before rendering any icon.
+  const [fontsLoaded] = useFonts({
+    MaterialCommunityIcons: require('react-native-vector-icons/Fonts/MaterialCommunityIcons.ttf'),
+    MaterialIcons: require('react-native-vector-icons/Fonts/MaterialIcons.ttf'),
+  });
+
+  const [appReady, setAppReady] = useState(false);
+
+  useEffect(() => {
+    if (fontsLoaded) {
+      setAppReady(true);
+      SplashScreen.hideAsync().catch(() => {});
+    }
+  }, [fontsLoaded]);
+
+  if (!appReady) {
+    return (
+      <View style={{ flex: 1, backgroundColor: isDark ? '#0a0a0c' : '#fff', justifyContent: 'center', alignItems: 'center' }}>
+        <ActivityIndicator size="large" color="#0d9fff" />
+      </View>
+    );
+  }
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
@@ -22,9 +56,17 @@ export default function RootLayout() {
         <HeroUINativeProvider>
           <SessionProvider>
             <ThemeProvider
-              value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}
+              value={isDark ? DarkTheme : DefaultTheme}
             >
-              <RootNavigator />
+              {/* Full-screen View — sets the background + holds the SafeAreaView */}
+              <View style={{ flex: 1, width: '100%', backgroundColor: isDark ? '#0a0a0c' : '#fff' }}>
+                <StatusBar
+                  translucent
+                  backgroundColor="transparent"
+                  barStyle={isDark ? 'light-content' : 'dark-content'}
+                />
+                <RootNavigator />
+              </View>
             </ThemeProvider>
           </SessionProvider>
         </HeroUINativeProvider>
@@ -34,9 +76,9 @@ export default function RootLayout() {
 }
 
 /**
- * Auth gate. While session is loading, render nothing (splash screen stays).
- * Once loaded, redirect to /(auth)/login if not authenticated, or to /(chat)
- * if authenticated. Expo Router route groups: (auth) and (chat).
+ * Auth gate. While session is loading, render a loading screen.
+ * Once loaded, redirect to /(auth)/login if not authenticated, or /(chat)
+ * if authenticated.
  */
 function RootNavigator() {
   const { isLoading, isAuthenticated } = useSession();
@@ -45,7 +87,6 @@ function RootNavigator() {
 
   useEffect(() => {
     if (isLoading) return;
-    SplashScreen.hideAsync().catch(() => {});
 
     const inAuthGroup = segments[0] === '(auth)';
 
@@ -55,6 +96,14 @@ function RootNavigator() {
       router.replace('/(chat)');
     }
   }, [isLoading, isAuthenticated, segments, router]);
+
+  if (isLoading) {
+    return (
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+        <ActivityIndicator size="large" color="#0d9fff" />
+      </View>
+    );
+  }
 
   return (
     <Stack screenOptions={{ headerShown: false }}>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { View, Text, Pressable, ActivityIndicator } from 'react-native';
+import { View, Text, Pressable, ActivityIndicator, useColorScheme } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import {
@@ -13,12 +13,19 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
 import { CaptchaWebView } from '@/components/CaptchaWebView';
+import { ScreenContainer } from '@/components/ScreenContainer';
 
 WebBrowser.maybeCompleteAuthSession();
 
 export default function SignupScreen() {
   const router = useRouter();
   const { signInWithToken } = useSession();
+  const colorScheme = useColorScheme();
+  const isDark = colorScheme === 'dark';
+  const iconColor = isDark ? '#9aa' : '#666';
+  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
+  const mutedColor = isDark ? '#9aa' : '#666';
+
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -82,150 +89,143 @@ export default function SignupScreen() {
   };
 
   return (
-    <View className="flex-1 bg-background px-6 justify-center">
-      {/* Back */}
-      <Pressable
-        onPress={() => router.back()}
-        className="absolute top-12 left-6"
-      >
-        <Icon name="arrow-left" size={24} color="#fff" />
-      </Pressable>
-
-      {/* Logo */}
-      <View className="items-center mb-8">
-        <View className="w-16 h-16 rounded-2xl bg-accent items-center justify-center mb-4">
-          <Text className="text-3xl font-bold text-accent-foreground">Z</Text>
-        </View>
-        <Text className="text-2xl font-bold text-foreground">Create your account</Text>
-        <Text className="text-sm text-muted mt-1">Join Zai in seconds</Text>
-      </View>
-
-      {/* Form */}
-      <View className="gap-4">
-        {/* Name */}
-        <TextField isRequired>
-          <Label>Name</Label>
-          <InputGroup>
-            <InputGroup.Prefix isDecorative>
-              <Icon name="account-outline" size={18} color="#888" />
-            </InputGroup.Prefix>
-            <InputGroup.Input
-              value={name}
-              onChangeText={setName}
-              placeholder="Your name"
-              autoComplete="name"
-            />
-          </InputGroup>
-        </TextField>
-
-        {/* Email */}
-        <TextField isRequired>
-          <Label>Email</Label>
-          <InputGroup>
-            <InputGroup.Prefix isDecorative>
-              <Icon name="email-outline" size={18} color="#888" />
-            </InputGroup.Prefix>
-            <InputGroup.Input
-              value={email}
-              onChangeText={setEmail}
-              placeholder="you@example.com"
-              keyboardType="email-address"
-              autoCapitalize="none"
-              autoComplete="email"
-            />
-          </InputGroup>
-        </TextField>
-
-        {/* Password */}
-        <TextField isRequired>
-          <Label>Password</Label>
-          <InputGroup>
-            <InputGroup.Prefix isDecorative>
-              <Icon name="lock-outline" size={18} color="#888" />
-            </InputGroup.Prefix>
-            <InputGroup.Input
-              value={password}
-              onChangeText={setPassword}
-              placeholder="••••••••"
-              secureTextEntry={!showPassword}
-              autoComplete="password-new"
-            />
-            <InputGroup.Suffix>
-              <Pressable onPress={() => setShowPassword(!showPassword)}>
-                <Icon
-                  name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                  size={18}
-                  color="#888"
-                />
-              </Pressable>
-            </InputGroup.Suffix>
-          </InputGroup>
-        </TextField>
-
-        {/* Terms checkbox — HeroUI Checkbox */}
-        <Checkbox isSelected={agreeTerms} onSelectedChange={setAgreeTerms}>
-          <Text className="text-sm text-muted flex-1">
-            I agree to the{' '}
-            <Text className="text-accent">Terms of Service</Text> and{' '}
-            <Text className="text-accent">Privacy Policy</Text>
-          </Text>
-        </Checkbox>
-
-        {/* Error */}
-        {error && <Text className="text-sm text-danger">{error}</Text>}
-
-        {/* Sign up */}
-        <Button
-          variant="primary"
-          size="lg"
-          onPress={handleSignUp}
-          isDisabled={loading || !name.trim() || !email.trim() || !password.trim() || !agreeTerms}
+    <ScreenContainer>
+      <View className="flex-1 px-6 justify-center">
+        {/* Back */}
+        <Pressable
+          onPress={() => router.back()}
+          style={{ position: 'absolute', top: 16, left: 24 }}
         >
-          {loading ? <ActivityIndicator color="#fff" /> : 'Create account'}
-        </Button>
-
-        {/* Divider */}
-        <View className="flex-row items-center gap-3 my-2">
-          <View className="flex-1 h-px bg-border" />
-          <Text className="text-xs text-muted">or continue with</Text>
-          <View className="flex-1 h-px bg-border" />
-        </View>
-
-        {/* OAuth */}
-        <View className="flex-row gap-3">
-          <Button
-            variant="outline"
-            size="md"
-            className="flex-1"
-            onPress={() => handleOAuth('google')}
-            isDisabled={loading}
-          >
-            <Icon name="google" size={18} color="#fff" />
-            <Text className="text-foreground ml-2">Google</Text>
-          </Button>
-          <Button
-            variant="outline"
-            size="md"
-            className="flex-1"
-            onPress={() => handleOAuth('github')}
-            isDisabled={loading}
-          >
-            <Icon name="github" size={18} color="#fff" />
-            <Text className="text-foreground ml-2">GitHub</Text>
-          </Button>
-        </View>
-      </View>
-
-      {/* Footer */}
-      <View className="flex-row justify-center mt-8">
-        <Text className="text-sm text-muted">Already have an account? </Text>
-        <Pressable onPress={() => router.push('/(auth)/login')}>
-          <Text className="text-sm text-accent font-medium">Sign in</Text>
+          <Icon name="arrow-left" size={24} color={textColor} />
         </Pressable>
+
+        {/* Logo */}
+        <View className="items-center mb-8">
+          <View className="w-16 h-16 rounded-2xl bg-accent items-center justify-center mb-4">
+            <Text style={{ fontSize: 30, fontWeight: 'bold', color: '#fff' }}>Z</Text>
+          </View>
+          <Text style={{ fontSize: 24, fontWeight: 'bold', color: textColor }}>Create your account</Text>
+          <Text style={{ fontSize: 14, color: mutedColor, marginTop: 4 }}>Join Zai in seconds</Text>
+        </View>
+
+        {/* Form */}
+        <View className="gap-4">
+          <TextField isRequired>
+            <Label>Name</Label>
+            <InputGroup>
+              <InputGroup.Prefix isDecorative>
+                <Icon name="account-outline" size={18} color={iconColor} />
+              </InputGroup.Prefix>
+              <InputGroup.Input
+                value={name}
+                onChangeText={setName}
+                placeholder="Your name"
+                autoComplete="name"
+              />
+            </InputGroup>
+          </TextField>
+
+          <TextField isRequired>
+            <Label>Email</Label>
+            <InputGroup>
+              <InputGroup.Prefix isDecorative>
+                <Icon name="email-outline" size={18} color={iconColor} />
+              </InputGroup.Prefix>
+              <InputGroup.Input
+                value={email}
+                onChangeText={setEmail}
+                placeholder="you@example.com"
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoComplete="email"
+              />
+            </InputGroup>
+          </TextField>
+
+          <TextField isRequired>
+            <Label>Password</Label>
+            <InputGroup>
+              <InputGroup.Prefix isDecorative>
+                <Icon name="lock-outline" size={18} color={iconColor} />
+              </InputGroup.Prefix>
+              <InputGroup.Input
+                value={password}
+                onChangeText={setPassword}
+                placeholder="••••••••"
+                secureTextEntry={!showPassword}
+                autoComplete="password-new"
+              />
+              <InputGroup.Suffix>
+                <Pressable onPress={() => setShowPassword(!showPassword)}>
+                  <Icon
+                    name={showPassword ? 'eye-off-outline' : 'eye-outline'}
+                    size={18}
+                    color={iconColor}
+                  />
+                </Pressable>
+              </InputGroup.Suffix>
+            </InputGroup>
+          </TextField>
+
+          {/* Terms checkbox — HeroUI */}
+          <Checkbox isSelected={agreeTerms} onSelectedChange={setAgreeTerms}>
+            <Text style={{ fontSize: 14, color: mutedColor, flex: 1 }}>
+              I agree to the{' '}
+              <Text style={{ color: '#0d9fff' }}>Terms of Service</Text> and{' '}
+              <Text style={{ color: '#0d9fff' }}>Privacy Policy</Text>
+            </Text>
+          </Checkbox>
+
+          {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
+
+          <Button
+            variant="primary"
+            size="lg"
+            onPress={handleSignUp}
+            isDisabled={loading || !name.trim() || !email.trim() || !password.trim() || !agreeTerms}
+          >
+            {loading ? <ActivityIndicator color="#fff" /> : 'Create account'}
+          </Button>
+
+          <View className="flex-row items-center gap-3 my-2">
+            <View className="flex-1 h-px bg-border" />
+            <Text style={{ fontSize: 12, color: mutedColor }}>or continue with</Text>
+            <View className="flex-1 h-px bg-border" />
+          </View>
+
+          <View className="flex-row gap-3">
+            <Button
+              variant="outline"
+              size="md"
+              className="flex-1"
+              onPress={() => handleOAuth('google')}
+              isDisabled={loading}
+            >
+              <Icon name="google" size={18} color={textColor} />
+              <Text style={{ color: textColor, marginLeft: 8 }}>Google</Text>
+            </Button>
+            <Button
+              variant="outline"
+              size="md"
+              className="flex-1"
+              onPress={() => handleOAuth('github')}
+              isDisabled={loading}
+            >
+              <Icon name="github" size={18} color={textColor} />
+              <Text style={{ color: textColor, marginLeft: 8 }}>GitHub</Text>
+            </Button>
+          </View>
+        </View>
+
+        <View className="flex-row justify-center mt-8">
+          <Text style={{ fontSize: 14, color: mutedColor }}>Already have an account? </Text>
+          <Pressable onPress={() => router.push('/(auth)/login')}>
+            <Text style={{ fontSize: 14, color: '#0d9fff', fontWeight: '500' }}>Sign in</Text>
+          </Pressable>
+        </View>
       </View>
 
-      {/* CAPTCHA modal */}
       <CaptchaWebView visible={captchaVisible} onClose={handleCaptcha} />
-    </View>
+    </ScreenContainer>
   );
 }
