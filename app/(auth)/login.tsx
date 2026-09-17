@@ -7,9 +7,8 @@ import { Button, Checkbox, ControlField, Label } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
-import { CaptchaBottomSheet } from '@/components/CaptchaWebView';
+import { CaptchaBottomSheet, type CaptchaBottomSheetRef } from '@/components/CaptchaWebView';
 import { ScreenContainer } from '@/components/ScreenContainer';
-import type { BottomSheetMethods } from '@expo/ui/community/bottom-sheet';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -30,7 +29,7 @@ export default function LoginScreen() {
   const [remember, setRemember] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const captchaRef = useRef<BottomSheetMethods>(null);
+  const captchaRef = useRef<CaptchaBottomSheetRef>(null);
 
   // Captcha solved → IMMEDIATELY send signin (zero delay, token expires fast)
   const handleCaptcha = async (token: string | null) => {

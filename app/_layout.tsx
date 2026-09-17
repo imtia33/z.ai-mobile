@@ -17,6 +17,7 @@ import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { useFonts } from 'expo-font';
 import { HeroUINativeProvider } from 'heroui-native';
+import { BottomSheetModalProvider } from '@expo/ui/community/bottom-sheet';
 
 import { SessionProvider, useSession } from '@/lib/session';
 
@@ -54,6 +55,7 @@ export default function RootLayout() {
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <HeroUINativeProvider>
+          <BottomSheetModalProvider>
           <SessionProvider>
             <ThemeProvider
               value={isDark ? DarkTheme : DefaultTheme}
@@ -69,6 +71,7 @@ export default function RootLayout() {
               </View>
             </ThemeProvider>
           </SessionProvider>
+          </BottomSheetModalProvider>
         </HeroUINativeProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>

@@ -6,7 +6,7 @@
  * The captcha WebView sits inside a native bottom sheet (SwiftUI on iOS,
  * Material3 on Android). Sleek, native gestures, system-backed.
  */
-import { useRef, useCallback } from 'react';
+import { useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
 import { View, Text, useColorScheme } from 'react-native';
 import { WebView } from 'react-native-webview';
 import {
@@ -131,14 +131,27 @@ const CAPTCHA_HTML = `
 
 // ─── Component ──────────────────────────────────────────────────────────
 
-export function CaptchaBottomSheet({
-  onClose,
-}: {
-  onClose: (token: string | null) => void;
-}) {
+export interface CaptchaBottomSheetRef extends BottomSheetMethods {}
+
+export const CaptchaBottomSheet = forwardRef<
+  CaptchaBottomSheetRef,
+  { onClose: (token: string | null) => void }
+>(({ onClose }, ref) => {
   const sheetRef = useRef<BottomSheetMethods>(null);
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
+
+  // Expose the bottom sheet's imperative methods (present, close, etc.)
+  useImperativeHandle(ref, () => ({
+    present: () => sheetRef.current?.present(),
+    close: () => sheetRef.current?.close(),
+    dismiss: () => sheetRef.current?.dismiss(),
+    expand: () => sheetRef.current?.expand(),
+    collapse: () => sheetRef.current?.collapse(),
+    snapToIndex: (i: number) => sheetRef.current?.snapToIndex(i),
+    snapToPosition: (p: string | number) => sheetRef.current?.snapToPosition(p),
+    forceClose: () => sheetRef.current?.forceClose(),
+  }));
 
   const handleMessage = useCallback(
     (event: { nativeEvent: { data: string } }) => {
@@ -190,4 +203,4 @@ export function CaptchaBottomSheet({
       </BottomSheetView>
     </BottomSheetModal>
   );
-}
+});
