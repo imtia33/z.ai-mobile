@@ -29,13 +29,14 @@ export default function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [captchaVisible, setCaptchaVisible] = useState(false);
 
+  // Called when the captcha WebView solves or is dismissed
   const handleCaptcha = async (captchaParam: string | null) => {
     setCaptchaVisible(false);
-    if (!captchaParam) { setLoading(false); return; }
-    await doSignIn(captchaParam);
-  };
-
-  const doSignIn = async (captchaParam?: string) => {
+    if (!captchaParam) {
+      setLoading(false);
+      return;
+    }
+    // Now send signin WITH the captcha token (single request, no wasted first attempt)
     setLoading(true);
     setError(null);
     try {
@@ -47,10 +48,17 @@ export default function LoginScreen() {
       await signInWithToken(session.token);
       router.replace('/');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign in failed';
-      if (msg.toLowerCase().includes('captcha')) { setCaptchaVisible(true); return; }
-      setError(msg);
-    } finally { setLoading(false); }
+      setError(err instanceof Error ? err.message : 'Sign in failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Tap "Sign in" → open captcha FIRST, then the actual signin happens in handleCaptcha
+  const handleSignIn = () => {
+    setLoading(true);
+    setError(null);
+    setCaptchaVisible(true);
   };
 
   const handleGuest = async () => {
@@ -165,7 +173,7 @@ export default function LoginScreen() {
           {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
 
           {/* Sign in */}
-          <Button variant="primary" size="lg" onPress={() => doSignIn()} isDisabled={loading || !email.trim() || !password.trim()}>
+          <Button variant="primary" size="lg" onPress={handleSignIn} isDisabled={loading || !email.trim() || !password.trim()}>
             {loading ? <ActivityIndicator color="#fff" /> : 'Sign in'}
           </Button>
 

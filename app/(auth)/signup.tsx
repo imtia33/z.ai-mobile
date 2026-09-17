@@ -32,11 +32,11 @@ export default function SignupScreen() {
 
   const handleCaptcha = async (captchaParam: string | null) => {
     setCaptchaVisible(false);
-    if (!captchaParam) { setLoading(false); return; }
-    await doSignUp(captchaParam);
-  };
-
-  const doSignUp = async (captchaParam?: string) => {
+    if (!captchaParam) {
+      setLoading(false);
+      return;
+    }
+    // Now send signup WITH the captcha token (single request, no wasted first attempt)
     setLoading(true);
     setError(null);
     try {
@@ -47,10 +47,17 @@ export default function SignupScreen() {
       await signInWithToken(session.token);
       router.replace('/');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign up failed';
-      if (msg.toLowerCase().includes('captcha')) { setCaptchaVisible(true); return; }
-      setError(msg);
-    } finally { setLoading(false); }
+      setError(err instanceof Error ? err.message : 'Sign up failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Tap "Create account" → open captcha FIRST, then signup happens in handleCaptcha
+  const handleSignUp = () => {
+    setLoading(true);
+    setError(null);
+    setCaptchaVisible(true);
   };
 
   const handleOAuth = async (provider: 'google' | 'github') => {
@@ -141,7 +148,7 @@ export default function SignupScreen() {
 
           {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
 
-          <Button variant="primary" size="lg" onPress={() => doSignUp()} isDisabled={loading || !name.trim() || !email.trim() || !password.trim() || !agreeTerms}>
+          <Button variant="primary" size="lg" onPress={handleSignUp} isDisabled={loading || !name.trim() || !email.trim() || !password.trim() || !agreeTerms}>
             {loading ? <ActivityIndicator color="#fff" /> : 'Create account'}
           </Button>
 
