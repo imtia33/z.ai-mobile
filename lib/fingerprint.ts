@@ -18,6 +18,7 @@
 
 import { Platform, Dimensions, PixelRatio } from 'react-native';
 import { NativeModules } from 'react-native';
+import { CAPTCHA_USER_AGENT } from './captcha-web';
 
 export interface FingerprintInput {
   /** ONE timestamp shared by query `timestamp`, sortedPayload and signature_timestamp. */
@@ -57,17 +58,13 @@ function getLocale(): string {
   return 'en-US';
 }
 
-/** Mobile Chrome UA — plausible real-device value (R2 §4 guidance). */
+/** Mobile Chrome UA — plausible real-device value (R2 §4 guidance).
+ * SESSION PARITY: deliberately the SAME string the captcha WebViews run under
+ * (CAPTCHA_USER_AGENT) — the token is minted in a context whose UA is this,
+ * and the server can cross-check the consuming request's user_agent against
+ * it. Chrome/130 Android Pixel 8 (no "; wv)" bot marker). */
 function getUserAgent(): string {
-  const isAndroid = Platform.OS === 'android';
-  const version = isAndroid ? '124.0.0.0' : '124.0.0.0';
-  const osPart = isAndroid
-    ? 'Linux; Android 14; Pixel 8'
-    : 'iOS 17_5 like Mac OS X';
-  const suffix = isAndroid ? 'Mobile Safari/537.36' : 'Version/17.5 Mobile/15E148 Safari/604.1';
-  return `Mozilla/5.0 (${osPart}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version} Mobile Safari/537.36${
-    suffix.includes('Chrome') ? '' : ` ${suffix}`
-  }`;
+  return CAPTCHA_USER_AGENT;
 }
 
 /** "Wed, 17 Sep 2026 11:44:11 GMT"-style local stamp (R2 sample: local_time). */

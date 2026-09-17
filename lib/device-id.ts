@@ -17,7 +17,7 @@
  * Module-level cache so the keychain is hit once per app session.
  */
 
-import * as SecureStore from 'expo-secure-store';
+import { SecureStore } from '@/lib/secure-store-weak';
 
 const STORAGE_KEY = 'zai_device_id';
 const DEVICE_ID_PREFIX = 'uid_';
@@ -28,6 +28,21 @@ const ALPHANUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 /** Module-level cache — SecureStore read happens at most once per session. */
 let cachedDeviceId: string | null = null;
 let inflight: Promise<string> | null = null;
+
+/**
+ * The engine WebView's own ARMS device id (R1 §15.3: the web's X-Device-ID
+ * IS localStorage._arms_uid of the chat.z.ai page). Bridged out by the
+ * captcha bootstrap (captcha-web.ts device_id event). When present it wins
+ * over the self-minted id: requests then present the SAME device identity
+ * as the page that minted the captcha and that z.ai's ARMS telemetry knows.
+ */
+let webviewDeviceId: string | null = null;
+
+export function setWebviewDeviceId(value: string | null): void {
+  if (value && /^uid_[A-Za-z0-9]{7,}$/.test(value)) {
+    webviewDeviceId = value;
+  }
+}
 
 function generateDeviceId(): string {
   let random = '';
@@ -43,6 +58,9 @@ function generateDeviceId(): string {
  * unavailable, so callers can always obtain a header value.
  */
 export async function getDeviceId(): Promise<string> {
+  // The WebView page's own _arms_uid is the authoritative device identity
+  // (same context as the captcha mint — msg-13 session-parity fix).
+  if (webviewDeviceId) return webviewDeviceId;
   if (cachedDeviceId) return cachedDeviceId;
   if (inflight) return inflight;
 

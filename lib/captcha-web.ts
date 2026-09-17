@@ -55,12 +55,30 @@ export const ALIYUN_CAPTCHA_CONFIG_GLOBAL_JS = `window.AliyunCaptchaConfig = { r
  * (capped), window error/unhandledrejection, RESOURCE load errors (script
  * injection failures — the SDK lazy-loads its popup UI), and captcha-related
  * fetch/XHR traffic with status codes. Also hides the site shell via a CSS
- * rule on the SPA roots — nodes appended later (the popup!) are untouched. */
-export const BRIDGE_JS = `
+ * rule on the SPA roots — nodes appended later (the popup!) are untouched.
+ *
+ * SESSION PARITY (live-forensic root cause of "Captcha verification failed"):
+ * the real web mints the token and sends the chat request in the SAME session
+ * — the server binds the verification to it. We inject the APP's JWT as the
+ * `token` cookie at document-start, BEFORE z.ai's own scripts run, so the
+ * WebView's session IS the app's session (same user; the page sees an
+ * existing login and never creates a second guest). Host-only cookie (no
+ * domain attribute) so a later server-set HttpOnly token replaces — never
+ * shadows — ours. */
+export function buildBridgeJS(sessionToken: string | null): string {
+  const tokenJson = JSON.stringify(sessionToken ?? '');
+  return `
 (function(){
   if (window.__rnBridgeInstalled) return;
   window.__rnBridgeInstalled = true;
   ${ALIYUN_CAPTCHA_CONFIG_GLOBAL_JS}
+  var RN_TOKEN = ${tokenJson};
+  window.__rnSessionToken = RN_TOKEN;
+  try {
+    if (RN_TOKEN) {
+      document.cookie = 'token=' + RN_TOKEN + '; path=/; secure';
+    }
+  } catch (e) {}
   try {
     var st = document.createElement('style');
     st.id = 'rn-hide-site-style';
@@ -142,24 +160,200 @@ export const BRIDGE_JS = `
   post({ type:'log', level:'bridge', text:'bridge installed @ ' + String(location.href).slice(0,120) });
 })();
 `;
+}
 
 export interface BootstrapOptions {
   /** true: open the popup right after boot (visible challenge flow).
    *  false: init only — tokens are minted later via __rnCaptchaRequestToken. */
   autoShow: boolean;
+  /** App JWT — re-asserted by the harvest loop if the page drops it. */
+  sessionToken?: string | null;
+}
+
+/** Page-side chat-completions transport (AUTH-PARITY — msg-13 root cause).
+ *
+ * Live-forensic chain that closed here: Aliyun PASSES our minted token
+ * (verify body T001/VerifyResult:true), the retry request carries it, yet
+ * z.ai answers "Captcha verification failed". The web mints the token AND
+ * sends the completion from the SAME browser context — the server binds
+ * verification to that context (cookies incl. HttpOnly, the ARMS _arms_uid
+ * device identity per R1 §15.3, Chrome UA, browser-set Origin/Referer). Our
+ * WebView minted but the request went out natively (RN XHR) → context
+ * mismatch → reject. The AUTH captcha works precisely because mint+consume
+ * happen inside the auth page — this gives the completion the same property:
+ * the request is issued BY the page that minted, and the SSE stream is
+ * bridged back to RN chunk-by-chunk into the existing parser.
+ *
+ * Handshake:
+ *   1. RN injects the body in chunks: __rnChatBodyAppend(<json string chunk>)
+ *      (chunked because injectJavaScript is one IPC transaction per call).
+ *   2. RN calls __rnSendChat(meta) — meta:{reqId,url,token,sig,feVersion,
+ *      acceptLanguage}. Authorization/X-Signature/X-FE-Version still come
+ *      from RN (same values the native path used); X-Device-ID is read HERE
+ *      from the page's own localStorage exactly like the web's ghe()
+ *      (R1 §15.3); cookies ride via credentials:'include'; Origin/Referer/UA
+ *      are set by the browser itself.
+ *   3. Page streams the SSE body back: {type:'send_status'|'send_chunk'|
+ *      'send_done'|'send_error', reqId} → lib/captcha-engine.ts routes them
+ *      into lib/chat-api.ts's shared SSE pipeline.
+ *   4. RN aborts via __rnAbortChat (in-page AbortController). */
+export function buildSendChatJS(): string {
+  return `
+(function(){
+  if (window.__rnSendChatInstalled) return;
+  window.__rnSendChatInstalled = true;
+  function post(m){ try { window.ReactNativeWebView.postMessage(JSON.stringify(m)); } catch(e){} }
+  window.__rnChatBody = '';
+  window.__rnChatBodyAppend = function(c){ try { window.__rnChatBody += String(c || ''); } catch(e){} };
+  window.__rnAbortChat = function(){ try { if (window.__rnChatAbort) window.__rnChatAbort.abort(); } catch(e){} };
+  window.__rnSendChat = function(meta){
+    meta = meta || {};
+    var reqId = String(meta.reqId || '');
+    function post2(m){ m.reqId = reqId; post(m); }
+    var bodyStr = '';
+    try { bodyStr = String(window.__rnChatBody || ''); } catch(e){}
+    window.__rnChatBody = '';
+    if (!bodyStr) { post2({ type:'send_error', message:'body chunks lost (page reloaded mid-injection?)' }); return; }
+    if (window.__rnChatAbort) { try { window.__rnChatAbort.abort(); } catch(e){} }
+    var ctrl = new AbortController();
+    window.__rnChatAbort = ctrl;
+    (async function(){
+      try {
+        /* R1 §15.3 — the web's ghe(): _arms_uid first, then scan any
+         * localStorage value matching the uid_ format. This is the device
+         * identity the server's risk engine knows from RUM telemetry. */
+        var devId = null;
+        try {
+          var t = localStorage.getItem('_arms_uid');
+          if (t && /^uid_[A-Za-z0-9]{7,}$/.test(t)) devId = t;
+          if (!devId) {
+            for (var i = 0; i < localStorage.length; i++) {
+              var k = localStorage.key(i); if (!k) continue;
+              var v = localStorage.getItem(k);
+              if (v && /^uid_[A-Za-z0-9]{7,}$/.test(v)) { devId = v; break; }
+            }
+          }
+        } catch(e0){}
+        var headers = {
+          'Authorization': 'Bearer ' + String(meta.token || ''),
+          'Content-Type': 'application/json',
+          'Accept-Language': String(meta.acceptLanguage || 'en-US'),
+          'X-FE-Version': String(meta.feVersion || ''),
+          'X-Signature': String(meta.sig || ''),
+          'Accept': 'text/event-stream'
+        };
+        if (devId) headers['X-Device-ID'] = devId;
+        post2({ type:'send_debug', text:'page-context fetch ' + String(meta.url || '').slice(0, 90) + ' deviceId=' + (devId ? 'present' : 'absent') });
+        var res = await fetch(String(meta.url || ''), {
+          method: 'POST',
+          headers: headers,
+          credentials: 'include',
+          body: bodyStr,
+          signal: ctrl.signal
+        });
+        post2({ type:'send_status', status: res.status });
+        if (!res.ok) {
+          var errText = '';
+          try { errText = (await res.text()).slice(0, 200); } catch(e1){}
+          post2({ type:'send_error', message:'HTTP ' + res.status + ' ' + errText });
+          return;
+        }
+        if (!res.body || !res.body.getReader) {
+          var whole = await res.text();
+          post2({ type:'send_chunk', text: whole });
+          post2({ type:'send_done' });
+          return;
+        }
+        var reader = res.body.getReader();
+        var dec = new TextDecoder();
+        var buf = '';
+        var flushTimer = null;
+        function flush(){
+          if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+          if (buf) { var t2 = buf; buf = ''; post2({ type:'send_chunk', text: t2 }); }
+        }
+        function scheduleFlush(){ if (!flushTimer) flushTimer = setTimeout(flush, 20); }
+        for (;;) {
+          var r = await reader.read();
+          if (r.done) break;
+          buf += dec.decode(r.value, { stream: true });
+          if (buf.length >= 8192) flush(); else scheduleFlush();
+        }
+        try { buf += dec.decode(); } catch(e2){}
+        flush();
+        post2({ type:'send_done' });
+      } catch(err) {
+        var name = (err && err.name) || '';
+        post2({ type:'send_error', message: name === 'AbortError' ? '__ABORTED__' : String((err && err.message) || err).slice(0, 300) });
+      }
+    })();
+  };
+  post({ type:'log', level:'bridge', text:'send-chat transport installed (page-context completions)' });
+})();
+`;
 }
 
 /** Bootstraps the captcha SDK on the real chat.z.ai page — the same sequence
  * as the web's BN(): ensure SDK → (re)init with the site's exact config →
- * click the hidden trigger button. Idempotent per document load. */
+ * click the hidden trigger button. Idempotent per document load.
+ *
+ * Also runs the cookie HARVEST loop: posts the JS-visible session/WAF cookies
+ * (document.cookie) to RN every 8s so native chat requests can carry the same
+ * session context (lib/cookie-jar.ts). HttpOnly cookies (token/acw_tc) are
+ * invisible to JS — the ones we CAN see are exactly the WAF bot-check set. */
 export function buildBootstrapJS(opts: BootstrapOptions): string {
   const autoShow = opts.autoShow ? 'true' : 'false';
+  const tokenJson = JSON.stringify(opts.sessionToken ?? '');
   return `
 (function(){
   function post(m){ try { window.ReactNativeWebView.postMessage(JSON.stringify(m)); } catch(e){} }
   if (window.__rnCaptchaBooted) { post({ type:'log', level:'boot', text:'bootstrap re-run — already booted, skipping' }); return; }
   window.__rnCaptchaBooted = true;
   var AUTO_SHOW = ${autoShow};
+  var RN_TOKEN = ${tokenJson};
+
+  /* ---- cookie harvest (session parity, see lib/cookie-jar.ts) ------- */
+  function harvestCookies(){
+    try {
+      var c = String(document.cookie || '');
+      var keep = [];
+      c.split(';').forEach(function(p){
+        var n = String(p).split('=')[0] || '';
+        if (/^(ssxmod_itna2?|acw_tc|cdn_sec_tc|acw_sc__v2|token)$/i.test(n.trim())) keep.push(p.trim());
+      });
+      post({ type:'cookies', cookie: keep.join('; ') });
+      if (RN_TOKEN && c.indexOf('token=') === -1) {
+        try { document.cookie = 'token=' + RN_TOKEN + '; path=/; secure'; } catch(e2){}
+      }
+    } catch(e){}
+  }
+  harvestCookies();
+  setInterval(harvestCookies, 8000);
+
+  /* ---- device id harvest (R1 §15.3) ---------------------------------
+   * The X-Device-ID the web sends IS the ARMS SDK's _arms_uid from THIS
+   * page's localStorage. Bridge it out so NATIVE requests (fallback
+   * transport / other endpoints) can present the same device identity the
+   * WebView session has (lib/device-id.ts setWebviewDeviceId). */
+  function ghe(){
+    try {
+      var t0 = localStorage.getItem('_arms_uid');
+      if (t0 && /^uid_[A-Za-z0-9]{7,}$/.test(t0)) return t0;
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i); if (!k) continue;
+        var v = localStorage.getItem(k);
+        if (v && /^uid_[A-Za-z0-9]{7,}$/.test(v)) return v;
+      }
+    } catch(e){}
+    return null;
+  }
+  var lastDeviceId = null;
+  function postDeviceId(){
+    var d = ghe();
+    if (d && d !== lastDeviceId) { lastDeviceId = d; post({ type:'device_id', value: d }); }
+  }
+  postDeviceId();
+  setInterval(postDeviceId, 15000);
 
   function isCaptchaNode(n){
     if (!n || n.nodeType !== 1) return false;
@@ -313,6 +507,7 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
             post({ type:'captcha_error', message:'captcha success fired without a verify param' });
             return;
           }
+          harvestCookies();
           post({ type:'captcha_success', captchaVerifyParam: captchaVerifyParam });
         },
         fail: function (err) {

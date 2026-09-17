@@ -6,7 +6,9 @@
 import { api, getServerTimeMs } from './api';
 import { uuidv4 } from './uuid';
 import { buildCompletionsQuery } from './fingerprint';
+import { getCookieHeader } from './cookie-jar';
 import { getDeviceId } from './device-id';
+import { isEngineReady, webviewSendStream } from './captcha-engine';
 import {
   buildSortedPayload,
   computeXSignature,
@@ -93,11 +95,18 @@ export async function fetchModels(): Promise<{ data: Model[] }> {
 // reported. CRUD requests never send X- headers, which is why only the
 // stream broke.
 //
-// Transport: RN XMLHttpRequest (the react-native-sse pattern). Native
-// setRequestHeader is GUARANTEED on the wire, and incremental responseText
-// via onprogress streams on both platforms. The previous expo/fetch
-// transport silently dropped custom headers on device (root cause of the
-// 426) — do not go back to it for this endpoint.
+// Transport (msg-13 auth-parity): the completion is issued BY the engine
+// WebView page — the same document that minted the captcha token — so the
+// request carries the web's exact context (session cookies incl. HttpOnly,
+// the ARMS _arms_uid device identity per R1 §15.3, Chrome UA, browser-set
+// Origin/Referer). Live-forensic chain: Aliyun passed our minted token
+// (T001/true) yet z.ai rejected the NATIVELY-sent request with "Captcha
+// verification failed" — mint/consume context mismatch. The auth captcha
+// works because mint+consume share the auth page; this restores the same
+// property for chat. The native XHR transport below remains as a fallback
+// for when the page cannot take the request BEFORE a response starts
+// (engine not ready, injection lost, 12s watchdog). Never after — a request
+// that already reached the server is never duplicated.
 
 export interface SSECallbacks {
   onToken: (deltaContent: string, phase: string) => void;
@@ -202,6 +211,34 @@ export async function streamChatCompletion(
     }
   };
 
+  // ── Transport 1: page-context fetch (auth-parity) ──────────────────
+  // The engine page (same document that minted the captcha token) issues
+  // the POST itself and streams SSE chunks back through the bridge.
+  // Preflight failure (engine not ready / wedged / busy) falls through to
+  // native XHR — a request that already reached the server is never
+  // duplicated.
+  if (!signal?.aborted) {
+    const outcome = await webviewSendStream({
+      url,
+      bodyJson: JSON.stringify(finalBody),
+      signature,
+      token,
+      feVersion: ZAI_FE_VERSION,
+      acceptLanguage: 'en-US',
+      signal,
+      onChunk: feed,
+      onDone: finish,
+      onFail: fail,
+    });
+    if (outcome === 'completed') {
+      return;
+    }
+    console.log(
+      `[chat-api] page-context transport unavailable (engineReady=${isEngineReady()}) — native XHR fallback`,
+    );
+  }
+
+  // ── Transport 2: native XHR ──────────────────────────────────
   const xhr = new XMLHttpRequest();
   xhr.open('POST', url, true);
   xhr.responseType = 'text';
@@ -216,6 +253,17 @@ export async function streamChatCompletion(
   // R1 §15: X-Device-ID rides every chat-completions request (bundle's wy()
   // injector). Its absence is a risk signal — send a stable format-correct id.
   xhr.setRequestHeader('X-Device-ID', await getDeviceId());
+  // Session parity (captcha): the web sends its session/WAF cookies with the
+  // completion — the captcha verification is bound to that session. Carry
+  // everything captured from the app's own responses + the captcha WebViews
+  // (lib/cookie-jar.ts). RN's native XHR permits the Cookie header.
+  const cookieHeader = getCookieHeader();
+  if (cookieHeader) {
+    try {
+      xhr.setRequestHeader('Cookie', cookieHeader);
+      console.log(`[chat-api] cookie header attached (${cookieHeader.length} chars)`);
+    } catch {}
+  }
 
   let processedOffset = 0;
   xhr.onprogress = () => {

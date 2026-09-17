@@ -8,8 +8,9 @@
  * api.z.ai = the developer LLM API (API key auth, no captcha)
  */
 
-import * as SecureStore from 'expo-secure-store';
+import { SecureStore } from '@/lib/secure-store-weak';
 import { Platform } from 'react-native';
+import { noteSetCookie } from './cookie-jar';
 
 const CHAT_BASE = 'https://chat.z.ai';
 const API_BASE = 'https://api.z.ai/api/paas/v4';
@@ -135,6 +136,12 @@ async function request<T>(
     });
 
     observeServerDate(res);
+    // Session parity (captcha): remember the session/WAF cookies z.ai hands
+    // the app so native chat requests can present the same context. Android
+    // RN exposes Set-Cookie via Headers.get; iOS hides it (best effort).
+    try {
+      noteSetCookie(res.headers.get('set-cookie'));
+    } catch {}
     const text = await res.text();
     let data: unknown;
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }

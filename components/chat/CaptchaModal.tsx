@@ -1,55 +1,34 @@
 /**
- * CaptchaModal v2 — Aliyun CAPTCHA challenge, run on the REAL chat.z.ai page.
+ * CaptchaModal v3 — Aliyun CAPTCHA challenge, run on the REAL chat.z.ai page.
  *
- * WHY v2 (device failure report: "close button visible, verification panel
- * never appears") — v1 loaded a raw HTML string with baseUrl="https://chat.z.ai"
- * and drove the Aliyun SDK from it. Every failure inside that page was SILENT:
- * script load, SDK init, config fetch, risk check, instance.show() — none of
- * it surfaced to RN, so a blank modal was undiagnosable. v2 strategy:
+ * v3 (session parity + visible-state UX):
+ *   - The WebView mounts only after the app JWT resolves, and injects it as
+ *     the `token` cookie at document-start (buildBridgeJS) — the mint session
+ *     becomes the SAME session the retrying chat request identifies as. The
+ *     live-forensic root cause of "Captcha verification failed" was the
+ *     mint/send session mismatch: the web always solves and sends in one
+ *     browser. Page cookies are additionally harvested (document.cookie →
+ *     lib/cookie-jar.ts) so the native retry carries the same WAF context.
+ *   - Blank-page fix: the site shell is hidden (by design) and a TRACELESS
+ *     mint shows no SDK popup, so the modal looked like an empty white page.
+ *     A branded overlay now covers the WebView ("Security verification…")
+ *     until either the mint succeeds (modal auto-closes) or a REAL slider
+ *     challenge appears (popup_state.popupVisible → overlay drops to reveal
+ *     the SDK's own puzzle).
  *
- *   1. Load https://chat.z.ai/ itself (the user's own suggestion, and the
- *      environment where the captcha demonstrably works — SceneId didk33e0 is
- *      bound to that exact origin, R1 §14.3). location.host is genuinely
- *      chat.z.ai, cookies/storage behave, no origin-imitation edge cases.
- *   2. Bridge EVERYTHING (R1 §14 contract):
- *      - console bridge (warn/error) + window.onerror + unhandledrejection
- *        installed before content loads → every page failure lands in Metro
- *        logs (/tmp/expo.log) via postMessage.
- *      - bootstrap (after load): hide the site's UI (existing children inline-
- *        hidden; MutationObserver hides future site nodes but whitelists
- *        captcha/aliyun nodes so the SDK's own popup stays visible), ensure
- *        AliyunCaptcha.js is loaded (site loads it lazily — we inject if
- *        window.initAliyunCaptcha is missing), create OUR OWN containers
- *        (#rn-captcha-element / #rn-captcha-trigger — unique ids avoid
- *        colliding with the site's own chat-captcha-* nodes), initAliyunCaptcha
- *        with the bundle's chat config (host-conditional SceneId, mode popup,
- *        region sgp, prefix no8xfe, slide 320×40, logo — R1 §14.3/§14.4),
- *        instance.show() with button-click fallback (the same "re-trigger"
- *        the web performs), then verify the popup actually appeared and
- *        report popup_state.
- *   3. Never trust silence: a watchdog demands captcha_ready within 25s of
- *      page load, else auto-reloads (up to 2 in-session retries), then surfaces
- *      an error pill with the last known message + a Retry button. Every bridge
- *      message is console-logged so the device is always diagnosable from here.
- *   4. On solve, captchaVerifyCallback posts the raw token to RN (single-use
- *      server token — forwarded to onVerified immediately, R1 §19.16 retry).
- *
- * RN chrome: dim overlay + status pill (loading → preparing → ready / error)
- * + ✕ Close. The slide puzzle, popup styling and success state are all the
- * SDK's own visuals rendered inside the WebView.
- *
- * NEXT (BN()-parity, R1 §19.17): a hidden CaptchaEngine WebView that pre-fetches
- * tokens before each send (oc=await BN() on the web) so the slider mostly never
- * shows. Built on the same bridge/bootstrap.
+ * v2 diagnostics preserved: full console/error/network bridge (installed
+ * before content loads), 25s captcha_ready watchdog with ≤2 parent-owned
+ * auto-reloads, error pill + Retry, popup probes, raw verify-param
+ * passthrough (never String()-coerced).
  */
 
 import React, { useCallback, useRef, useState } from 'react';
-import { Modal, Platform, Pressable, Text, View, useColorScheme } from 'react-native';
+import { ActivityIndicator, Modal, Platform, Pressable, Text, View, useColorScheme } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { WebViewMessageEvent } from 'react-native-webview';
-import { BRIDGE_JS as sharedBridgeJs, CAPTCHA_USER_AGENT, buildBootstrapJS } from '@/lib/captcha-web';
-
-const sharedBootstrapJs = buildBootstrapJS({ autoShow: true });
+import { CAPTCHA_USER_AGENT, buildBootstrapJS, buildBridgeJS } from '@/lib/captcha-web';
+import { useCaptchaSessionToken } from '@/lib/captcha-session';
+import { notePageCookies } from '@/lib/cookie-jar';
 
 export interface CaptchaModalProps {
   visible: boolean;
@@ -58,13 +37,6 @@ export interface CaptchaModalProps {
   /** User dismissed (back button / close) without solving. */
   onDismiss: () => void;
 }
-
-/* Injected scripts are shared with the hidden CaptchaEngineView
- * (lib/captcha-web.ts) — the modal runs the visible challenge flow
- * (autoShow: true, the web's "re-trigger" on FRONTEND_CAPTCHA_REQUIRED,
- * R2 §6.3); the engine mints tokens silently (BN()-parity, R1 §19.17). */
-const BRIDGE_JS = sharedBridgeJs;
-const BOOTSTRAP_JS = sharedBootstrapJs;
 
 /* ------------------------------------------------------------------ */
 /* Bridge message shape                                                */
@@ -76,6 +48,7 @@ type CaptchaEvent =
   | { type: 'captcha_success'; captchaVerifyParam?: string | Record<string, unknown> }
   | { type: 'captcha_error'; message?: string }
   | { type: 'popup_state'; panelFound?: boolean; popupVisible?: boolean; width?: number; height?: number; detail?: string }
+  | { type: 'cookies'; cookie?: string }
   | { type: 'reload' }; // internal: session → parent watchdog request
 
 type Phase = 'loading' | 'preparing' | 'ready' | 'error';
@@ -92,8 +65,10 @@ const MAX_AUTO_RELOADS = 2;
  */
 const CaptchaSession = React.memo(function CaptchaSession({
   onEvent,
+  sessionToken,
 }: {
   onEvent: (e: CaptchaEvent) => void;
+  sessionToken: string | null;
 }) {
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settledRef = useRef(false);
@@ -130,6 +105,11 @@ const CaptchaSession = React.memo(function CaptchaSession({
       switch (msg.type) {
         case 'log':
           console.log(`[captcha-web][${msg.level}] ${msg.text}`);
+          return;
+        case 'cookies':
+          // Session parity: forward the page's JS-visible WAF/session cookies
+          // to the shared jar used by the native chat requests.
+          if (msg.cookie) notePageCookies(msg.cookie);
           return;
         case 'captcha_ready':
           clearWatchdog();
@@ -179,8 +159,8 @@ const CaptchaSession = React.memo(function CaptchaSession({
       thirdPartyCookiesEnabled
       setSupportMultipleWindows={false}
       userAgent={CAPTCHA_USER_AGENT}
-      injectedJavaScriptBeforeContentLoaded={BRIDGE_JS}
-      injectedJavaScript={BOOTSTRAP_JS}
+      injectedJavaScriptBeforeContentLoaded={buildBridgeJS(sessionToken)}
+      injectedJavaScript={buildBootstrapJS({ autoShow: true, sessionToken })}
       onMessage={handleMessage}
       onLoadEnd={handleLoadEnd}
       onShouldStartLoadWithRequest={(req) => {
@@ -207,9 +187,9 @@ const CaptchaSession = React.memo(function CaptchaSession({
 /* ------------------------------------------------------------------ */
 
 const PHASE_LABEL: Record<Phase, string> = {
-  loading: 'Loading chat.z.ai…',
+  loading: 'Connecting to chat.z.ai…',
   preparing: 'Preparing security check…',
-  ready: 'Verification ready',
+  ready: 'Verifying your session…',
   error: 'Verification failed to start',
 };
 
@@ -218,10 +198,14 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
   const isDark = colorScheme === 'dark';
   const settledRef = useRef(false);
   const reloadsRef = useRef(0); // survives session remounts — owns the reload budget
+  const sessionToken = useCaptchaSessionToken();
 
   const [phase, setPhase] = useState<Phase>('loading');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [sessionKey, setSessionKey] = useState(0);
+  /** True once the SDK's own challenge UI is on screen — the branded overlay
+   * steps aside so the user can actually solve the slider. */
+  const [challengeVisible, setChallengeVisible] = useState(false);
 
   const handleEvent = useCallback(
     (e: CaptchaEvent) => {
@@ -238,14 +222,18 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
           onVerified(e.captchaVerifyParam as string);
           return;
         case 'popup_state':
-          // Diagnostics only — logged in session; presence of the popup is
-          // ultimately proven by the SDK's own ready/success callbacks.
+          // A visible popup = a real interactive challenge. Drop the overlay
+          // so the user can see and solve the SDK's own slider.
+          if (e.popupVisible) setChallengeVisible(true);
           return;
         case 'captcha_error':
           setPhase('error');
           setErrorMsg(e.message || 'Unknown captcha error');
           return;
+        case 'cookies':
+          return; // handled in the session
         case 'reload':
+          setChallengeVisible(false);
           if (reloadsRef.current < MAX_AUTO_RELOADS) {
             reloadsRef.current += 1;
             setSessionKey((k) => k + 1);
@@ -267,14 +255,18 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
     reloadsRef.current = 0; // manual retry renews the auto-reload budget
     setPhase('loading');
     setErrorMsg(null);
+    setChallengeVisible(false);
     setSessionKey((k) => k + 1);
   }, []);
 
   const handleClose = useCallback(() => {
     settledRef.current = false;
     reloadsRef.current = 0;
+    setChallengeVisible(false);
     onDismiss();
   }, [onDismiss]);
+
+  const showOverlay = phase !== 'error' && !challengeVisible;
 
   return (
     <Modal
@@ -286,8 +278,88 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
     >
       <View style={{ flex: 1, backgroundColor: isDark ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.35)' }}>
         {/* Fresh WebView per open / per retry — clean SDK + page state, refs
-            reset by unmount (no effect-driven state churn). */}
-        {visible && <CaptchaSession key={`captcha-session-${sessionKey}`} onEvent={handleEvent} />}
+            reset by unmount (no effect-driven state churn). Mounts only after
+            the session token resolved (document-start cookie injection). */}
+        {visible && sessionToken !== undefined && (
+          <CaptchaSession
+            key={`captcha-session-${sessionKey}`}
+            sessionToken={sessionToken ?? null}
+            onEvent={handleEvent}
+          />
+        )}
+
+        {/* Branded overlay — the page behind is intentionally blank while the
+            risk engine runs its (usually silent) traceless check. Without
+            this the modal reads as "a white page that does nothing". */}
+        {showOverlay && (
+          <View
+            pointerEvents="auto"
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingHorizontal: 28,
+            }}
+          >
+            <View
+              style={{
+                width: '100%',
+                maxWidth: 340,
+                alignItems: 'center',
+                gap: 14,
+                paddingHorizontal: 24,
+                paddingVertical: 28,
+                borderRadius: 20,
+                backgroundColor: isDark ? 'rgba(24,24,28,0.97)' : 'rgba(255,255,255,0.98)',
+                borderWidth: 1,
+                borderColor: isDark ? '#2a2a30' : '#e4e4e7',
+                shadowColor: '#000',
+                shadowOpacity: 0.18,
+                shadowRadius: 18,
+                shadowOffset: { width: 0, height: 8 },
+                elevation: 10,
+              }}
+            >
+              <View
+                style={{
+                  width: 56,
+                  height: 56,
+                  borderRadius: 28,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: isDark ? 'rgba(13,159,255,0.14)' : 'rgba(13,159,255,0.10)',
+                }}
+              >
+                <Text style={{ fontSize: 26, color: '#0d9fff' }}>🛡</Text>
+              </View>
+              <Text
+                style={{
+                  fontSize: 17,
+                  fontWeight: '700',
+                  color: isDark ? '#f5f5f7' : '#18181b',
+                  textAlign: 'center',
+                }}
+              >
+                Security verification
+              </Text>
+              <Text
+                style={{
+                  fontSize: 13,
+                  lineHeight: 19,
+                  color: isDark ? '#a1a1aa' : '#52525b',
+                  textAlign: 'center',
+                }}
+              >
+                Checking this session with z.ai — no action needed unless a puzzle appears.
+              </Text>
+              <ActivityIndicator color="#0d9fff" style={{ marginTop: 4 }} />
+            </View>
+          </View>
+        )}
 
         {/* Status / error pill — bottom-left, above the (hidden) site UI. */}
         <View

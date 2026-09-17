@@ -29,8 +29,25 @@
  * a wedge (no popup after trigger) surfaces as captcha_error → engine reload.
  */
 
+import { notePageCookies } from './cookie-jar';
+import { setWebviewDeviceId } from './device-id';
+
 export interface EngineEvent {
-  type: 'log' | 'captcha_ready' | 'captcha_success' | 'captcha_error' | 'popup_state';
+  type:
+    | 'log'
+    | 'captcha_ready'
+    | 'captcha_success'
+    | 'captcha_error'
+    | 'popup_state'
+    | 'cookies'
+    /** The page's own ARMS _arms_uid (R1 §15.3) — native requests adopt it. */
+    | 'device_id'
+    /** Page-context completion transport (auth-parity, msg-13). */
+    | 'send_debug'
+    | 'send_status'
+    | 'send_chunk'
+    | 'send_done'
+    | 'send_error';
   level?: string;
   text?: string;
   captchaVerifyParam?: string;
@@ -40,6 +57,14 @@ export interface EngineEvent {
   width?: number;
   height?: number;
   detail?: string;
+  /** JS-visible session/WAF cookies harvested from the page (session parity). */
+  cookie?: string;
+  /** device_id value. */
+  value?: string;
+  /** Completion transport correlation id. */
+  reqId?: string;
+  /** HTTP status of the page-context fetch. */
+  status?: number;
 }
 
 interface PendingRequest {
@@ -68,6 +93,151 @@ let modalActive = false;
 export function setEngineHandlers(handlers: { kick: () => void; reload: () => void } | null) {
   kickHandler = handlers ? handlers.kick : null;
   reloadHandler = handlers ? handlers.reload : null;
+}
+
+// ─── Page-context completion transport (auth-parity, msg-13) ────────────
+//
+// The completion is issued BY the engine page (the same document that minted
+// the captcha token), so the request carries the web's exact context:
+// HttpOnly+session cookies, the ARMS _arms_uid device identity, Chrome UA and
+// browser-set Origin/Referer. The SSE body is streamed back as send_chunk
+// events and fed into chat-api's shared parser. Native XHR remains the
+// fallback whenever the page cannot take the request BEFORE a response starts
+// (engine not ready, injection lost, watchdog) — never after, so a request
+// that already reached the server can never be duplicated.
+
+interface ActiveSend {
+  reqId: string;
+  gotStatus: boolean;
+  settled: boolean;
+  aborted: boolean;
+  onChunk: (text: string) => void;
+  onDone: () => void;
+  onFail: (err: Error) => void;
+  resolve: (outcome: 'completed' | 'preflight-failed') => void;
+  watchdog?: ReturnType<typeof setTimeout>;
+  detach: () => void;
+}
+
+let activeSend: ActiveSend | null = null;
+let injectHandler: ((js: string) => void) | null = null;
+
+/** Registered by CaptchaEngineView on mount; nulled on unmount. */
+export function setSendHandlers(handlers: { inject: (js: string) => void } | null): void {
+  injectHandler = handlers ? handlers.inject : null;
+}
+
+function inject(js: string): boolean {
+  try {
+    if (!injectHandler) return false;
+    injectHandler(js);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function settleSend(mode: 'done' | 'fail' | 'preflight', err?: Error): void {
+  const s = activeSend;
+  if (!s || s.settled) return;
+  s.settled = true;
+  if (s.watchdog) clearTimeout(s.watchdog);
+  activeSend = null;
+  s.detach();
+  if (mode === 'done') {
+    s.resolve('completed');
+    s.onDone();
+  } else if (mode === 'fail') {
+    s.resolve('completed'); // request already happened — caller must NOT resend natively
+    s.onFail(err ?? new Error('page-context stream failed'));
+  } else {
+    s.resolve('preflight-failed'); // nothing sent — caller falls back to native XHR
+  }
+}
+
+export interface WebViewSendOptions {
+  url: string;
+  bodyJson: string;
+  signature: string;
+  token: string;
+  feVersion: string;
+  acceptLanguage: string;
+  signal?: AbortSignal;
+  onChunk: (text: string) => void;
+  onDone: () => void;
+  onFail: (err: Error) => void;
+}
+
+/**
+ * Run one chat completion inside the engine page's context. Resolves
+ * 'completed' once the transport settled (onDone/onFail already invoked) or
+ * 'preflight-failed' when the request never left (caller may retry natively).
+ */
+export function webviewSendStream(opts: WebViewSendOptions): Promise<'completed' | 'preflight-failed'> {
+  return new Promise((resolve) => {
+    if (!engineReady || !injectHandler || activeSend) {
+      resolve('preflight-failed');
+      return;
+    }
+    if (opts.signal?.aborted) {
+      opts.onDone(); // mirror native onabort → finish()
+      resolve('completed');
+      return;
+    }
+    const reqId = `snd_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e9).toString(36)}`;
+    const signal = opts.signal;
+    const onAbort = () => {
+      const s = activeSend;
+      if (!s || s.reqId !== reqId) return;
+      s.aborted = true;
+      inject('window.__rnAbortChat && window.__rnAbortChat(); true;');
+      // Native parity: xhr.onabort → finish(). The page's AbortError report
+      // (if any) is ignored via the settled flag.
+      settleSend('done');
+    };
+    const detach = () => signal?.removeEventListener?.('abort', onAbort);
+
+    activeSend = {
+      reqId,
+      gotStatus: false,
+      settled: false,
+      aborted: false,
+      onChunk: opts.onChunk,
+      onDone: opts.onDone,
+      onFail: opts.onFail,
+      resolve,
+      detach,
+    };
+    // No HTTP status within 12s of the send = page wedged/reloaded → the
+    // request most likely never left → native fallback.
+    activeSend.watchdog = setTimeout(() => {
+      const s = activeSend;
+      if (s && s.reqId === reqId && !s.gotStatus) {
+        console.log('[captcha-engine] send watchdog — no page response, preflight fail');
+        settleSend('preflight');
+      }
+    }, 12_000);
+    signal?.addEventListener?.('abort', onAbort);
+
+    // Chunked body injection (injectJavaScript = one IPC call per string).
+    const CHUNK = 30_000;
+    for (let i = 0; i < opts.bodyJson.length; i += CHUNK) {
+      inject(`window.__rnChatBodyAppend(${JSON.stringify(opts.bodyJson.slice(i, i + CHUNK))}); true;`);
+    }
+    const meta = {
+      reqId,
+      url: opts.url,
+      token: opts.token,
+      sig: opts.signature,
+      feVersion: opts.feVersion,
+      acceptLanguage: opts.acceptLanguage,
+    };
+    const ok = inject(`window.__rnSendChat(${JSON.stringify(meta)}); true;`);
+    if (!ok) {
+      console.log('[captcha-engine] send injection failed — preflight fail');
+      settleSend('preflight');
+    }
+  });
 }
 
 /** Called by the chat screen around the visible challenge modal lifecycle. */
@@ -141,10 +311,14 @@ export function handleEngineEvent(raw: string): void {
       console.log('[captcha-engine][error]', msg.message ?? '');
       if (pending) {
         resolvePending(null);
-        // A wedged page (no popup after trigger) can't mint — fresh page next time.
-        try {
-          reloadHandler?.();
-        } catch {}
+        // A wedged page (no popup after trigger) can't mint — fresh page next
+        // time. NEVER reload mid-stream: the page is the completion transport
+        // and a remount would kill an active SSE request.
+        if (!activeSend) {
+          try {
+            reloadHandler?.();
+          } catch {}
+        }
       }
       return;
     case 'popup_state':
@@ -160,6 +334,59 @@ export function handleEngineEvent(raw: string): void {
         console.log('[captcha-engine] slider demanded — challenge mode on (retry in 5 min)');
       }
       return;
+    case 'cookies':
+      // Session parity: merge the page's JS-visible WAF/session cookies so
+      // native chat requests carry the same context (lib/cookie-jar.ts).
+      if (msg.cookie) {
+        notePageCookies(msg.cookie);
+      }
+      return;
+    case 'device_id':
+      // R1 §15.3: the page's ARMS _arms_uid IS the web's X-Device-ID. Adopt it
+      // so native fallback requests present the WebView session's identity.
+      if (msg.value) {
+        setWebviewDeviceId(msg.value);
+        console.log('[captcha-engine] device id adopted from page (R1 §15.3)');
+      }
+      return;
+    case 'send_debug':
+      console.log(`[captcha-engine][send] ${msg.text ?? ''}`);
+      return;
+    case 'send_status':
+      if (activeSend && activeSend.reqId === msg.reqId) {
+        activeSend.gotStatus = true;
+        if (activeSend.watchdog) {
+          clearTimeout(activeSend.watchdog);
+          activeSend.watchdog = undefined;
+        }
+        console.log(`[captcha-engine] page-context fetch status ${msg.status}`);
+      }
+      return;
+    case 'send_chunk':
+      if (activeSend && activeSend.reqId === msg.reqId && !activeSend.settled) {
+        activeSend.onChunk(msg.text ?? '');
+      }
+      return;
+    case 'send_done':
+      if (activeSend && activeSend.reqId === msg.reqId) {
+        settleSend('done');
+      }
+      return;
+    case 'send_error': {
+      const s = activeSend;
+      if (s && s.reqId === msg.reqId && !s.settled) {
+        const m = msg.message ?? 'page fetch failed';
+        if (s.aborted || m === '__ABORTED__') {
+          settleSend('done');
+        } else if (!s.gotStatus) {
+          console.log('[captcha-engine] page send failed pre-status — native fallback:', m);
+          settleSend('preflight');
+        } else {
+          settleSend('fail', new Error(m));
+        }
+      }
+      return;
+    }
   }
 }
 
@@ -207,11 +434,16 @@ export function requestCaptchaToken(timeoutMs = 3500): Promise<string | null> {
 }
 
 /** Engine page restarted (crash/reload) — ready state and cached risk context
- * are stale until the new page reports captcha_ready. */
+ * are stale until the new page reports captcha_ready. An active page-context
+ * stream dies with the page: fail it (the request MAY have reached the server,
+ * so no native resend — the user retries manually). */
 export function markEngineRestarted(): void {
   engineReady = false;
   cachedToken = null;
   cachedAt = 0;
   challengeMode = false;
   if (pending) resolvePending(null);
+  if (activeSend) {
+    settleSend('fail', new Error('Captcha engine restarted mid-stream — please retry'));
+  }
 }

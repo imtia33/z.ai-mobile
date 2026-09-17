@@ -12,7 +12,7 @@ import {
   BottomSheetView,
   type BottomSheetMethods,
 } from '@expo/ui/community/bottom-sheet';
-import * as SecureStore from 'expo-secure-store';
+import { SecureStore } from '@/lib/secure-store-weak';
 
 const AUTH_URL = 'https://chat.z.ai/auth';
 

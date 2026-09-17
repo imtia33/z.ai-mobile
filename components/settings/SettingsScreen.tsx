@@ -58,7 +58,7 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import Constants from 'expo-constants';
-import * as SecureStore from 'expo-secure-store';
+import { SecureStore } from '@/lib/secure-store-weak';
 import { openBrowserAsync, WebBrowserPresentationStyle } from 'expo-web-browser';
 import { Button } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
