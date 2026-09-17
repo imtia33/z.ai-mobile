@@ -29,43 +29,46 @@ export default function SignupScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [captchaVisible, setCaptchaVisible] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
 
-  const handleCaptcha = async (captchaParam: string | null) => {
+  // Captcha solved → store the token (don't submit yet)
+  const handleCaptcha = (token: string | null) => {
     setCaptchaVisible(false);
-    if (!captchaParam) {
-      setLoading(false);
-      return;
+    if (token) {
+      setCaptchaToken(token);
+      setError(null);
+    } else {
+      setCaptchaToken(null);
     }
-    // Send signup WITH the captcha token (single request)
+  };
+
+  // Submit — only fires when captcha is already verified
+  const handleSignUp = async () => {
+    if (!captchaToken) return;
     setLoading(true);
     setError(null);
     try {
       const session = await api.signup({
         name: name.trim(), email: email.trim(), password,
-        captcha_verify_param: captchaParam,
+        captcha_verify_param: captchaToken,
       });
       await signInWithToken(session.token);
       router.replace('/');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign up failed';
-      // If z.ai rejected the captcha token (expired/consumed), re-open
-      // the captcha so the user can solve a fresh one.
       if (msg.toLowerCase().includes('captcha')) {
-        setCaptchaVisible(true);
-        return;
+        setCaptchaToken(null);
+        setError('Captcha expired. Please verify again.');
+      } else {
+        setError(msg);
       }
-      setError(msg);
     } finally {
       setLoading(false);
     }
   };
 
-  // Tap "Create account" → open captcha FIRST, then signup happens in handleCaptcha
-  const handleSignUp = () => {
-    setLoading(true);
-    setError(null);
-    setCaptchaVisible(true);
-  };
+  const successColor = '#22c55e';
+  const canSubmit = name.trim() && email.trim() && password.trim() && agreeTerms && captchaToken && !loading;
 
   const handleOAuth = async (provider: 'google' | 'github') => {
     setLoading(true);
@@ -153,9 +156,40 @@ export default function SignupScreen() {
             <ControlField.Indicator variant="checkbox" />
           </ControlField>
 
+          {/* CAPTCHA verification — separate from submit */}
+          <Pressable
+            onPress={() => { setCaptchaToken(null); setCaptchaVisible(true); }}
+            style={{
+              flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+              height: 52, borderRadius: 12,
+              backgroundColor: captchaToken ? successColor + '15' : inputBg,
+              borderWidth: 1,
+              borderColor: captchaToken ? successColor : borderColor,
+              paddingHorizontal: 14,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={{
+                width: 24, height: 24, borderRadius: 6,
+                backgroundColor: captchaToken ? successColor : 'transparent',
+                borderWidth: captchaToken ? 0 : 1.5,
+                borderColor: mutedColor,
+                alignItems: 'center', justifyContent: 'center',
+              }}>
+                {captchaToken && <Icon name="check" size={16} color="#fff" />}
+              </View>
+              <Text style={{ fontSize: 14, fontWeight: '500', color: captchaToken ? successColor : textColor }}>
+                {captchaToken ? 'Verified' : 'Verify you\'re human'}
+              </Text>
+            </View>
+            {!captchaToken && (
+              <Text style={{ fontSize: 12, color: mutedColor }}>Tap to verify</Text>
+            )}
+          </Pressable>
+
           {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
 
-          <Button variant="primary" size="lg" onPress={handleSignUp} isDisabled={loading || !name.trim() || !email.trim() || !password.trim() || !agreeTerms}>
+          <Button variant="primary" size="lg" onPress={handleSignUp} isDisabled={!canSubmit}>
             {loading ? <ActivityIndicator color="#fff" /> : 'Create account'}
           </Button>
 

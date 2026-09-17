@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { Button, Checkbox, ControlField, Label } from 'heroui-native';
+import { Button, ControlField, Label } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
@@ -20,6 +20,7 @@ export default function LoginScreen() {
   const mutedColor = isDark ? '#9aa' : '#666';
   const inputBg = isDark ? '#1a1a1f' : '#f4f4f5';
   const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
+  const successColor = '#22c55e';
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -28,44 +29,44 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [captchaVisible, setCaptchaVisible] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
 
-  // Called when the captcha WebView solves or is dismissed
-  const handleCaptcha = async (captchaParam: string | null) => {
+  // Captcha solved → store the token (don't submit yet)
+  const handleCaptcha = (token: string | null) => {
     setCaptchaVisible(false);
-    if (!captchaParam) {
-      setLoading(false);
-      return;
+    if (token) {
+      setCaptchaToken(token);
+      setError(null);
+    } else {
+      setCaptchaToken(null);
     }
-    // Send signin WITH the captcha token (single request)
+  };
+
+  // Submit — only fires when captcha is already verified
+  const handleSignIn = async () => {
+    if (!captchaToken) return;
     setLoading(true);
     setError(null);
     try {
       const session = await api.signin({
         email: email.trim(),
         password,
-        captcha_verify_param: captchaParam,
+        captcha_verify_param: captchaToken,
       });
       await signInWithToken(session.token);
       router.replace('/');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign in failed';
-      // If z.ai rejected the captcha token (expired/consumed), re-open
-      // the captcha so the user can solve a fresh one.
+      // If the captcha token was rejected, clear it so the user re-verifies
       if (msg.toLowerCase().includes('captcha')) {
-        setCaptchaVisible(true);
-        return;
+        setCaptchaToken(null);
+        setError('Captcha expired. Please verify again.');
+      } else {
+        setError(msg);
       }
-      setError(msg);
     } finally {
       setLoading(false);
     }
-  };
-
-  // Tap "Sign in" → open captcha FIRST, then the actual signin happens in handleCaptcha
-  const handleSignIn = () => {
-    setLoading(true);
-    setError(null);
-    setCaptchaVisible(true);
   };
 
   const handleGuest = async () => {
@@ -92,6 +93,8 @@ export default function LoginScreen() {
     } finally { setLoading(false); }
   };
 
+  const canSubmit = email.trim() && password.trim() && captchaToken && !loading;
+
   return (
     <ScreenContainer>
       <View style={{ flex: 1, paddingHorizontal: 24, justifyContent: 'center' }}>
@@ -110,14 +113,13 @@ export default function LoginScreen() {
 
         {/* Form */}
         <View style={{ gap: 16 }}>
-          {/* Email — custom input with fixed-width icon container (no cutoff) */}
+          {/* Email */}
           <View>
             <Text style={{ fontSize: 14, fontWeight: '500', color: textColor, marginBottom: 6 }}>Email</Text>
             <View style={{
               flexDirection: 'row', alignItems: 'center',
               height: 52, borderRadius: 12,
-              backgroundColor: inputBg,
-              borderWidth: 1, borderColor: borderColor,
+              backgroundColor: inputBg, borderWidth: 1, borderColor: borderColor,
               paddingHorizontal: 14,
             }}>
               <View style={{ width: 24, marginRight: 10, alignItems: 'center' }}>
@@ -142,8 +144,7 @@ export default function LoginScreen() {
             <View style={{
               flexDirection: 'row', alignItems: 'center',
               height: 52, borderRadius: 12,
-              backgroundColor: inputBg,
-              borderWidth: 1, borderColor: borderColor,
+              backgroundColor: inputBg, borderWidth: 1, borderColor: borderColor,
               paddingHorizontal: 14,
             }}>
               <View style={{ width: 24, marginRight: 10, alignItems: 'center' }}>
@@ -164,7 +165,7 @@ export default function LoginScreen() {
             </View>
           </View>
 
-          {/* Remember + Forgot — ControlField wraps checkbox + label in a pressable area */}
+          {/* Remember + Forgot */}
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <ControlField isSelected={remember} onSelectedChange={setRemember} style={{ flex: 1 }}>
               <Label style={{ flex: 1 }}>
@@ -177,10 +178,41 @@ export default function LoginScreen() {
             </Pressable>
           </View>
 
+          {/* CAPTCHA verification — separate from submit */}
+          <Pressable
+            onPress={() => { setCaptchaToken(null); setCaptchaVisible(true); }}
+            style={{
+              flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+              height: 52, borderRadius: 12,
+              backgroundColor: captchaToken ? successColor + '15' : inputBg,
+              borderWidth: 1,
+              borderColor: captchaToken ? successColor : borderColor,
+              paddingHorizontal: 14,
+            }}
+          >
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+              <View style={{
+                width: 24, height: 24, borderRadius: 6,
+                backgroundColor: captchaToken ? successColor : 'transparent',
+                borderWidth: captchaToken ? 0 : 1.5,
+                borderColor: mutedColor,
+                alignItems: 'center', justifyContent: 'center',
+              }}>
+                {captchaToken && <Icon name="check" size={16} color="#fff" />}
+              </View>
+              <Text style={{ fontSize: 14, fontWeight: '500', color: captchaToken ? successColor : textColor }}>
+                {captchaToken ? 'Verified' : 'Verify you\'re human'}
+              </Text>
+            </View>
+            {!captchaToken && (
+              <Text style={{ fontSize: 12, color: mutedColor }}>Tap to verify</Text>
+            )}
+          </Pressable>
+
           {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
 
-          {/* Sign in */}
-          <Button variant="primary" size="lg" onPress={handleSignIn} isDisabled={loading || !email.trim() || !password.trim()}>
+          {/* Sign in — only enabled when captcha is verified */}
+          <Button variant="primary" size="lg" onPress={handleSignIn} isDisabled={!canSubmit}>
             {loading ? <ActivityIndicator color="#fff" /> : 'Sign in'}
           </Button>
 
