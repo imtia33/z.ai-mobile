@@ -46,10 +46,10 @@ export default function LoginScreen() {
     }
   };
 
-  // Check if captcha is still fresh (< 50 seconds old)
+  // Check if captcha is still fresh — Aliyun tokens expire in ~10s
   const isCaptchaFresh = () => {
     if (!captchaToken || !captchaTime) return false;
-    return Date.now() - captchaTime < 50000;
+    return Date.now() - captchaTime < 8000;
   };
 
   // Submit — re-opens captcha if expired, otherwise sends the request

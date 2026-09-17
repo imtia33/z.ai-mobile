@@ -45,9 +45,10 @@ export default function SignupScreen() {
     }
   };
 
+  // Check if captcha is still fresh — Aliyun tokens expire in ~10s
   const isCaptchaFresh = () => {
     if (!captchaToken || !captchaTime) return false;
-    return Date.now() - captchaTime < 50000;
+    return Date.now() - captchaTime < 8000;
   };
 
   const handleSignUp = async () => {
