@@ -16,13 +16,16 @@ import {
   type HighlighterCore,
   type ThemedToken,
 } from '@shikijs/core';
+import { createNativeEngine, isNativeEngineAvailable } from 'react-native-shiki-engine';
 
-let _highlighter: HighlighterCore | null = null;
+let _highlighterPromise: Promise<HighlighterCore> | null = null;
 
 // Default theme: dark-plus (same as Amplify)
 const DEFAULT_THEME = 'dark-plus';
 
-// Static imports for common languages (Metro doesn't support dynamic imports)
+// Static imports for common languages AND the theme — Metro doesn't support
+// dynamic import() (review 3-e V13: the theme was still dynamic, inconsistent
+// with the static langs and silently swallowed by .catch fallbacks).
 import langTypescript from '@shikijs/langs/typescript';
 import langJavascript from '@shikijs/langs/javascript';
 import langJsx from '@shikijs/langs/jsx';
@@ -33,6 +36,7 @@ import langCss from '@shikijs/langs/css';
 import langPython from '@shikijs/langs/python';
 import langBash from '@shikijs/langs/bash';
 import langMarkdown from '@shikijs/langs/markdown';
+import themeDarkPlus from '@shikijs/themes/dark-plus';
 
 const LANG_MODULES: Record<string, any> = {
   typescript: langTypescript,
@@ -49,17 +53,28 @@ const LANG_MODULES: Record<string, any> = {
 
 /**
  * Initialize the Shiki highlighter singleton.
- * Loads Oniguruma engine + common languages + dark-plus theme.
+ * Requires the native Oniguruma engine (react-native-shiki-engine, JSI/C++)
+ * — @shikijs/core v3+ throws without an `engine`, which previously made
+ * every highlight silently fall back to plaintext (review 3-e V13 follow-up).
+ * Promise-singleton with failure reset so a transient failure can retry.
  */
 async function getHighlighter(): Promise<HighlighterCore> {
-  if (_highlighter) return _highlighter;
+  if (_highlighterPromise) return _highlighterPromise;
 
-  _highlighter = await createHighlighterCore({
-    themes: [import('@shikijs/themes/dark-plus')],
+  if (!isNativeEngineAvailable()) {
+    throw new Error('[shiki] native engine unavailable — highlighting disabled');
+  }
+
+  _highlighterPromise = createHighlighterCore({
+    themes: [themeDarkPlus],
     langs: Object.values(LANG_MODULES),
+    engine: createNativeEngine(),
+  }).catch((err) => {
+    _highlighterPromise = null; // allow retry on next call
+    throw err;
   });
 
-  return _highlighter;
+  return _highlighterPromise;
 }
 
 export interface HighlightToken {

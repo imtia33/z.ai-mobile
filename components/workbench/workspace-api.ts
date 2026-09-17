@@ -1,0 +1,362 @@
+/**
+ * workspace-api.ts — R8 web-dev workspace client (THE data contract for the workbench).
+ *
+ * Every call hits a documented z.ai endpoint with the verified request/response shape
+ * from zai-docs/R8-web-dev-workspace.md. No invented endpoints (PORT CHARTER rule 2).
+ * Auth: plain Bearer — R8 §11 confirms these endpoints need NO X-Signature.
+ *
+ * Wire map (R8 §10 endpoint table):
+ *   up            POST /api/v1/web-dev/workspaces/up               (SSE, data: <json>\n\n)
+ *   status        POST /api/v1/web-dev/workspaces/status           {chat_id} → HTTP ok bool
+ *   user-fc       GET  /api/v1/web-dev/workspaces/user-fc          → {workspaces:[...]}
+ *   release       DELETE /api/v1/web-dev/workspaces/{chatId}       (chat- prefix stripped)
+ *   restart       POST /api/v1/web-dev/workspaces/restart          {chatId} → true
+ *   deploy        POST /api/v1/web-dev/workspaces/deploy           {chatId,deploymentId} → {deploymentUrl}
+ *   deployments   GET  /api/v1/web-dev/deployments?chatId=…        → {deployments:[...]}
+ *   ls-tree       POST /api/v1/web-dev/workspaces/files/ls-tree    {chatId} → string[]
+ *   content       POST /api/v1/web-dev/workspaces/files/content    {chatId,rev:"HEAD",filepath} → union
+ *
+ * Terminal note (R8 §5.5/§6.1): there is NO standalone terminal endpoint. Bash tool_calls
+ * stream through /api/v2/chat/completions and the client emits WORKSPACE_TERMINAL_UPDATE
+ * ({messageId,id,input,output,done,active,desc}). TerminalPane consumes lifecycle SSE here
+ * + persisted tool traces; the live completions relay is documented as a TODO there.
+ */
+
+import { api } from '../../lib/api';
+
+const BASE = 'https://chat.z.ai';
+const WEB_DEV = `${BASE}/api/v1/web-dev`;
+
+// ─── Types (R8 §2.5, §3.2, §4.1, §4.3) ────────────────────────────────────
+
+export type WorkspaceUpStatus = 'initializing' | 'existing' | 'success' | 'error';
+
+export interface WorkspaceUpEvent {
+  status?: WorkspaceUpStatus;
+  error_type?: 'user_limit_reached' | 'rate_limit_short' | 'global_limit_reached';
+  error_code?: number; // 429 → wrapper forces status:'error' + limit modal (R8 §2.6)
+  code?: number; // 403 → hard stop (server refused)
+  message?: string;
+}
+
+export interface UserWorkspace {
+  chat_id: string;
+  chat_title: string;
+  function_name: string;
+  chat_created_at: number;
+  chat_updated_at: number;
+}
+
+/** R8 §4.3 — RN adaptation: binary types cannot use URL.createObjectURL; the caller
+ *  materializes a notice (no expo blob→file pipeline is wired for v1). */
+export type FileContentResponse =
+  | { blob: false; content: string }
+  | { blob: 'html' | 'latex'; content: string }
+  | { blob: 'image' | 'audio' | 'video' | 'pdf' | 'xlsx' | 'csv' | 'docx' | 'pptx' | 'not supported'; content: '' };
+
+export interface DeploymentInfo {
+  deploymentId: string;
+  [key: string]: unknown;
+}
+
+export class WorkspaceLimitError extends Error {
+  errorType: string;
+  constructor(errorType: string) {
+    super(`Workspace limit: ${errorType}`);
+    this.errorType = errorType;
+  }
+}
+
+function stripChatPrefix(chatId: string): string {
+  return chatId.startsWith('chat-') ? chatId.slice(5) : chatId; // R8 §9.1 x0e
+}
+
+async function authedFetch(path: string, init: RequestInit & { headers?: Record<string, string> }, timeoutMs = 20000) {
+  const token = await api.getToken();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(`${BASE}${path}`, {
+      ...init,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(init.headers || {}),
+      },
+      signal: init.signal ?? controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ─── §3.1 status ───────────────────────────────────────────────────────────
+
+/** POST /workspaces/status — HTTP 200 (ok) means the workspace is up. */
+export async function getWorkspaceStatus(chatId: string, workspaceId?: string): Promise<boolean> {
+  const res = await authedFetch('/api/v1/web-dev/workspaces/status', {
+    method: 'POST',
+    body: JSON.stringify({ chat_id: chatId, workspace_id: workspaceId }),
+  });
+  return res.ok;
+}
+
+// ─── §3.2 user-fc / §3.3 release ──────────────────────────────────────────
+
+export async function listUserWorkspaces(): Promise<UserWorkspace[]> {
+  const res = await authedFetch('/api/v1/web-dev/workspaces/user-fc', { method: 'GET' });
+  if (!res.ok) throw new Error(`user-fc failed: HTTP ${res.status}`);
+  const data = (await res.json()) as { workspaces?: UserWorkspace[] };
+  return data.workspaces ?? [];
+}
+
+export async function releaseWorkspace(chatId: string): Promise<void> {
+  const res = await authedFetch(`/api/v1/web-dev/workspaces/${stripChatPrefix(chatId)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`Release failed: HTTP ${res.status}`);
+}
+
+// ─── §3.4 restart ──────────────────────────────────────────────────────────
+
+export async function restartWorkspace(chatId: string): Promise<void> {
+  const res = await authedFetch('/api/v1/web-dev/workspaces/restart', {
+    method: 'POST',
+    body: JSON.stringify({ chatId }),
+  });
+  if (!res.ok) throw new Error(`Restart failed: HTTP ${res.status}`);
+}
+
+// ─── §3.5 deploy / §3.6 deployments ───────────────────────────────────────
+
+/** Date-based deploymentId in the Tze() shape: 12-char prefix + checksum + '-d' (R8 §3.5). */
+export function generateDeploymentId(): string {
+  const now = new Date();
+  const dayOfYear = Math.floor((now.getTime() - new Date(now.getFullYear(), 0, 0).getTime()) / 86400000);
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const rand = (n: number) =>
+    Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+  const prefix = `${(now.getFullYear() % 36).toString(36)}${dayOfYear.toString(36)}${rand(10)}`.slice(0, 12);
+  const checksum = chars[prefix.length % chars.length];
+  return `${prefix}${checksum}-d`;
+}
+
+/** POST /workspaces/deploy — publish the workspace → { deploymentUrl } (R8 §3.5). */
+export async function deployWorkspace(
+  chatId: string,
+  workspaceId?: string,
+  deploymentId?: string,
+): Promise<string> {
+  const res = await authedFetch('/api/v1/web-dev/workspaces/deploy', {
+    method: 'POST',
+    body: JSON.stringify({
+      chatId,
+      deploymentId: deploymentId || generateDeploymentId(),
+      workspace_id: workspaceId,
+    }),
+  }, 60000);
+  if (!res.ok) throw new Error(`Deploy failed: HTTP ${res.status}`);
+  const data = (await res.json()) as { deploymentUrl?: string };
+  if (!data.deploymentUrl) throw new Error('Deploy succeeded but no deploymentUrl returned');
+  return data.deploymentUrl;
+}
+
+export async function listDeployments(chatId: string, workspaceId?: string): Promise<DeploymentInfo[]> {
+  const qs = new URLSearchParams({ chatId });
+  if (workspaceId) qs.set('workspace_id', workspaceId);
+  const res = await authedFetch(`/api/v1/web-dev/deployments?${qs.toString()}`, { method: 'GET' });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { deployments?: DeploymentInfo[] };
+  return data.deployments ?? [];
+}
+
+// ─── §4.1 ls-tree / §4.3 content ──────────────────────────────────────────
+
+/** POST /files/ls-tree → JSON array of file paths (R8 §4.1). */
+export async function fetchFileTree(chatId: string, workspaceId?: string): Promise<string[]> {
+  const res = await authedFetch('/api/v1/web-dev/workspaces/files/ls-tree', {
+    method: 'POST',
+    body: JSON.stringify({ chatId, workspace_id: workspaceId }),
+  });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => null);
+    throw new Error(detail?.detail || `ls-tree failed: HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  if (!Array.isArray(data)) return [];
+  return data.filter((p): p is string => typeof p === 'string');
+}
+
+const BINARY_KINDS: Array<[RegExp, NonNullable<FileContentResponse['blob']>]> = [
+  [/^image\//, 'image'],
+  [/^audio\//, 'audio'],
+  [/^video\//, 'video'],
+  [/^application\/pdf/, 'pdf'],
+  [/spreadsheetml|excel|ms-excel/, 'xlsx'],
+  [/wordprocessingml|msword/, 'docx'],
+  [/presentationml|ms-powerpoint/, 'pptx'],
+];
+
+function binaryKind(contentType: string, filepath: string): FileContentResponse['blob'] {
+  for (const [re, kind] of BINARY_KINDS) if (re.test(contentType)) return kind;
+  const ext = filepath.split('.').pop()?.toLowerCase();
+  if (ext && ['png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'svg'].includes(ext)) return 'image';
+  if (ext === 'pdf') return 'pdf';
+  if (ext === 'csv') return 'csv';
+  if (ext === 'xlsx' || ext === 'xls') return 'xlsx';
+  if (ext === 'docx' || ext === 'doc') return 'docx';
+  if (ext === 'pptx' || ext === 'ppt') return 'pptx';
+  return 'not supported';
+}
+
+/**
+ * POST /files/content — response type depends on Content-Type (R8 §4.3 discriminated union).
+ * Web returns URL.createObjectURL for binaries; RN returns an empty string + kind so the
+ * viewer can render a "binary file" notice instead of a blob URL.
+ */
+export async function fetchFileContent(
+  chatId: string,
+  filepath: string,
+  workspaceId?: string,
+): Promise<FileContentResponse> {
+  const res = await authedFetch('/api/v1/web-dev/workspaces/files/content', {
+    method: 'POST',
+    body: JSON.stringify({ chatId, rev: 'HEAD', filepath, workspace_id: workspaceId }),
+  });
+  if (!res.ok) {
+    const detail = await res.json().catch(() => null);
+    throw new Error(detail?.detail || `content failed: HTTP ${res.status}`);
+  }
+
+  const contentType = res.headers.get('Content-Type') || '';
+
+  // 1. JSON → text
+  if (contentType.includes('application/json')) {
+    return { blob: false, content: await res.text() };
+  }
+  // 2. text/* or application/xml → text (html/latex flagged for special rendering)
+  if (contentType.startsWith('text/') || contentType.includes('application/xml')) {
+    const content = await res.text();
+    if (contentType.includes('html') || /\.html?$/i.test(filepath)) return { blob: 'html', content };
+    if (contentType.includes('latex') || contentType.includes('x-latex') || /\.latex$|\.tex$/i.test(filepath)) {
+      return { blob: 'latex', content };
+    }
+    return { blob: false, content };
+  }
+  // 3. Binary branch — RN: kind only, no object URL
+  const kind = binaryKind(contentType, filepath);
+  await res.blob().catch(() => null); // drain so the socket is released
+  return { blob: kind, content: '' };
+}
+
+// ─── §2 workspaces/up — SSE lifecycle ─────────────────────────────────────
+
+export interface UpHandlers {
+  onMessage: (evt: WorkspaceUpEvent) => void;
+  onWorkspaceLimit: () => Promise<boolean>; // resolve true after the user releases a workspace → retry (R8 §2.6)
+  onError?: (err: Error) => void;
+  maxRecoveryAttempts?: number;
+}
+
+/**
+ * vy() port (R8 §2.6): 429 does NOT throw — it pauses via onWorkspaceLimit and retries
+ * (≤30×). A `code:403` event is a hard stop. Plain `data: <json>\n\n` framing, no [DONE].
+ */
+export async function upWorkspace(
+  chatId: string,
+  flags: string[],
+  handlers: UpHandlers,
+  workspaceId?: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const maxAttempts = handlers.maxRecoveryAttempts ?? 30;
+  let attempts = 0;
+
+  while (!(signal?.aborted)) {
+    let rateLimited = false;
+
+    const res = await authedFetch('/api/v1/web-dev/workspaces/up', {
+      method: 'POST',
+      headers: { Accept: 'text/event-stream' },
+      body: JSON.stringify({ chatId, flags, workspace_id: workspaceId }),
+      signal,
+    }, 0); // no timeout — SSE stream
+
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      handlers.onError?.(new Error(detail?.detail || `workspaces/up failed: HTTP ${res.status}`));
+      return;
+    }
+    if (!res.body) {
+      handlers.onError?.(new Error('workspaces/up: no response body'));
+      return;
+    }
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    let stop = false;
+
+    stream: while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        let evt: WorkspaceUpEvent;
+        try {
+          evt = JSON.parse(line.slice(6)) as WorkspaceUpEvent;
+        } catch {
+          continue; // partial / heartbeat
+        }
+        if (evt.error_code === 429) {
+          // R8 §2.6: wrapper forces status='error' + triggers the limit modal
+          evt.status = 'error';
+          rateLimited = true;
+        }
+        if (evt.code === 403) stop = true;
+        handlers.onMessage(evt);
+        if (stop) break stream;
+      }
+    }
+
+    if (!rateLimited) return; // clean finish
+    attempts += 1;
+    if (attempts > maxAttempts) {
+      handlers.onError?.(new Error('Workspace recovery exceeded retry limit'));
+      return;
+    }
+    const released = await handlers.onWorkspaceLimit();
+    if (!released) {
+      handlers.onError?.(new Error('Workspace recovery canceled'));
+      return;
+    }
+  }
+}
+
+// ─── §4.7 Ene routes parser (preview route switcher) ──────────────────────
+
+const PAGE_RE = /^page\.(tsx|jsx|ts|js)$/;
+
+/** R8 §4.7 Ene(): every App-Router page.* → a route; (group) segments stripped. */
+export function parseRoutes(files: string[]): string[] {
+  const routes = new Set<string>(['/']);
+  files.forEach((p) => {
+    if (!p.startsWith('app/') && !p.startsWith('src/app/')) return;
+    const rel = p.replace(/^(src\/)?app\//, '');
+    const segs = rel.split('/');
+    const last = segs[segs.length - 1] || '';
+    if (!PAGE_RE.test(last)) return; // skips route./layout./loading./error./not-found./template./default.
+    const routeSegs = segs.slice(0, -1).filter((s) => s && !s.startsWith('('));
+    const route = '/' + routeSegs.join('/');
+    routes.add(route === '//' ? '/' : route.replace(/\/+$/, '') || '/');
+  });
+  return Array.from(routes).sort();
+}
+
+// ─── §5.2 preview URL ──────────────────────────────────────────────────────
+
+/** R8 §5.2 f-constant, production host: https://preview-chat-<chatId>.space-z.ai */
+export function previewUrlFor(chatId: string): string {
+  return `https://preview-chat-${stripChatPrefix(chatId)}.space-z.ai`;
+}

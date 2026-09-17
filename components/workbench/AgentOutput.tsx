@@ -1,0 +1,118 @@
+/**
+ * AgentOutput.tsx — mobile port of the ArtifactRenderer concept (Amplify
+ * `workbench/ArtifactRenderer.tsx` + chat artifact handoff, parity U29).
+ *
+ * Amplify renders in-chat artifacts (md/mermaid/chartjs/svg/html) from the WebContainer
+ * FileMap. On z.ai the equivalent artifact surface is the persisted chat record's
+ * `chat.files` (R6 file pipeline via R3 GET /api/v1/chats/{id}) — each MessageFile has
+ * {type, url, name?}. HTML artifacts additionally map to the R10 `/space/<id>` deploy
+ * (out of scope here — opened via Linking).
+ *
+ * Structure port: card list ("Agent output"), per-card type icon + name + host, tap →
+ * open. If a file happens to be a workspace path (no URL), it hands off to the viewer.
+ */
+
+import React, { memo } from 'react';
+import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import type { MessageFile } from '../../lib/types';
+import { getFileTypeIconClass } from './file-icon-map';
+
+interface AgentOutputProps {
+  files: MessageFile[];
+  onOpenWorkspaceFile?: (path: string) => void;
+}
+
+function iconFor(file: MessageFile): string {
+  const name = file.name || file.url.split('/').pop() || '';
+  if (name.includes('.')) return getFileTypeIconClass(name);
+  if (file.type) return getFileTypeIconClass(`${file.type}`); // e.g. type "image" → image icon
+  return 'card-text-outline';
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return '';
+  }
+}
+
+export const AgentOutput = memo(({ files, onOpenWorkspaceFile }: AgentOutputProps) => {
+  if (!files || files.length === 0) return null;
+
+  return (
+    <View style={styles.section}>
+      <View style={styles.sectionHeader}>
+        <Icon name="gesture-tap-button" size={15} color="#8945E9" />
+        <Text style={styles.sectionTitle}>Agent output</Text>
+        <Text style={styles.count}>{files.length}</Text>
+      </View>
+      {files.slice(0, 12).map((file, i) => {
+        const name = file.name || file.url.split('/').pop() || `artifact ${i + 1}`;
+        const isUrl = typeof file.url === 'string' && file.url.startsWith('http');
+        const handlePress = (): void => {
+          if (isUrl) void Linking.openURL(file.url);
+          else onOpenWorkspaceFile?.(file.url);
+        };
+        return (
+          <Pressable
+            key={`${file.url}-${i}`}
+            accessibilityRole="button"
+            accessibilityLabel={`Open artifact ${name}`}
+            onPress={handlePress}
+            style={({ pressed }) => [styles.card, pressed && { opacity: 0.7 }]}
+          >
+            <Icon name={iconFor(file)} size={19} color="#b9a7e6" />
+            <View style={styles.cardText}>
+              <Text style={styles.cardName} numberOfLines={1}>
+                {name}
+              </Text>
+              <Text style={styles.cardMeta} numberOfLines={1}>
+                {file.type ? `${file.type} · ` : ''}
+                {isUrl ? hostOf(file.url) : 'workspace file'}
+              </Text>
+            </View>
+            <Icon name="chevron-right" size={16} color="#686868" />
+          </Pressable>
+        );
+      })}
+      {files.length > 12 && (
+        <Text style={styles.more}>+{files.length - 12} more artifacts</Text>
+      )}
+    </View>
+  );
+});
+
+const styles = StyleSheet.create({
+  section: { marginTop: 8, paddingHorizontal: 12 },
+  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
+  sectionTitle: { color: '#b9a7e6', fontSize: 11, fontWeight: '700', letterSpacing: 0.8, textTransform: 'uppercase' },
+  count: {
+    color: '#b9a7e6',
+    fontSize: 10,
+    fontWeight: '700',
+    backgroundColor: 'rgba(137, 69, 233, 0.18)',
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 8,
+    overflow: 'hidden',
+  },
+  card: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 44,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: '#141419',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#23252b',
+    marginBottom: 6,
+  },
+  cardText: { flex: 1 },
+  cardName: { color: '#e8eaee', fontSize: 13, fontWeight: '500' },
+  cardMeta: { color: '#7a8087', fontSize: 11, marginTop: 1 },
+  more: { color: '#7a8087', fontSize: 11, textAlign: 'center', paddingVertical: 4 },
+});

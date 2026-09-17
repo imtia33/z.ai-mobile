@@ -12,10 +12,11 @@ interface Props {
   title: string;
   onMenuPress: () => void;
   onWorkspacePress: () => void;
+  onSettingsPress?: () => void;
   workspaceActive?: boolean;
 }
 
-export function ChatHeader({ title, onMenuPress, onWorkspacePress, workspaceActive }: Props) {
+export function ChatHeader({ title, onMenuPress, onWorkspacePress, onSettingsPress, workspaceActive }: Props) {
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
   const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
@@ -50,6 +51,23 @@ export function ChatHeader({ title, onMenuPress, onWorkspacePress, workspaceActi
       >
         {title}
       </Text>
+
+      {/* Settings (Amplify UserDropdown → ControlPanel) */}
+      {onSettingsPress && (
+        <Pressable
+          onPress={onSettingsPress}
+          hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+          style={{
+            width: 36, height: 36, borderRadius: 10,
+            backgroundColor: surfaceColor,
+            alignItems: 'center', justifyContent: 'center',
+            marginRight: 8,
+          }}
+          accessibilityLabel="Settings"
+        >
+          <Icon name="cog-outline" size={20} color={textColor} />
+        </Pressable>
+      )}
 
       {/* Workspace toggle */}
       <Pressable

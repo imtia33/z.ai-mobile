@@ -6,8 +6,20 @@
 @source './node_modules/heroui-native/lib';
 
 /* ============================================================================
-   Z.ai Theme — based on R12 research (actual z.ai bundle CSS variables)
-   Dark mode primary. Geist font. oklch colors.
+   Z.ai Mobile theme variable layer — ported 1:1 from Amplify.
+
+   Source of truth: /home/z/my-project/Amplify/app/styles/variables.scss
+   (+ uno.config.ts primitives, root.tsx/index.scss font stacks).
+
+   Round-6 charter: Amplify provides the FORM including its VISUAL IDENTITY —
+   the exact palette, radii, shadows. Dark mode primary. oklch values are kept
+   byte-identical to Amplify so the two themes can never fork.
+
+   Structure of this file:
+     1. @theme            — radius/field-radius/border-width/opacity/theme flag
+     2. @layer theme      — dark + light semantic vars (shadcn core + the
+                            HeroUI-native aliases + amplify-elements layer)
+     3. :root font stacks — Almarai body / Geist Mono code (Amplify exact)
    ============================================================================ */
 
 @theme {
@@ -19,8 +31,8 @@
   --border-width: 1px;
   --field-border-width: 1px;
 
-  /* Base radius */
-  --radius: 0.5rem;
+  /* Base radius — Amplify variables.scss --radius: 0.625rem */
+  --radius: 0.625rem;
   --field-radius: calc(var(--radius) * 1.5);
 
   /* Opacity */
@@ -31,12 +43,55 @@
 }
 
 @layer theme {
-  /* DARK MODE (z.ai default) */
+  /* DARK MODE (app default — RULES.md Rule 5) */
   :root {
     @variant dark {
+      /* ---- shadcn core — variables.scss :root[data-theme='dark'] ---- */
       --background: oklch(0.145 0 0);
       --foreground: oklch(0.985 0 0);
 
+      --card: oklch(0.2301 0.0025 247.93);
+      --card-foreground: oklch(0.985 0 0);
+
+      --popover: oklch(0.145 0 0);
+      --popover-foreground: oklch(0.985 0 0);
+
+      --primary: #0d9fff;
+      --primary-foreground: oklch(0.205 0 0);
+
+      --secondary: oklch(0.269 0 0);
+      --secondary-foreground: oklch(0.985 0 0);
+
+      --muted: oklch(0.269 0 0);
+      --muted-foreground: oklch(0.708 0 0);
+
+      --accent: oklch(0.269 0 0);
+      --accent-foreground: oklch(0.985 0 0);
+
+      --destructive: oklch(0.396 0.141 25.723);
+      --destructive-foreground: oklch(0.637 0.237 25.331);
+
+      --border: oklch(0.269 0 0);
+      --separator: oklch(0.269 0 0); /* heroui --separator → Amplify border */
+      --input: oklch(0.269 0 0);
+      --ring: oklch(0.439 0 0);
+
+      --chart-1: oklch(0.488 0.243 264.376);
+      --chart-2: oklch(0.696 0.17 162.48);
+      --chart-3: oklch(0.769 0.188 70.08);
+      --chart-4: oklch(0.627 0.265 303.9);
+      --chart-5: oklch(0.645 0.246 16.439);
+
+      --sidebar: oklch(0.1906 0.0026 247.96);
+      --sidebar-foreground: oklch(0.985 0 0);
+      --sidebar-primary: #0d9fff;
+      --sidebar-primary-foreground: oklch(0.985 0 0);
+      --sidebar-accent: oklch(0.269 0.005 250);
+      --sidebar-accent-foreground: oklch(0.985 0 0);
+      --sidebar-border: oklch(0.269 0 0);
+      --sidebar-ring: #0d9fff;
+
+      /* ---- HeroUI-native semantic aliases (values = Amplify above) ---- */
       --surface: oklch(0.2301 0.0025 247.93);
       --surface-foreground: oklch(0.985 0 0);
 
@@ -50,22 +105,18 @@
       --overlay-foreground: oklch(0.985 0 0);
       --backdrop: oklch(0% 0 0 / 60%);
 
-      --muted: oklch(0.708 0 0);
-
       --default: oklch(0.269 0 0);
       --default-foreground: oklch(0.985 0 0);
 
-      /* z.ai accent: #0d9fff */
-      --accent: oklch(0.65 0.18 250);
-      --accent-foreground: oklch(0.985 0 0);
+      /* Brand accent for HeroUI components = Amplify --primary (#0d9fff) */
+      --brand-accent: #0d9fff;
+      --brand-accent-foreground: oklch(0.205 0 0);
 
       --segment: oklch(0.269 0 0);
       --segment-foreground: oklch(0.985 0 0);
 
-      --border: oklch(0.269 0 0);
-      --separator: oklch(0.269 0 0);
-      --focus: oklch(0.65 0.18 250);
-      --link: oklch(0.65 0.18 250);
+      --focus: #0d9fff;
+      --link: #0d9fff;
 
       --success: oklch(0.627 0.196 145.03);
       --success-foreground: oklch(0.985 0 0);
@@ -73,14 +124,189 @@
       --warning: oklch(0.769 0.188 70.08);
       --warning-foreground: oklch(0.145 0 0);
 
-      --danger: oklch(0.577 0.245 27.325);
-      --danger-foreground: oklch(0.985 0 0);
+      --danger: oklch(0.396 0.141 25.723);
+      --danger-foreground: oklch(0.637 0.237 25.331);
+
+      /* HeroUI field/shadow slots → Amplify form */
+      --field-background: transparent;
+      --field-foreground: oklch(0.985 0 0);
+      --field-placeholder: oklch(0.708 0 0);
+      --field-border: oklch(0.269 0 0);
+      --field-shadow: color-mix(in srgb, white, transparent 90%);
+      --surface-shadow: color-mix(in srgb, white, transparent 90%);
+      --overlay-shadow: color-mix(in srgb, white, transparent 90%);
+
+      /* ---- amplify-elements layer — variables.scss verbatim ---- */
+      --amplify-elements-borderColor: var(--border);
+      --amplify-elements-borderColorActive: var(--ring);
+
+      /*
+       * Base element background — the "no explicit bg" default (Amplify
+       * design rule): containers without an explicit bg class render
+       * TRANSPARENT and inherit their parent's paint. Solid surfaces opt in
+       * via the depth tokens below.
+       */
+      --amplify-elements-background: transparent;
+
+      --amplify-elements-bg-depth-1: var(--background);
+      --amplify-elements-bg-depth-2: var(--card);
+      --amplify-elements-bg-depth-3: var(--muted);
+      --amplify-elements-bg-depth-4: var(--popover);
+
+      --amplify-elements-textPrimary: var(--foreground);
+      --amplify-elements-textSecondary: var(--muted-foreground);
+      --amplify-elements-textTertiary: var(--muted-foreground);
+
+      --amplify-elements-code-background: var(--muted);
+      --amplify-elements-code-text: var(--foreground);
+
+      --amplify-elements-button-primary-background: var(--primary);
+      --amplify-elements-button-primary-backgroundHover: color-mix(in srgb, var(--primary), white 10%);
+      --amplify-elements-button-primary-text: var(--primary-foreground);
+
+      --amplify-elements-button-secondary-background: var(--secondary);
+      --amplify-elements-button-secondary-backgroundHover: color-mix(in srgb, var(--secondary), white 10%);
+      --amplify-elements-button-secondary-text: var(--secondary-foreground);
+
+      --amplify-elements-button-danger-background: var(--destructive);
+      --amplify-elements-button-danger-backgroundHover: color-mix(in srgb, var(--destructive), white 10%);
+      --amplify-elements-button-danger-text: var(--destructive-foreground);
+
+      --amplify-elements-item-contentDefault: var(--muted-foreground);
+      --amplify-elements-item-contentActive: var(--foreground);
+      --amplify-elements-item-contentAccent: var(--primary);
+      --amplify-elements-item-contentDanger: var(--destructive);
+      --amplify-elements-item-backgroundDefault: transparent;
+      --amplify-elements-item-backgroundActive: var(--accent);
+      --amplify-elements-item-backgroundAccent: var(--accent);
+      --amplify-elements-item-backgroundDanger: color-mix(in srgb, var(--destructive), transparent 80%);
+
+      --amplify-elements-loader-background: var(--muted);
+      --amplify-elements-loader-progress: var(--primary);
+
+      --amplify-elements-artifacts-background: var(--card);
+      --amplify-elements-artifacts-backgroundHover: var(--accent);
+      --amplify-elements-artifacts-borderColor: var(--border);
+      --amplify-elements-artifacts-inlineCode-background: var(--muted);
+      --amplify-elements-artifacts-inlineCode-text: var(--foreground);
+
+      --amplify-elements-actions-background: var(--card);
+      --amplify-elements-actions-code-background: var(--muted);
+
+      --amplify-elements-messages-background: var(--muted);
+      --amplify-elements-messages-linkColor: var(--primary);
+      --amplify-elements-messages-code-background: var(--card);
+      --amplify-elements-messages-inlineCode-background: var(--muted);
+      --amplify-elements-messages-inlineCode-text: var(--foreground);
+
+      --amplify-elements-icon-success: oklch(0.627 0.196 145.03); /* Green */
+      --amplify-elements-icon-error: var(--destructive);
+      --amplify-elements-icon-primary: var(--foreground);
+      --amplify-elements-icon-secondary: var(--muted-foreground);
+      --amplify-elements-icon-tertiary: var(--muted-foreground);
+
+      --amplify-elements-dividerColor: var(--border);
+
+      --amplify-elements-prompt-background: var(--popover);
+
+      --amplify-elements-sidebar-dropdownShadow: color-mix(in srgb, white, transparent 90%);
+      --amplify-elements-sidebar-buttonBackgroundDefault: var(--accent);
+      --amplify-elements-sidebar-buttonBackgroundHover: color-mix(in srgb, var(--accent), white 10%);
+      --amplify-elements-sidebar-buttonText: var(--primary);
+
+      --amplify-elements-preview-addressBar-background: var(--muted);
+      --amplify-elements-preview-addressBar-backgroundHover: var(--accent);
+      --amplify-elements-preview-addressBar-backgroundActive: var(--card);
+      --amplify-elements-preview-addressBar-text: var(--muted-foreground);
+      --amplify-elements-preview-addressBar-textActive: var(--foreground);
+
+      --amplify-elements-terminals-background: var(--background);
+      --amplify-elements-terminals-buttonBackground: var(--muted);
+
+      --amplify-elements-cta-background: var(--muted);
+      --amplify-elements-cta-text: var(--foreground);
+
+      /* Focus / accent token — Amplify's #0d9fff used across the chat UI. */
+      --amplify-elements-focus: #0d9fff;
+      --amplify-elements-focus-hover: color-mix(in srgb, #0d9fff, white 10%);
+      --amplify-elements-focus-foreground: oklch(0.985 0 0);
+
+      /* ---- terminal palette — variables.scss verbatim (dark) ---- */
+      --amplify-terminal-background: var(--amplify-elements-terminals-background);
+      --amplify-terminal-foreground: #eff0eb;
+      --amplify-terminal-selection-background: #97979b33;
+      --amplify-terminal-black: #000000;
+      --amplify-terminal-red: #ff5c57;
+      --amplify-terminal-green: #5af78e;
+      --amplify-terminal-yellow: #f3f99d;
+      --amplify-terminal-blue: #57c7ff;
+      --amplify-terminal-magenta: #ff6ac1;
+      --amplify-terminal-cyan: #9aedfe;
+      --amplify-terminal-white: #f1f1f0;
+      --amplify-terminal-brightBlack: #686868;
+      --amplify-terminal-brightRed: #cd3131;
+      --amplify-terminal-brightGreen: #00bc00;
+      --amplify-terminal-brightYellow: #f3f99d;
+      --amplify-terminal-brightBlue: #0451a5;
+      --amplify-terminal-brightMagenta: #ff6ac1;
+      --amplify-terminal-brightCyan: #9aedfe;
+      --amplify-terminal-brightWhite: #f1f1f0;
+
+      --modern-scrollbar-thumb-background: rgba(100, 100, 100, 0.3);
+      --modern-scrollbar-thumb-backgroundHover: rgba(10, 10, 10, 0.8);
+
+      /* ---- layout lengths — variables.scss verbatim ---- */
+      --header-height: 48px;
+      --chat-max-width: 700px;
     }
 
     @variant light {
+      /* ---- shadcn core — variables.scss :root ---- */
       --background: oklch(1 0 0);
       --foreground: oklch(0.145 0 0);
 
+      --card: oklch(1 0 0);
+      --card-foreground: oklch(0.145 0 0);
+
+      --popover: oklch(1 0 0);
+      --popover-foreground: oklch(0.145 0 0);
+
+      --primary: #0d9fff;
+      --primary-foreground: oklch(0.985 0 0);
+
+      --secondary: oklch(0.97 0 0);
+      --secondary-foreground: oklch(0.205 0 0);
+
+      --muted: oklch(0.97 0 0);
+      --muted-foreground: oklch(0.556 0 0);
+
+      --accent: oklch(0.97 0 0);
+      --accent-foreground: oklch(0.205 0 0);
+
+      --destructive: oklch(0.577 0.245 27.325);
+      --destructive-foreground: oklch(0.577 0.245 27.325);
+
+      --border: oklch(0.922 0 0);
+      --separator: oklch(0.922 0 0); /* heroui --separator → Amplify border */
+      --input: oklch(0.922 0 0);
+      --ring: oklch(0.708 0 0);
+
+      --chart-1: oklch(0.646 0.222 41.116);
+      --chart-2: oklch(0.6 0.118 184.704);
+      --chart-3: oklch(0.398 0.07 227.392);
+      --chart-4: oklch(0.828 0.189 84.429);
+      --chart-5: oklch(0.769 0.188 70.08);
+
+      --sidebar: oklch(0.985 0 0);
+      --sidebar-foreground: oklch(0.145 0 0);
+      --sidebar-primary: #0d9fff;
+      --sidebar-primary-foreground: oklch(0.985 0 0);
+      --sidebar-accent: oklch(0.97 0.005 250);
+      --sidebar-accent-foreground: oklch(0.205 0 0);
+      --sidebar-border: oklch(0.922 0 0);
+      --sidebar-ring: #0d9fff;
+
+      /* ---- HeroUI-native semantic aliases ---- */
       --surface: oklch(1 0 0);
       --surface-foreground: oklch(0.145 0 0);
 
@@ -94,21 +320,18 @@
       --overlay-foreground: oklch(0.145 0 0);
       --backdrop: oklch(0% 0 0 / 20%);
 
-      --muted: oklch(0.556 0 0);
-
       --default: oklch(0.97 0 0);
       --default-foreground: oklch(0.145 0 0);
 
-      --accent: oklch(0.65 0.18 250);
-      --accent-foreground: oklch(0.985 0 0);
+      /* Brand accent for HeroUI components = Amplify --primary (#0d9fff) */
+      --brand-accent: #0d9fff;
+      --brand-accent-foreground: oklch(0.985 0 0);
 
       --segment: oklch(0.97 0 0);
       --segment-foreground: oklch(0.145 0 0);
 
-      --border: oklch(0.922 0 0);
-      --separator: oklch(0.922 0 0);
-      --focus: oklch(0.65 0.18 250);
-      --link: oklch(0.65 0.18 250);
+      --focus: #0d9fff;
+      --link: #0d9fff;
 
       --success: oklch(0.627 0.196 145.03);
       --success-foreground: oklch(0.985 0 0);
@@ -118,13 +341,139 @@
 
       --danger: oklch(0.577 0.245 27.325);
       --danger-foreground: oklch(0.985 0 0);
+
+      /* HeroUI field/shadow slots → Amplify form */
+      --field-background: transparent;
+      --field-foreground: oklch(0.145 0 0);
+      --field-placeholder: oklch(0.556 0 0);
+      --field-border: oklch(0.922 0 0);
+      --field-shadow: color-mix(in srgb, black, transparent 90%);
+      --surface-shadow: color-mix(in srgb, black, transparent 90%);
+      --overlay-shadow: color-mix(in srgb, black, transparent 90%);
+
+      /* ---- amplify-elements layer — variables.scss verbatim ---- */
+      --amplify-elements-borderColor: var(--border);
+      --amplify-elements-borderColorActive: var(--ring);
+
+      --amplify-elements-background: transparent;
+
+      --amplify-elements-bg-depth-1: var(--background);
+      --amplify-elements-bg-depth-2: var(--card);
+      --amplify-elements-bg-depth-3: var(--muted);
+      --amplify-elements-bg-depth-4: var(--popover);
+
+      --amplify-elements-textPrimary: var(--foreground);
+      --amplify-elements-textSecondary: var(--muted-foreground);
+      --amplify-elements-textTertiary: var(--muted-foreground);
+
+      --amplify-elements-code-background: var(--muted);
+      --amplify-elements-code-text: var(--foreground);
+
+      --amplify-elements-button-primary-background: var(--primary);
+      --amplify-elements-button-primary-backgroundHover: color-mix(in srgb, var(--primary), black 10%);
+      --amplify-elements-button-primary-text: var(--primary-foreground);
+
+      --amplify-elements-button-secondary-background: var(--secondary);
+      --amplify-elements-button-secondary-backgroundHover: color-mix(in srgb, var(--secondary), black 10%);
+      --amplify-elements-button-secondary-text: var(--secondary-foreground);
+
+      --amplify-elements-button-danger-background: var(--destructive);
+      --amplify-elements-button-danger-backgroundHover: color-mix(in srgb, var(--destructive), black 10%);
+      --amplify-elements-button-danger-text: var(--destructive-foreground);
+
+      --amplify-elements-item-contentDefault: var(--muted-foreground);
+      --amplify-elements-item-contentActive: var(--foreground);
+      --amplify-elements-item-contentAccent: var(--primary);
+      --amplify-elements-item-contentDanger: var(--destructive);
+      --amplify-elements-item-backgroundDefault: transparent;
+      --amplify-elements-item-backgroundActive: var(--accent);
+      --amplify-elements-item-backgroundAccent: var(--accent);
+      --amplify-elements-item-backgroundDanger: color-mix(in srgb, var(--destructive), transparent 80%);
+
+      --amplify-elements-loader-background: var(--muted);
+      --amplify-elements-loader-progress: var(--primary);
+
+      --amplify-elements-artifacts-background: var(--card);
+      --amplify-elements-artifacts-backgroundHover: var(--accent);
+      --amplify-elements-artifacts-borderColor: var(--border);
+      --amplify-elements-artifacts-inlineCode-background: var(--muted);
+      --amplify-elements-artifacts-inlineCode-text: var(--foreground);
+
+      --amplify-elements-actions-background: var(--card);
+      --amplify-elements-actions-code-background: var(--muted);
+
+      --amplify-elements-messages-background: var(--muted);
+      --amplify-elements-messages-linkColor: var(--primary);
+      --amplify-elements-messages-code-background: var(--card);
+      --amplify-elements-messages-inlineCode-background: var(--muted);
+      --amplify-elements-messages-inlineCode-text: var(--foreground);
+
+      --amplify-elements-icon-success: oklch(0.627 0.196 145.03); /* Green */
+      --amplify-elements-icon-error: var(--destructive);
+      --amplify-elements-icon-primary: var(--foreground);
+      --amplify-elements-icon-secondary: var(--muted-foreground);
+      --amplify-elements-icon-tertiary: var(--muted-foreground);
+
+      --amplify-elements-dividerColor: var(--border);
+
+      --amplify-elements-prompt-background: var(--popover);
+
+      --amplify-elements-sidebar-dropdownShadow: color-mix(in srgb, black, transparent 90%);
+      --amplify-elements-sidebar-buttonBackgroundDefault: var(--accent);
+      --amplify-elements-sidebar-buttonBackgroundHover: color-mix(in srgb, var(--accent), black 10%);
+      --amplify-elements-sidebar-buttonText: var(--primary);
+
+      --amplify-elements-preview-addressBar-background: var(--muted);
+      --amplify-elements-preview-addressBar-backgroundHover: var(--accent);
+      --amplify-elements-preview-addressBar-backgroundActive: var(--card);
+      --amplify-elements-preview-addressBar-text: var(--muted-foreground);
+      --amplify-elements-preview-addressBar-textActive: var(--foreground);
+
+      --amplify-elements-terminals-background: var(--background);
+      --amplify-elements-terminals-buttonBackground: var(--muted);
+
+      --amplify-elements-cta-background: var(--muted);
+      --amplify-elements-cta-text: var(--foreground);
+
+      --amplify-elements-focus: #0d9fff;
+      --amplify-elements-focus-hover: color-mix(in srgb, #0d9fff, black 10%);
+      --amplify-elements-focus-foreground: oklch(0.985 0 0);
+
+      /* ---- terminal palette — variables.scss verbatim (light) ---- */
+      --amplify-terminal-background: var(--amplify-elements-terminals-background);
+      --amplify-terminal-foreground: #333333;
+      --amplify-terminal-selection-background: #00000040;
+      --amplify-terminal-black: #000000;
+      --amplify-terminal-red: #cd3131;
+      --amplify-terminal-green: #00bc00;
+      --amplify-terminal-yellow: #949800;
+      --amplify-terminal-blue: #0451a5;
+      --amplify-terminal-magenta: #bc05bc;
+      --amplify-terminal-cyan: #0598bc;
+      --amplify-terminal-white: #555555;
+      --amplify-terminal-brightBlack: #686868;
+      --amplify-terminal-brightRed: #cd3131;
+      --amplify-terminal-brightGreen: #00bc00;
+      --amplify-terminal-brightYellow: #949800;
+      --amplify-terminal-brightBlue: #0451a5;
+      --amplify-terminal-brightMagenta: #bc05bc;
+      --amplify-terminal-brightCyan: #0598bc;
+      --amplify-terminal-brightWhite: #a5a5a5;
+
+      --modern-scrollbar-thumb-background: rgba(100, 100, 100, 0.3);
+      --modern-scrollbar-thumb-backgroundHover: rgba(74, 74, 74, 0.8);
+
+      /* ---- layout lengths — variables.scss verbatim ---- */
+      --header-height: 44px;
+      --chat-max-width: 700px;
     }
   }
 }
 
+/* Font stacks — Amplify exact (index.scss body + code/pre, root.tsx google). */
 :root {
-  --font-display: Geist, ui-sans-serif, system-ui, sans-serif;
-  --font-mono: Geist Mono, ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: 'Almarai', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   --font-rounded: 'SF Pro Rounded', system-ui, sans-serif;
   --font-serif: Georgia, 'Times New Roman', serif;
 }

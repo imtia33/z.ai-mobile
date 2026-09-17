@@ -4,13 +4,25 @@
  */
 
 import { api } from './api';
+import { uuidv4 } from './uuid';
+import { fetch as expoFetch } from 'expo/fetch';
+import { buildCompletionsQuery } from './fingerprint';
+import {
+  buildSortedPayload,
+  computeXSignature,
+  extractUserIdFromToken,
+  ZAI_FE_VERSION,
+} from './signature';
 import type {
   Chat,
+  ChatData,
   ChatSummary,
   ChatCompletionRequest,
   SSEEvent,
   Model,
   ChatCompletionData,
+  MessageStatusHistory,
+  MessageSource,
 } from './types';
 
 const BASE = 'https://chat.z.ai';
@@ -21,13 +33,18 @@ export async function fetchChats(page = 1, type = 'default'): Promise<ChatSummar
   return api.request<ChatSummary[]>(`/api/v1/chats/?page=${page}&type=${type}`, { auth: true });
 }
 
-export async function fetchPinnedChats(): Promise<ChatSummary[]> {
-  return api.request<ChatSummary[]>(`/api/v1/chats/pinned`, { auth: true });
+export async function fetchPinnedChats(): Promise<Chat[]> {
+  // R3 L2 returns FULL Chat records (not ChatSummary) — review 4-e F1.
+  return api.request<Chat[]>(`/api/v1/chats/pinned`, { auth: true });
 }
 
 // ─── Chat CRUD ──────────────────────────────────────────────────────────
 
-export async function createChat(chat: Partial<Chat>, botId?: string): Promise<Chat> {
+// NOTE (review 3-f): the wire payload is the inner ChatData shape
+// (title/models/messages/params/history/files), NOT the outer Chat record.
+// Partial<Chat> made the nested ChatData fully required and broke TS + risked
+// sending unknown top-level fields on a full-replace endpoint.
+export async function createChat(chat: Partial<ChatData>, botId?: string): Promise<Chat> {
   return api.request<Chat>('/api/v1/chats/new', {
     method: 'POST',
     auth: true,
@@ -39,7 +56,7 @@ export async function fetchChat(id: string): Promise<Chat> {
   return api.request<Chat>(`/api/v1/chats/${id}`, { auth: true });
 }
 
-export async function updateChat(id: string, chat: Partial<Chat>): Promise<Chat> {
+export async function updateChat(id: string, chat: Partial<ChatData>): Promise<Chat> {
   return api.request<Chat>(`/api/v1/chats/${id}`, {
     method: 'POST',
     auth: true,
@@ -67,17 +84,16 @@ export async function fetchModels(): Promise<{ data: Model[] }> {
 
 // ─── Chat completions (SSE stream) ──────────────────────────────────────
 //
-// Per R2: the live endpoint is POST /api/v2/chat/completions (not v1).
-// X-Signature is required — but we can't compute it without the HMAC key
-// (which is obfuscated in the bundle). However, the guest token CAN send
-// chat completions without X-Signature for v2 — the server returns 404
-// without a valid signature for v1, but v2 may work differently.
+// Per R2 §1: the live endpoint is POST /api/v2/chat/completions (not v1)
+// and it REQUIRES the full request contract — X-Signature, X-FE-Version
+// (validated BEFORE the signature, R2 §9.2), and the 36 fingerprint query
+// params + signature_timestamp. Missing any of these produces HTTP 200 with
+// an in-stream 426 error (exactly the bug this file used to have).
 //
-// For now: we stream via fetch + ReadableStream (not EventSource, since
-// this is a POST request). We parse the SSE wire format manually.
-//
-// If X-Signature is required and we can't compute it, the stream will
-// return 404 and we'll need to find another way (proxy, etc.).
+// Transport: explicit `expo/fetch` (SDK 57) — its Response.body is a real
+// ReadableStream. The global fetch IS expo's on native (expo/winter swaps
+// it at boot), but importing explicitly removes the ordering fragility
+// (review-4b §1 facts 1-4).
 
 export interface SSECallbacks {
   onToken: (deltaContent: string, phase: string) => void;
@@ -89,8 +105,6 @@ export interface SSECallbacks {
   onError: (error: Error) => void;
 }
 
-import type { MessageStatusHistory, MessageSource } from './types';
-
 export async function streamChatCompletion(
   body: ChatCompletionRequest,
   callbacks: SSECallbacks,
@@ -99,17 +113,34 @@ export async function streamChatCompletion(
   const token = await api.getToken();
   if (!token) throw new Error('No auth token');
 
-  // Build the request URL with fingerprint params
-  const url = `${BASE}/api/v2/chat/completions`;
+  // ── R2 §3.4 request contract ──────────────────────────────────────────
+  // ONE timestamp shared by: query `timestamp`, the sortedPayload, the HMAC
+  // message and `signature_timestamp` (review-4b §2.3).
+  const ts = Date.now();
+  const requestId = uuidv4();
+  const userId = extractUserIdFromToken(token);
 
-  const res = await fetch(url, {
+  // signature_prompt MUST be the same trimmed string that is signed
+  // (R2 §2: signature_prompt == Qt.trim()).
+  const prompt = (body.signature_prompt ?? '').trim();
+  const signedBody: ChatCompletionRequest = { ...body, signature_prompt: prompt };
+
+  const sortedPayload = buildSortedPayload(ts, requestId, userId);
+  const signature = computeXSignature(sortedPayload, prompt, ts);
+
+  const query = buildCompletionsQuery({ ts, requestId, userId, token });
+  const url = `${BASE}/api/v2/chat/completions?${query}`;
+
+  const res = await expoFetch(url, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
       'Authorization': `Bearer ${token}`,
-      'Accept': 'text/event-stream',
+      'Content-Type': 'application/json',
+      'Accept-Language': 'en-US',
+      'X-FE-Version': ZAI_FE_VERSION,
+      'X-Signature': signature,
     },
-    body: JSON.stringify(body),
+    body: JSON.stringify(signedBody),
     signal,
   });
 
@@ -124,50 +155,62 @@ export async function streamChatCompletion(
   const decoder = new TextDecoder();
   let buffer = '';
 
+  // Single idempotent termination (review-4b W5): multiple fire paths —
+  // `data: [DONE]`, phase:"done", reader close — must fire onDone once.
+  let finished = false;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    callbacks.onDone();
+  };
+
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
 
-      buffer += decoder.decode(value, { stream: true });
+      // W1 (review-4b): normalize CRLF — `split('\n\n')` never matches a
+      // CRLF server and every event would stay in the buffer forever.
+      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 
-      // Split on double newline (SSE event delimiter)
       const events = buffer.split('\n\n');
       buffer = events.pop() || '';
 
       for (const eventStr of events) {
         if (!eventStr.trim()) continue;
 
-        // Parse SSE: data: {...}
         const lines = eventStr.split('\n');
         for (const line of lines) {
-          if (!line.startsWith('data: ')) continue;
-          const jsonStr = line.slice(6).trim();
-          if (!jsonStr || jsonStr === '[DONE]') {
-            callbacks.onDone();
-            return;
-          }
+          // W4: tolerate `data:` with-or-without space (bundle uses slice(5).trim()).
+          if (!line.startsWith('data:')) continue;
+          const jsonStr = line.slice(5).trim();
+          if (!jsonStr) continue; // keepalive
+          // W3: [DONE] is ADVISORY (R2 §6.2) — mark and continue, never
+          // return mid-flush (events after it in the same chunk exist).
+          if (jsonStr === '[DONE]') continue;
 
           try {
             const event: SSEEvent = JSON.parse(jsonStr);
-            handleSSEEvent(event, callbacks);
+            handleSSEEvent(event, callbacks, finish);
           } catch {
             // Not JSON — skip (could be heartbeat or partial)
           }
         }
       }
+      if (finished) return;
     }
-    callbacks.onDone();
+    // Real termination = phase:"done" (via finish) ∨ reader close.
+    finish();
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
-      callbacks.onDone();
-    } else {
+      finish();
+    } else if (!finished) {
       callbacks.onError(err instanceof Error ? err : new Error(String(err)));
     }
   }
 }
 
-function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks) {
+function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: () => void) {
   switch (event.type) {
     case 'status':
       callbacks.onStatus(event.data as MessageStatusHistory);
@@ -182,11 +225,21 @@ function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks) {
 
     case 'chat:completion': {
       const data = event.data as ChatCompletionData;
+      // R2 §9.2: the server can return HTTP 200 and deliver the real failure
+      // INSIDE the stream (426 signature / 404 / 429). Without this branch the
+      // error fell through the parser, onDone fired, and an EMPTY assistant
+      // bubble was persisted server-side on every failed turn (review 4-a B1).
+      if (data?.error) {
+        const code = data.error.code ?? 'unknown';
+        const msg = data.error.message ?? data.error.content ?? 'in-stream error';
+        callbacks.onError(new Error(`[${code}] ${msg}`));
+        return;
+      }
       if (data?.delta_content) {
         callbacks.onToken(data.delta_content, data.phase || 'answer');
       }
       if (data?.phase === 'done') {
-        callbacks.onDone();
+        finish();
       }
       break;
     }

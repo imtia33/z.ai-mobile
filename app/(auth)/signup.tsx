@@ -1,32 +1,83 @@
+/**
+ * Signup — mobile-adapted Amplify auth form anatomy, z.ai-substance content.
+ *
+ * FORM (Amplify): brand block, clean card rows, primary button, secondary links —
+ * same variables.scss intent as the login screen (brand tile, #0d9fff primary,
+ * bordered surfaces, 44px+ targets).
+ *
+ * SUBSTANCE (z.ai documented APIs): there is no mobile-native signup endpoint in the
+ * app's contract — POST /api/v1/auths/signup exists (R1 §6) but requires the Aliyun
+ * captcha widget (R1 §14), which only runs on the real z.ai page. So this screen:
+ *   1. explains what a z.ai account unlocks (R1 §4.1/§4.3 permissions, R8 workspaces),
+ *   2. links out to https://chat.z.ai (expo-web-browser, Linking fallback) where the
+ *      captcha-protected signup lives,
+ *   3. offers the existing AuthBottomSheet (real z.ai /auth page — handles both
+ *      sign-in and signup links) as the in-app path.
+ * No auth flow is invented; the token-exchange flow stays untouched.
+ */
 import { useRef, useState } from 'react';
-import { View, Text, Pressable, ActivityIndicator, useColorScheme, ScrollView } from 'react-native';
+import {
+  View,
+  Text,
+  Pressable,
+  ScrollView,
+  ActivityIndicator,
+  useColorScheme,
+  Linking,
+} from 'react-native';
 import { useRouter } from 'expo-router';
+import { openBrowserAsync, WebBrowserPresentationStyle } from 'expo-web-browser';
 import { Button } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+
 import { useSession } from '@/lib/session';
 import { AuthBottomSheet, type AuthBottomSheetRef } from '@/components/AuthWebView';
 import { ScreenContainer } from '@/components/ScreenContainer';
 
+function authPalette(isDark: boolean) {
+  return isDark
+    ? { bg: '#0a0a0c', surface: '#141414', border: '#333333', text: '#f5f5f7', muted: '#9aa', primary: '#0d9fff', danger: '#ef4444' }
+    : { bg: '#ffffff', surface: '#fafafa', border: '#e5e5e5', text: '#0a0a0c', muted: '#666', primary: '#0d9fff', danger: '#ef4444' };
+}
+
+// What an account unlocks — every claim is a documented permission (R1 §4.1/§4.3, R8).
+const ACCOUNT_BENEFITS: Array<{ icon: string; label: string; detail: string }> = [
+  {
+    icon: 'content-save-outline',
+    label: 'Persistent chat history',
+    detail: 'Guest chats are temporary and never saved server-side (R1 §4.1). An account keeps them.',
+  },
+  {
+    icon: 'server',
+    label: 'Agent workspaces',
+    detail: 'Full-stack agent runs get server-side containers with live preview URLs (R8).',
+  },
+  {
+    icon: 'share-variant-outline',
+    label: 'Publishing & shares',
+    detail: 'Guests cannot publish; accounts unlock sharing permissions (R1 §4.3).',
+  },
+];
+
 export default function SignupScreen() {
   const router = useRouter();
   const { refresh } = useSession();
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
-  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
-  const mutedColor = isDark ? '#9aa' : '#666';
+  const isDark = useColorScheme() === 'dark';
+  const t = authPalette(isDark);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const authRef = useRef<AuthBottomSheetRef>(null);
 
+  // Same R1 flow as login: the sheet exchanged + stored the token; refresh re-reads it.
   const handleAuthClose = async (success: boolean) => {
     if (success) {
       setLoading(true);
       try {
         await refresh();
-        router.replace('/');
-      } catch (err) {
-        setError('Signup succeeded but session refresh failed. Please restart.');
+        router.replace('/(chat)');
+      } catch {
+        setError('Account created, but session refresh failed. Please restart the app.');
       } finally {
         setLoading(false);
       }
@@ -35,7 +86,27 @@ export default function SignupScreen() {
     }
   };
 
-  const handleSignUp = () => {
+  // Account creation happens on the real site (captcha-gated, R1 §6 + §14).
+  const openChatZai = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      await openBrowserAsync('https://chat.z.ai', {
+        presentationStyle: WebBrowserPresentationStyle.AUTOMATIC,
+      });
+    } catch {
+      try {
+        await Linking.openURL('https://chat.z.ai');
+      } catch {
+        setError('Could not open the browser. Visit https://chat.z.ai to create an account.');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // The real z.ai /auth page handles sign-in AND has signup links — present the sheet.
+  const handleSignInSheet = () => {
     setError(null);
     setLoading(true);
     authRef.current?.present();
@@ -43,41 +114,95 @@ export default function SignupScreen() {
 
   return (
     <ScreenContainer>
-      <ScrollView contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 24, justifyContent: 'center' }} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 24, justifyContent: 'center' }}
+        keyboardShouldPersistTaps="handled"
+      >
         {/* Back */}
-        <Pressable onPress={() => router.back()} style={{ position: 'absolute', top: 16, left: 24, zIndex: 10 }}>
-          <Icon name="arrow-left" size={24} color={textColor} />
+        <Pressable
+          onPress={() => router.back()}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          style={{ position: 'absolute', top: 8, left: 12, width: 44, height: 44, alignItems: 'center', justifyContent: 'center', zIndex: 10 }}
+        >
+          <Icon name="arrow-left" size={24} color={t.text} />
         </Pressable>
 
-        {/* Logo */}
-        <View style={{ alignItems: 'center', marginBottom: 32, marginTop: 60 }}>
-          <View style={{
-            width: 64, height: 64, borderRadius: 16,
-            backgroundColor: '#0d9fff', alignItems: 'center', justifyContent: 'center',
-            marginBottom: 16,
-          }}>
+        {/* Brand block */}
+        <View style={{ alignItems: 'center', marginBottom: 28, marginTop: 48 }}>
+          <View
+            style={{
+              width: 64,
+              height: 64,
+              borderRadius: 16,
+              backgroundColor: t.primary,
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginBottom: 16,
+            }}
+          >
             <Text style={{ fontSize: 30, fontWeight: 'bold', color: '#fff' }}>Z</Text>
           </View>
-          <Text style={{ fontSize: 24, fontWeight: 'bold', color: textColor }}>Create your account</Text>
-          <Text style={{ fontSize: 14, color: mutedColor, marginTop: 4 }}>Join Zai in seconds</Text>
+          <Text style={{ fontSize: 24, fontWeight: 'bold', color: t.text }}>Create your account</Text>
+          <Text style={{ fontSize: 14, color: t.muted, marginTop: 4 }}>Account creation happens on chat.z.ai</Text>
         </View>
 
-        <View style={{ gap: 16, marginBottom: 32 }}>
-          {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
+        {/* What an account unlocks — R1/R8 documented entitlements */}
+        <View
+          style={{
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: t.border,
+            backgroundColor: t.surface,
+            paddingHorizontal: 14,
+            paddingVertical: 6,
+            marginBottom: 20,
+          }}
+        >
+          {ACCOUNT_BENEFITS.map((b, i) => (
+            <View
+              key={b.label}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                paddingVertical: 12,
+                minHeight: 48,
+                borderBottomWidth: i === ACCOUNT_BENEFITS.length - 1 ? 0 : 1,
+                borderBottomColor: t.border,
+              }}
+            >
+              <Icon name={b.icon} size={20} color={t.primary} />
+              <View style={{ flex: 1, marginLeft: 12 }}>
+                <Text style={{ fontSize: 15, fontWeight: '500', color: t.text }}>{b.label}</Text>
+                <Text style={{ fontSize: 12, color: t.muted, marginTop: 2, lineHeight: 17 }}>{b.detail}</Text>
+              </View>
+            </View>
+          ))}
+        </View>
 
-          <Button variant="primary" size="lg" onPress={handleSignUp} isDisabled={loading}>
-            {loading ? <ActivityIndicator color="#fff" /> : 'Create account'}
+        <View style={{ gap: 14, marginBottom: 28 }}>
+          {error ? <Text style={{ fontSize: 14, color: t.danger, textAlign: 'center' }}>{error}</Text> : null}
+
+          {/* Primary — link out to the captcha-gated signup on the real site */}
+          <Button variant="primary" size="lg" onPress={() => void openChatZai()} isDisabled={loading}>
+            {loading ? <ActivityIndicator color="#fff" /> : 'Open chat.z.ai to sign up'}
+          </Button>
+
+          {/* Secondary — the in-app path: the real z.ai auth page in the sheet */}
+          <Button variant="ghost" onPress={handleSignInSheet} isDisabled={loading} style={{ minHeight: 48 }}>
+            <Text style={{ fontSize: 15, fontWeight: '500', color: t.text }}>I already have an account — sign in</Text>
           </Button>
         </View>
 
-        <View style={{ flexDirection: 'row', justifyContent: 'center', marginBottom: 40 }}>
-          <Text style={{ fontSize: 14, color: mutedColor }}>Already have an account? </Text>
-          <Pressable onPress={() => router.push('/(auth)/login')}>
-            <Text style={{ fontSize: 14, color: '#0d9fff', fontWeight: '500' }}>Sign in</Text>
+        {/* Footer */}
+        <View style={{ flexDirection: 'row', justifyContent: 'center', marginBottom: 32 }}>
+          <Text style={{ fontSize: 14, color: t.muted }}>Prefer the full form? </Text>
+          <Pressable onPress={() => router.push('/(auth)/login')} hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
+            <Text style={{ fontSize: 14, color: t.primary, fontWeight: '500' }}>Go to sign in</Text>
           </Pressable>
         </View>
       </ScrollView>
 
+      {/* Auth bottom sheet — real z.ai/auth page (sign-in + signup links, captcha included) */}
       <AuthBottomSheet ref={authRef} onClose={handleAuthClose} />
     </ScreenContainer>
   );

@@ -1,54 +1,82 @@
 /**
- * Preview screen — live preview via WebView.
- * Uses z.ai preview URL: https://preview-chat-<chatId>.space-z.ai
- * (per R8 research)
+ * PreviewScreen (route: `/(chat)/workspace/preview`) — full-screen preview.
+ *
+ * Route compatibility: the workbench lives on `files` (Code | Preview | Logs segmented
+ * tabs); this route stays reachable for deep links and renders the SAME PreviewPane
+ * component with the workspace resolved from params or the workspace store.
  */
-import React from 'react';
-import { View, Text, Pressable, useColorScheme } from 'react-native';
-import { useRouter } from 'expo-router';
-import { WebView } from 'react-native-webview';
+
+import React, { useMemo } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { ScreenContainer } from '@/components/ScreenContainer';
+import { PreviewPane } from '@/components/workbench/PreviewPane';
+import { EmptyState } from '@/components/workbench/WorkspaceStates';
+import { getActiveWorkspace, type ActiveWorkspace } from '@/components/workbench/workspace-store';
+import { parseRoutes } from '@/components/workbench/workspace-api';
 
 export default function PreviewScreen() {
   const router = useRouter();
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
-  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
-  const mutedColor = isDark ? '#9aa' : '#666';
-  const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
+  const params = useLocalSearchParams<{ chatId?: string; workspace_id?: string }>();
 
-  // Placeholder preview URL — will be the workspace preview URL
-  const previewUrl = 'about:blank';
+  const ws = useMemo<ActiveWorkspace | null>(() => {
+    if (typeof params.chatId === 'string' && params.chatId) {
+      return {
+        chatId: params.chatId,
+        workspaceId: typeof params.workspace_id === 'string' ? params.workspace_id : undefined,
+        flags: ['web_dev'],
+      };
+    }
+    return getActiveWorkspace();
+  }, [params.chatId, params.workspace_id]);
 
   return (
     <ScreenContainer>
-      {/* Header */}
-      <View style={{
-        flexDirection: 'row', alignItems: 'center', gap: 12,
-        paddingHorizontal: 16, paddingVertical: 12,
-        borderBottomWidth: 1, borderBottomColor: borderColor,
-      }}>
-        <Pressable onPress={() => router.back()} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-          <Icon name="arrow-left" size={22} color={textColor} />
+      <View style={styles.header}>
+        <Pressable onPress={() => router.back()} hitSlop={10} style={styles.headerBtn}>
+          <Icon name="arrow-left" size={22} color="#f5f5f7" />
         </Pressable>
-        <View style={{ flex: 1 }}>
-          <Text style={{ fontSize: 14, fontWeight: '600', color: textColor }}>Preview</Text>
-          <Text style={{ fontSize: 11, color: mutedColor }}>No active preview</Text>
+        <View style={styles.headerCenter}>
+          <Text style={styles.title}>Preview</Text>
+          <Text style={styles.subtitle} numberOfLines={1}>
+            {ws ? `preview-chat-${ws.chatId.replace(/^chat-/, '')}.space-z.ai` : 'no active workspace'}
+          </Text>
         </View>
-        <Pressable onPress={() => router.push('/(chat)/workspace/files')} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-          <Icon name="file-tree" size={22} color={mutedColor} />
-        </Pressable>
+        <View style={{ width: 44 }} />
       </View>
 
-      {/* Preview WebView */}
-      <View style={{ flex: 1, backgroundColor: '#fff' }}>
-        <WebView
-          source={{ uri: previewUrl }}
-          style={{ flex: 1 }}
-          javaScriptEnabled
+      {ws ? (
+        <PreviewPane
+          chatId={ws.chatId}
+          workspaceId={ws.workspaceId}
+          routes={parseRoutes([])} // full route list loads on the workbench screen
+          currentRoute="/"
+          onRouteChange={() => undefined}
         />
-      </View>
+      ) : (
+        <EmptyState
+          icon="eye-outline"
+          title="No active preview"
+          hint="Open the workbench from a Full-Stack agent chat first."
+        />
+      )}
     </ScreenContainer>
   );
 }
+
+const styles = StyleSheet.create({
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#23252b',
+    backgroundColor: '#0a0a0c',
+  },
+  headerBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  headerCenter: { flex: 1, alignItems: 'center', marginHorizontal: 4 },
+  title: { color: '#f5f5f7', fontSize: 16, fontWeight: '600' },
+  subtitle: { color: '#7a8087', fontSize: 11, marginTop: 2 },
+});

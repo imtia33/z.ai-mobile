@@ -1,0 +1,922 @@
+/**
+ * SettingsScreen — mobile port of Amplify's `@settings` ControlPanel.
+ *
+ * FORM (Amplify, ported — see /home/z/my-project/Amplify/app/components/@settings/):
+ *   - core/ControlPanel.tsx → header (back + "Control Panel" title) + tabs list + content panes
+ *     (getTabComponent switch). Here: back header + segmented tab rail (phone) / left tab rail
+ *     (wide) + pane switch — the exact tabs-list + panes anatomy, mobile-adapted.
+ *   - core/constants.tsx    → TAB_LABELS / TAB_DESCRIPTIONS / TAB_ICONS → TABS config below.
+ *   - shared/components/TabTile.tsx → active-tab styling (blue-500/10 bg, blue text).
+ *   - tabs/settings/SettingsTab.tsx → row anatomy: label + description + control (justify-between)
+ *     inside rounded-lg cards → SettingsRow / SectionCard below.
+ *   - tabs/profile/ProfileTab.tsx   → identity card (avatar + name + email) → ProfilePane.
+ *   - styles/variables.scss         → #0d9fff primary, #E5E5E5/#333333 borders, depth surfaces.
+ *
+ * SUBSTANCE (z.ai documented APIs only — zai-docs R1–R12):
+ *   Profile   → GET /api/v1/auths/ session shape (R1 §4.1–4.3) via useSession.
+ *   Appearance→ R12 §5.2 theme vocabulary (light/dark/oled-dark/system), stored in SecureStore
+ *               'theme-pref' as groundwork only (no runtime wiring — RULES.md dark-first).
+ *   Models    → GET /api/models (R4) via lib/chat-api fetchModels, read-only.
+ *   Workspace → R8 facts: server-side sandboxes, user_limit_reached SSE error_type, exact
+ *               quota count is server-side (unknown) → "See dashboard" link-out.
+ *   Data      → R3 §5.1 export shape: GET /api/v1/chats/all/archived → Chat[] → JSON file.
+ *   About     → app version, charter statement, R1–R12 research refs.
+ */
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  useColorScheme,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { useRouter } from 'expo-router';
+import Constants from 'expo-constants';
+import * as SecureStore from 'expo-secure-store';
+import { openBrowserAsync, WebBrowserPresentationStyle } from 'expo-web-browser';
+import { Button } from 'heroui-native';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+
+import { useSession } from '@/lib/session';
+import type { SessionUser, AuthMethod } from '@/lib/api';
+import { api } from '@/lib/api';
+import { fetchModels } from '@/lib/chat-api';
+import type { Model, ModelCapabilities, Chat } from '@/lib/types';
+
+// ─── Palette (Amplify variables.scss intent + app conventions, dark-first) ──
+
+interface Palette {
+  bg: string;
+  surface: string;
+  surfaceAlt: string;
+  border: string;
+  text: string;
+  muted: string;
+  primary: string;
+  primarySoft: string;
+  primaryBorder: string;
+  danger: string;
+  success: string;
+}
+
+function palette(isDark: boolean): Palette {
+  return isDark
+    ? {
+        bg: '#0a0a0c',
+        surface: '#141414', // TabTile dark surface (Amplify `dark:bg-[#141414]`)
+        surfaceAlt: '#1a1a1f',
+        border: '#333333', // TabTile dark border (Amplify `dark:border-[#333333]`)
+        text: '#f5f5f7',
+        muted: '#9aa',
+        primary: '#0d9fff', // variables.scss --primary
+        primarySoft: 'rgba(13,159,255,0.12)', // TabTile active `dark:bg-blue-500/10`
+        primaryBorder: 'rgba(13,159,255,0.3)',
+        danger: '#ef4444',
+        success: '#22c55e',
+      }
+    : {
+        bg: '#ffffff',
+        surface: '#fafafa', // SettingsTab light row bg (#FAFAFA)
+        surfaceAlt: '#f4f4f5',
+        border: '#e5e5e5', // TabTile light border (#E5E5E5)
+        text: '#0a0a0c',
+        muted: '#666',
+        primary: '#0d9fff',
+        primarySoft: 'rgba(13,159,255,0.08)',
+        primaryBorder: 'rgba(13,159,255,0.35)',
+        danger: '#ef4444',
+        success: '#16a34a',
+      };
+}
+
+// ─── Tabs config (mirrors core/constants.tsx TAB_LABELS/DESCRIPTIONS/ICONS) ─
+
+export type TabId = 'profile' | 'appearance' | 'models' | 'workspace' | 'data' | 'about';
+
+interface TabDef {
+  id: TabId;
+  label: string;
+  description: string;
+  icon: string;
+}
+
+const TABS: TabDef[] = [
+  { id: 'profile', label: 'Profile', description: 'Session identity and sign-out', icon: 'account-circle-outline' },
+  { id: 'appearance', label: 'Appearance', description: 'Theme preference (R12 vocabulary)', icon: 'theme-light-dark' },
+  { id: 'models', label: 'Models', description: 'Platform catalog + capability chips (R4)', icon: 'cube-outline' },
+  { id: 'workspace', label: 'Workspace', description: 'Agent containers and quota (R8)', icon: 'server' },
+  { id: 'data', label: 'Data', description: 'Chat export (R3 §5.1)', icon: 'database-outline' },
+  { id: 'about', label: 'About', description: 'Version, charter, research refs', icon: 'information-outline' },
+];
+
+// ─── Theme preference (R12 §5.2 vocabulary, SecureStore groundwork) ─────────
+
+type ThemePref = 'light' | 'dark' | 'oled-dark' | 'system';
+
+const THEME_PREF_KEY = 'theme-pref';
+
+// z.ai web defaults to light (R12 §5.2: `yC.set(localStorage.theme ?? "light")`).
+// This app is dark-first per RULES.md §5 — the RULES override wins here.
+const DEFAULT_THEME_PREF: ThemePref = 'dark';
+
+const THEME_OPTIONS: Array<{ value: ThemePref; label: string; description: string }> = [
+  { value: 'dark', label: 'Dark Mode', description: 'Default — dark-first per RULES.md' },
+  { value: 'oled-dark', label: 'OLED Dark Mode', description: 'Deeper blacks (R12 §5.2 value)' },
+  { value: 'light', label: 'Light Mode', description: 'Light theme' },
+  { value: 'system', label: 'System', description: 'Follow the OS setting' },
+];
+
+async function loadThemePref(): Promise<ThemePref> {
+  try {
+    if (Platform.OS === 'web') {
+      const v = localStorage.getItem(THEME_PREF_KEY);
+      return (v as ThemePref) || DEFAULT_THEME_PREF;
+    }
+    const v = await SecureStore.getItemAsync(THEME_PREF_KEY);
+    return (v as ThemePref) || DEFAULT_THEME_PREF;
+  } catch {
+    return DEFAULT_THEME_PREF;
+  }
+}
+
+async function saveThemePref(v: ThemePref): Promise<void> {
+  try {
+    if (Platform.OS === 'web') {
+      localStorage.setItem(THEME_PREF_KEY, v);
+      return;
+    }
+    await SecureStore.setItemAsync(THEME_PREF_KEY, v);
+  } catch {
+    // Storage failure is non-fatal for groundwork-only preference.
+  }
+}
+
+// ─── Capability chips (R4 §1 — sparse booleans; truthy only) ────────────────
+
+const CAPABILITIES: Array<[keyof ModelCapabilities, string]> = [
+  ['agent_mode', 'Agent'],
+  ['vision', 'Vision'],
+  ['think', 'Thinking'],
+  ['web_search', 'Web Search'],
+  ['reasoning_effort', 'Reasoning'],
+  ['preview_mode', 'Preview'],
+  ['file_qa', 'File QA'],
+];
+
+// ─── Shared building blocks ──────────────────────────────────────────────────
+
+function formatDate(iso: string): string {
+  try {
+    const d = new Date(iso);
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  } catch {
+    return iso;
+  }
+}
+
+/** Open a URL in the in-app browser; fall back to the OS (expo-web-browser is installed). */
+async function openExternal(url: string): Promise<void> {
+  try {
+    await openBrowserAsync(url, { presentationStyle: WebBrowserPresentationStyle.AUTOMATIC });
+  } catch {
+    Linking.openURL(url).catch(() => {});
+  }
+}
+
+function Avatar({ uri, name, size, t }: { uri?: string; name: string; size: number; t: Palette }) {
+  const isHttp = !!uri && /^https?:\/\//.test(uri);
+  if (isHttp) {
+    return <Image source={{ uri }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
+  }
+  // profile_image_url is "/user.png" (relative) on the wire (R1 §4.1) — render an initial tile.
+  const initial = (name || 'Z').charAt(0).toUpperCase();
+  return (
+    <View
+      style={{
+        width: size,
+        height: size,
+        borderRadius: size / 2,
+        backgroundColor: t.primarySoft,
+        borderWidth: 1,
+        borderColor: t.primaryBorder,
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <Text style={{ fontSize: size * 0.42, fontWeight: '700', color: t.primary }}>{initial}</Text>
+    </View>
+  );
+}
+
+/** Amplify SettingsTab section card: rounded container + icon + title. */
+function SectionCard({ title, icon, t, children }: { title: string; icon?: string; t: Palette; children: ReactNode }) {
+  return (
+    <View
+      style={{
+        backgroundColor: t.surface,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: t.border,
+        padding: 16,
+        marginBottom: 16,
+      }}
+    >
+      <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
+        {icon ? <Icon name={icon} size={16} color={t.primary} /> : null}
+        <Text style={{ fontSize: 14, fontWeight: '600', color: t.text, marginLeft: icon ? 8 : 0 }}>{title}</Text>
+      </View>
+      {children}
+    </View>
+  );
+}
+
+/**
+ * Amplify settings row: label + description on the left, control on the right
+ * (`flex items-center justify-between` in tabs/settings/SettingsTab.tsx).
+ */
+function SettingsRow({
+  label,
+  description,
+  control,
+  onPress,
+  danger,
+  last,
+  t,
+}: {
+  label: string;
+  description?: string;
+  control?: ReactNode;
+  onPress?: () => void;
+  danger?: boolean;
+  last?: boolean;
+  t: Palette;
+}) {
+  const rowBase = {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    minHeight: 48,
+    paddingVertical: 10,
+    borderBottomWidth: last ? 0 : 1,
+    borderBottomColor: t.border,
+  };
+  const inner = (
+    <>
+      <View style={{ flex: 1, paddingRight: 12 }}>
+        <Text style={{ fontSize: 15, fontWeight: '500', color: danger ? t.danger : t.text }}>{label}</Text>
+        {description ? (
+          <Text style={{ fontSize: 13, color: t.muted, marginTop: 2 }}>{description}</Text>
+        ) : null}
+      </View>
+      {control}
+    </>
+  );
+  if (!onPress) {
+    return <View style={rowBase}>{inner}</View>;
+  }
+  return (
+    <Pressable
+      onPress={onPress}
+      hitSlop={{ top: 4, bottom: 4 }}
+      style={({ pressed }) => [rowBase, { opacity: pressed ? 0.55 : 1 }]}
+    >
+      {inner}
+    </Pressable>
+  );
+}
+
+function ValueText({ value, t }: { value: string; t: Palette }) {
+  return (
+    <Text style={{ fontSize: 13, fontWeight: '500', color: t.muted, maxWidth: 170 }} numberOfLines={1}>
+      {value}
+    </Text>
+  );
+}
+
+function CapabilityChip({ label, t }: { label: string; t: Palette }) {
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        height: 24,
+        paddingHorizontal: 8,
+        borderRadius: 7,
+        backgroundColor: t.primarySoft,
+        borderWidth: 1,
+        borderColor: t.primaryBorder,
+      }}
+    >
+      <Icon name="check" size={11} color={t.primary} />
+      <Text style={{ fontSize: 11, fontWeight: '600', color: t.primary, marginLeft: 3 }}>{label}</Text>
+    </View>
+  );
+}
+
+// ─── Profile pane (R1 §4.1–4.3 session shape) ────────────────────────────────
+
+function ProfilePane({
+  t,
+  user,
+  authMethod,
+  onSignOut,
+}: {
+  t: Palette;
+  user: SessionUser | null;
+  authMethod: AuthMethod | null;
+  onSignOut: () => Promise<void>;
+}) {
+  const confirmSignOut = () => {
+    Alert.alert(
+      'Sign out',
+      'Clear the stored session on this device? A guest session is re-minted automatically on next boot (R1 §4.1).',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Sign out', style: 'destructive', onPress: () => void onSignOut() },
+      ],
+    );
+  };
+
+  if (!user) {
+    return (
+      <SectionCard title="Session" icon="account-circle-outline" t={t}>
+        <Text style={{ fontSize: 14, color: t.muted }}>No active session.</Text>
+      </SectionCard>
+    );
+  }
+
+  const perms = user.permissions;
+  const workspaceAccess = perms.workspace.models || perms.workspace.knowledge || perms.workspace.prompts || perms.workspace.tools;
+  const publishing = perms.sharing.public_models || perms.sharing.public_knowledge || perms.sharing.public_prompts || perms.sharing.public_tools;
+  const methodLabel = authMethod === 'api_key' ? 'API key (api.z.ai)' : authMethod === 'guest' ? 'Guest (auto-minted)' : 'z.ai account';
+
+  return (
+    <>
+      <SectionCard title="Identity" icon="account-circle-outline" t={t}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
+          <Avatar uri={user.profile_image_url} name={user.name} size={56} t={t} />
+          <View style={{ flex: 1, marginLeft: 14 }}>
+            <Text style={{ fontSize: 17, fontWeight: '700', color: t.text }} numberOfLines={1}>
+              {user.name}
+            </Text>
+            <Text style={{ fontSize: 13, color: t.muted, marginTop: 2 }} numberOfLines={1}>
+              {user.email || '—'}
+            </Text>
+            <View style={{ flexDirection: 'row', marginTop: 6 }}>
+              <View style={{ paddingHorizontal: 8, height: 22, borderRadius: 7, backgroundColor: t.primarySoft, alignItems: 'center', justifyContent: 'center' }}>
+                <Text style={{ fontSize: 11, fontWeight: '600', color: t.primary }}>{user.role}</Text>
+              </View>
+            </View>
+          </View>
+        </View>
+        <SettingsRow label="User ID" description="Session UUID (R1 §4.3)" control={<ValueText value={user.id} t={t} />} t={t} />
+        <SettingsRow label="Sign-in method" description="How this device authenticated" control={<ValueText value={methodLabel} t={t} />} t={t} />
+        <SettingsRow label="Identity provider" description="idp claim" control={<ValueText value={user.idp} t={t} />} t={t} />
+        <SettingsRow
+          label="Session expiry"
+          description="expires_at — guest JWTs carry none (R1 §4.1)"
+          last
+          control={<ValueText value={user.expires_at ? formatDate(user.expires_at) : 'None (no exp)'} t={t} />}
+          t={t}
+        />
+      </SectionCard>
+
+      <SectionCard title="Entitlements" icon="shield-account-outline" t={t}>
+        <SettingsRow
+          label="Chat persistence"
+          description="chat.temporary_enforced (R1 §4.3)"
+          control={<ValueText value={perms.chat.temporary_enforced ? 'Temporary' : 'Saved server-side'} t={t} />}
+          t={t}
+        />
+        <SettingsRow
+          label="Workspace access"
+          description="workspace.models / knowledge / prompts / tools"
+          control={<ValueText value={workspaceAccess ? 'Granted' : 'None (guest)'} t={t} />}
+          t={t}
+        />
+        <SettingsRow
+          label="Publishing"
+          description="sharing.public_* permissions"
+          control={<ValueText value={publishing ? 'Granted' : 'None (guest)'} t={t} />}
+          t={t}
+        />
+        <SettingsRow
+          label="Web search"
+          description="features.web_search"
+          last
+          control={<ValueText value={perms.features.web_search ? 'Available' : 'Off'} t={t} />}
+          t={t}
+        />
+      </SectionCard>
+
+      <Button variant="ghost" onPress={confirmSignOut} style={{ minHeight: 48 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
+          <Icon name="logout-variant" size={18} color={t.danger} />
+          <Text style={{ fontSize: 15, fontWeight: '600', color: t.danger, marginLeft: 8 }}>Sign out</Text>
+        </View>
+      </Button>
+    </>
+  );
+}
+
+// ─── Appearance pane (R12 §5.2 vocabulary, groundwork only) ──────────────────
+
+function AppearancePane({ t }: { t: Palette }) {
+  const [pref, setPref] = useState<ThemePref>(DEFAULT_THEME_PREF);
+
+  useEffect(() => {
+    loadThemePref().then(setPref);
+  }, []);
+
+  const select = (value: ThemePref) => {
+    setPref(value);
+    void saveThemePref(value);
+  };
+
+  return (
+    <>
+      <SectionCard title="Theme" icon="theme-light-dark" t={t}>
+        {THEME_OPTIONS.map((opt, i) => (
+          <SettingsRow
+            key={opt.value}
+            label={opt.label}
+            description={opt.description}
+            last={i === THEME_OPTIONS.length - 1}
+            onPress={() => select(opt.value)}
+            control={
+              <Icon name={pref === opt.value ? 'check-circle' : 'circle-outline'} size={22} color={pref === opt.value ? t.primary : t.muted} />
+            }
+            t={t}
+          />
+        ))}
+      </SectionCard>
+
+      <SectionCard title="Note" icon="information-outline" t={t}>
+        <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
+          The selection is persisted under SecureStore key "theme-pref" as groundwork only — runtime
+          wiring (ThemeProvider switch) lands with tokens.ts (review 4-f). The app currently follows the
+          OS scheme via useColorScheme, dark by default. z.ai web defaults to light (R12 §5.2); RULES.md
+          overrides that here.
+        </Text>
+      </SectionCard>
+    </>
+  );
+}
+
+// ─── Models pane (GET /api/models, R4 — read-only) ───────────────────────────
+
+function ModelsPane({ t, isApiKey }: { t: Palette; isApiKey: boolean }) {
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [models, setModels] = useState<Model[]>([]);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await fetchModels();
+      setModels(res?.data ?? []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <>
+      {isApiKey ? (
+        <SectionCard title="API-key mode" icon="key-variant" t={t}>
+          <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
+            You are signed in with a developer API key (api.z.ai). The chat-platform model list below
+            requires a z.ai session JWT (a guest token is enough). The key-mode catalog is an open
+            charter item (review 4-g S9) — not yet verified in R1–R12.
+          </Text>
+        </SectionCard>
+      ) : null}
+
+      <SectionCard title={`Model catalog${models.length ? ` — ${models.length}` : ''}`} icon="cube-outline" t={t}>
+        {loading ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8 }}>
+            <ActivityIndicator size="small" color={t.primary} />
+            <Text style={{ fontSize: 14, color: t.muted, marginLeft: 10 }}>Loading GET /api/models …</Text>
+          </View>
+        ) : error ? (
+          <View>
+            <Text style={{ fontSize: 13, color: t.danger, lineHeight: 19 }}>{error}</Text>
+            <View style={{ marginTop: 10 }}>
+              <Button variant="ghost" onPress={() => void load()} style={{ minHeight: 44, alignSelf: 'flex-start' }}>
+                <Text style={{ fontSize: 14, fontWeight: '600', color: t.primary }}>Retry</Text>
+              </Button>
+            </View>
+          </View>
+        ) : (
+          models.map((m, i) => {
+            const caps = m.info?.meta?.capabilities;
+            const chips = CAPABILITIES.filter(([key]) => caps?.[key] === true).map(([, label]) => label);
+            const desc = m.info?.meta?.description;
+            return (
+              <View
+                key={m.id}
+                style={{
+                  paddingVertical: 12,
+                  borderBottomWidth: i === models.length - 1 ? 0 : 1,
+                  borderBottomColor: t.border,
+                }}
+              >
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Text style={{ fontSize: 15, fontWeight: '600', color: t.text, flex: 1 }} numberOfLines={1}>
+                    {m.name}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: t.muted, marginLeft: 8 }}>{m.owned_by}</Text>
+                </View>
+                <Text style={{ fontSize: 12, color: t.muted, fontFamily: 'monospace', marginTop: 2 }} numberOfLines={1}>
+                  {m.id}
+                </Text>
+                {desc ? (
+                  <Text style={{ fontSize: 13, color: t.muted, marginTop: 4, lineHeight: 18 }} numberOfLines={2}>
+                    {desc}
+                  </Text>
+                ) : null}
+                {chips.length ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                    {chips.map((c) => (
+                      <CapabilityChip key={c} label={c} t={t} />
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            );
+          })
+        )}
+      </SectionCard>
+
+      <SectionCard title="Read-only" icon="lock-outline" t={t}>
+        <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
+          Model selection happens in the composer and is locked once a conversation has messages
+          (each turn stamps its own model — R3 §2; FEATURES.md §5). This list is informational.
+        </Text>
+      </SectionCard>
+    </>
+  );
+}
+
+// ─── Workspace pane (R8 facts — quota count is server-side) ──────────────────
+
+function WorkspacePane({ t }: { t: Palette }) {
+  return (
+    <>
+      <SectionCard title="Agent workspaces" icon="server" t={t}>
+        <SettingsRow
+          label="Execution"
+          description="Full-stack agent runs in server-side sandboxes (Next.js dev server) — the client is a viewer (R8)."
+          control={<ValueText value="Server-side" t={t} />}
+          t={t}
+        />
+        <SettingsRow
+          label="Live preview"
+          description="deploymentUrl is streamed to the client during runs (R8)."
+          control={<ValueText value="Streaming URL" t={t} />}
+          t={t}
+        />
+        <SettingsRow
+          label="Concurrency quota"
+          description="A per-user sandbox limit exists; the exact count is server-side and is not exposed in R1–R12."
+          control={<ValueText value="Unknown" t={t} />}
+          t={t}
+        />
+        <SettingsRow
+          label="When the limit is hit"
+          description='SSE error_type "user_limit_reached" (or rate_limit_short / global_limit_reached) → "Limit Sandbox Concurrency" modal → release a workspace → the client auto-retries (R8 §2.3–2.6).'
+          last
+          control={<ValueText value="Modal + retry" t={t} />}
+          t={t}
+        />
+      </SectionCard>
+
+      <SectionCard title="Dashboard" icon="open-in-new" t={t}>
+        <SettingsRow
+          label="See dashboard"
+          description="chat.z.ai workspace dashboard on the web — not wired natively yet (container count is a server-side unknown)."
+          last
+          onPress={() => void openExternal('https://chat.z.ai')}
+          control={<Icon name="chevron-right" size={20} color={t.muted} />}
+          t={t}
+        />
+      </SectionCard>
+    </>
+  );
+}
+
+// ─── Data pane (R3 §5.1 export shape) ────────────────────────────────────────
+
+function DataPane({ t }: { t: Palette }) {
+  const [exporting, setExporting] = useState(false);
+
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      // R3 §5.1 — the web client exports archived chats client-side:
+      // GET /api/v1/chats/all/archived → Chat[] → Blob → archived-chat-export-<ts>.json
+      const chats = await api.request<Chat[]>('/api/v1/chats/all/archived', { auth: true });
+      const count = Array.isArray(chats) ? chats.length : 0;
+      const filename = `archived-chat-export-${Date.now()}.json`;
+      // TODO(6-f): writing the file to disk needs expo-file-system / expo-sharing,
+      // which are not installed (no-new-packages rule). The fetch + filename above
+      // match R3 §5.1 exactly; the blob save lands with the R6 file pipeline.
+      Alert.alert(
+        'Export ready',
+        `${count} archived chat${count === 1 ? '' : 's'} fetched for ${filename}.\n\nSaving the JSON file to disk lands with the R6 file pipeline (no storage package installed yet).`,
+      );
+    } catch (err) {
+      Alert.alert('Export failed', err instanceof Error ? err.message : String(err));
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    <>
+      <SectionCard title="Export chats" icon="database-outline" t={t}>
+        <SettingsRow
+          label="Endpoint"
+          description="R3 §5.1 — same shape as the web client's archived-chats export."
+          control={<ValueText value="GET /api/v1/chats/all/archived" t={t} />}
+          t={t}
+        />
+        <SettingsRow
+          label="Output format"
+          description="JSON array of full Chat records (messages, history, params, meta)."
+          control={<ValueText value="archived-chat-export-<ts>.json" t={t} />}
+          t={t}
+        />
+        <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: 52, marginTop: 4 }}>
+          <View style={{ flex: 1, paddingRight: 12 }}>
+            <Text style={{ fontSize: 15, fontWeight: '500', color: t.text }}>Run export</Text>
+            <Text style={{ fontSize: 13, color: t.muted, marginTop: 2 }}>
+              Guests keep temporary chats only (R1 §4.1) — expect an empty result.
+            </Text>
+          </View>
+          <Button variant="primary" onPress={() => void handleExport()} isDisabled={exporting}>
+            {exporting ? 'Exporting…' : 'Export'}
+          </Button>
+        </View>
+      </SectionCard>
+
+      <SectionCard title="Import (read-only)" icon="import" t={t}>
+        <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
+          The server-side counterpart is POST /api/v1/chats/import (R3 §5.2, one call per chat record).
+          Mobile import lands with the R6 file pipeline once files can be picked from disk.
+        </Text>
+      </SectionCard>
+    </>
+  );
+}
+
+// ─── About pane ──────────────────────────────────────────────────────────────
+
+const RESEARCH_DOCS: Array<[string, string]> = [
+  ['R1', 'Auth & session'],
+  ['R2', 'Chat SSE'],
+  ['R3', 'Chats CRUD'],
+  ['R4', 'Models'],
+  ['R5', 'Agent tasks'],
+  ['R6', 'Files & storage'],
+  ['R7', 'MCP tools'],
+  ['R8', 'Web-dev workspace'],
+  ['R9', 'PPT feature'],
+  ['R10', 'Artifacts & shares'],
+  ['R11', 'UI/UX'],
+  ['R12', 'Theme & boot'],
+];
+
+function AboutPane({ t }: { t: Palette }) {
+  const version = Constants.expoConfig?.version ?? '1.0.0';
+
+  return (
+    <>
+      <SectionCard title="App" icon="information-outline" t={t}>
+        <SettingsRow label="Version" description="expo-constants — app.json version" control={<ValueText value={version} t={t} />} t={t} />
+        <SettingsRow
+          label="Platform"
+          description="Runtime OS (Platform module)"
+          last
+          control={<ValueText value={`${Platform.OS} ${String(Platform.Version ?? '')}`.trim()} t={t} />}
+          t={t}
+        />
+      </SectionCard>
+
+      <SectionCard title="Charter" icon="shield-account-outline" t={t}>
+        <Text style={{ fontSize: 13, color: t.text, lineHeight: 20, fontWeight: '600' }}>
+          Amplify = FORM · z.ai documented APIs = SUBSTANCE
+        </Text>
+        <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19, marginTop: 8 }}>
+          UI architecture, screen anatomy and interaction patterns are ported from the Amplify
+          codebase — this screen mirrors app/components/@settings/core/ControlPanel.tsx (tabs list +
+          content panes) with SettingsTab row styling. Every network call targets a documented z.ai
+          endpoint (zai-docs R1–R12 + MASTER_SPEC). Amplify's backend stack is not ported; no invented
+          endpoints. Auth stays the R1 WebView token-exchange flow — there is no server auth to invent.
+        </Text>
+      </SectionCard>
+
+      <SectionCard title="Research basis" icon="book-open-variant" t={t}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+          {RESEARCH_DOCS.map(([id, name]) => (
+            <View
+              key={id}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                height: 26,
+                paddingHorizontal: 9,
+                borderRadius: 8,
+                backgroundColor: t.surfaceAlt,
+                borderWidth: 1,
+                borderColor: t.border,
+              }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: t.primary }}>{id}</Text>
+              <Text style={{ fontSize: 11, color: t.muted, marginLeft: 5 }}>{name}</Text>
+            </View>
+          ))}
+        </View>
+        <Text style={{ fontSize: 12, color: t.muted, marginTop: 10, lineHeight: 18 }}>
+          Full verified reports live in /home/z/my-project/zai-docs/ (R1-auth-session.md … R12-theme-boot.md).
+        </Text>
+      </SectionCard>
+    </>
+  );
+}
+
+// ─── Screen (ControlPanel anatomy: header + tabs list + content pane) ────────
+
+export function SettingsScreen() {
+  const router = useRouter();
+  const { user, authMethod, isApiKey, signOut } = useSession();
+  const colorScheme = useColorScheme();
+  const isDark = colorScheme === 'dark';
+  const t = useMemo(() => palette(isDark), [isDark]);
+  const [activeTab, setActiveTab] = useState<TabId>('profile');
+  const { width } = useWindowDimensions();
+  const isWide = width >= 768;
+
+  const activeDef = TABS.find((d) => d.id === activeTab) ?? TABS[0];
+
+  // Mirrors Amplify getTabComponent(activeTab) switch.
+  const renderPane = () => {
+    switch (activeTab) {
+      case 'profile':
+        return <ProfilePane t={t} user={user} authMethod={authMethod} onSignOut={signOut} />;
+      case 'appearance':
+        return <AppearancePane t={t} />;
+      case 'models':
+        return <ModelsPane t={t} isApiKey={isApiKey} />;
+      case 'workspace':
+        return <WorkspacePane t={t} />;
+      case 'data':
+        return <DataPane t={t} />;
+      case 'about':
+        return <AboutPane t={t} />;
+      default:
+        return null;
+    }
+  };
+
+  return (
+    <View style={{ flex: 1, backgroundColor: t.bg }}>
+      {/* Header — ControlPanel.tsx: back chevron + title (+ session chip instead of AvatarDropdown) */}
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          paddingHorizontal: 8,
+          paddingVertical: 6,
+          borderBottomWidth: 1,
+          borderBottomColor: t.border,
+        }}
+      >
+        <Pressable
+          onPress={() => router.back()}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
+        >
+          <Icon name="arrow-left" size={22} color={t.text} />
+        </Pressable>
+        <View style={{ flex: 1, marginLeft: 4 }}>
+          <Text style={{ fontSize: 17, fontWeight: '600', color: t.text }}>Control Panel</Text>
+          <Text style={{ fontSize: 11, color: t.muted, marginTop: 1 }} numberOfLines={1}>
+            {activeDef.label} — {activeDef.description}
+          </Text>
+        </View>
+        <View
+          style={{
+            paddingHorizontal: 9,
+            height: 26,
+            borderRadius: 8,
+            backgroundColor: t.surfaceAlt,
+            borderWidth: 1,
+            borderColor: t.border,
+            alignItems: 'center',
+            justifyContent: 'center',
+            marginRight: 8,
+          }}
+        >
+          <Text style={{ fontSize: 11, fontWeight: '600', color: t.muted }}>{authMethod ?? 'no session'}</Text>
+        </View>
+      </View>
+
+      {isWide ? (
+        // Wide layout — the literal left tab rail + content pane.
+        <View style={{ flex: 1, flexDirection: 'row' }}>
+          <View style={{ width: 224, borderRightWidth: 1, borderRightColor: t.border, padding: 8 }}>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              {TABS.map((def) => {
+                const active = def.id === activeTab;
+                return (
+                  <Pressable
+                    key={def.id}
+                    onPress={() => setActiveTab(def.id)}
+                    style={({ pressed }) => ({
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      minHeight: 48,
+                      paddingHorizontal: 12,
+                      borderRadius: 10,
+                      marginBottom: 4,
+                      backgroundColor: active ? t.primarySoft : pressed ? t.surfaceAlt : 'transparent',
+                    })}
+                  >
+                    <Icon name={def.icon} size={20} color={active ? t.primary : t.muted} />
+                    <View style={{ flex: 1, marginLeft: 12 }}>
+                      <Text style={{ fontSize: 15, fontWeight: active ? '600' : '500', color: active ? t.primary : t.text }}>
+                        {def.label}
+                      </Text>
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
+            {renderPane()}
+          </ScrollView>
+        </View>
+      ) : (
+        // Phone layout — segmented tab rail (TabTile active styling) + content pane.
+        <View style={{ flex: 1 }}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={{ flexGrow: 0 }}
+            contentContainerStyle={{ paddingHorizontal: 12, paddingVertical: 8, gap: 8 }}
+          >
+            {TABS.map((def) => {
+              const active = def.id === activeTab;
+              return (
+                <Pressable
+                  key={def.id}
+                  onPress={() => setActiveTab(def.id)}
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    minHeight: 44,
+                    paddingHorizontal: 14,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: active ? t.primaryBorder : t.border,
+                    backgroundColor: active ? t.primarySoft : pressed ? t.surfaceAlt : 'transparent',
+                  })}
+                >
+                  <Icon name={def.icon} size={18} color={active ? t.primary : t.muted} />
+                  <Text
+                    style={{
+                      fontSize: 14,
+                      fontWeight: active ? '600' : '500',
+                      color: active ? t.primary : t.text,
+                      marginLeft: 7,
+                    }}
+                  >
+                    {def.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
+            {renderPane()}
+          </ScrollView>
+        </View>
+      )}
+    </View>
+  );
+}

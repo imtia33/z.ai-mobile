@@ -57,7 +57,9 @@ export interface Message {
   modelName?: string;
   modelIdx?: number;
   done?: boolean;
-  error?: boolean;
+  // R3 §2.6 wire contract: error is an OBJECT (or absent), never a boolean —
+  // a boolean here 500s the Go unmarshaler on updateChat (review 4-a A1).
+  error?: { code?: string | number; content?: string } | null;
   info?: unknown;
   sources?: MessageSource[];
   statusHistory?: MessageStatusHistory[];
@@ -68,6 +70,15 @@ export interface Message {
     interrupt_resume?: unknown;
   };
   originalContent?: string;
+  /**
+   * Reasoning-channel accumulation — R2 §5.3 `chat:completion` deltas with
+   * `phase === 'thinking'`. Rendered by the collapsible "Thinking" panel
+   * (Amplify ReasoningMarkdown / ai-elements/reasoning form) instead of being
+   * concatenated into `content`. Wiring the phase-buffer in
+   * app/(chat)/index.tsx `onToken` is a documented follow-up (review 4-c
+   * Part 3 — today the deltas are parsed but dropped).
+   */
+  thinkingContent?: string;
 }
 
 export interface ChatData {
@@ -124,7 +135,9 @@ export interface ChatCompletionFeatures {
   preview_mode: string;
   flags: string[];
   enable_thinking: boolean;
-  reasoning_effort?: 'low' | 'high' | 'max';
+  // R2 §2: "max" | "low" | "medium" | "high" (only when model supports it
+  // AND thinking enabled) — "medium" was missing from this union before.
+  reasoning_effort?: 'low' | 'medium' | 'high' | 'max';
   vlm_tools_enable?: boolean;
   vlm_web_search_enable?: boolean;
   vlm_website_mode?: boolean;
@@ -190,6 +203,8 @@ export interface ChatCompletionData {
   delta_arguments?: string;
   phase: 'answer' | 'thinking' | 'tool_call' | 'tool_response' | 'done';
   chatPhase?: string;
+  // R2 §9.2: in-stream error object (HTTP 200 + error inside SSE payload)
+  error?: { code?: string | number; message?: string; content?: string } | null;
   metadata?: {
     tool_call_id?: string;
     [key: string]: unknown;

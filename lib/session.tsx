@@ -13,8 +13,8 @@ import {
 import { Platform } from 'react-native';
 import { api, type SessionUser, type AuthMethod } from './api';
 
-function log(msg: string, data?: unknown) {
-  console.log(`[session] ${msg}`, data !== undefined ? data : '');
+function log(...args: unknown[]) {
+  console.log('[session]', ...args);
 }
 
 type SessionContextValue = {

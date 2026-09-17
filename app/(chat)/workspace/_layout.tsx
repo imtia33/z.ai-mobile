@@ -1,18 +1,27 @@
-import { Tabs } from 'expo-router';
+/**
+ * Workspace layout — the Amplify workbench shell.
+ *
+ * Previously a hidden-explorer Tabs group (review-4d U8 flagged the broken back/deep-link
+ * form). Now a Stack: the workbench is ONE screen (`files`) with Amplify's segmented
+ * Code | Preview | Logs tab bar rendered in-screen (MobileWorkbenchTabBar port), and
+ * `viewer`/`preview` remain pushable routes for deep links. Route names are preserved:
+ * `index` still redirects to `files` (ChatHeader pushes '/(chat)/workspace').
+ */
+import { Stack } from 'expo-router';
 
 export default function WorkspaceLayout() {
   return (
-    <Tabs
+    <Stack
       screenOptions={{
         headerShown: false,
-        tabBarShowLabel: false,
-        // Hide the tab bar completely — navigation via buttons in headers
-        tabBarStyle: { display: 'none', height: 0 },
+        animation: 'none',
+        contentStyle: { backgroundColor: '#0a0a0c' },
       }}
     >
-      <Tabs.Screen name="files" />
-      <Tabs.Screen name="viewer" />
-      <Tabs.Screen name="preview" />
-    </Tabs>
+      <Stack.Screen name="index" />
+      <Stack.Screen name="files" />
+      <Stack.Screen name="viewer" />
+      <Stack.Screen name="preview" />
+    </Stack>
   );
 }

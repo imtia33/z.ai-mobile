@@ -1,201 +1,449 @@
 /**
- * ChatInputBar — exact replica of the design showcase chat input.
- * Matches the Amplify ChatBox pattern:
- * - rounded-2xl card with border + subtle shadow
- * - Textarea: "How can Zai help you today?"
- * - Action row LEFT: attach (+), model picker trigger, mode toggle, settings
- * - Action row RIGHT: send button (paper plane icon, blue circle)
- * - Subtle gradient line under input
+ * ChatInputBar — full port of Amplify's ChatBox composer (THE core surface),
+ * mobile-adapted for Expo/RN. Dark-first, R12 accent.
+ *
+ * Amplify anatomy being ported (app/components/chat/ChatBox.tsx, lines ~1669-1804):
+ *   1. Attachment preview chips (ChatBox.tsx 733-783, FilePreview.tsx) — above
+ *      the card: image thumb (32x32 rounded-lg object-cover) or doc icon +
+ *      name (max-w 120, truncate) + size KB + X remove button.
+ *   2. Input card: `w-full bg-background-depth-2 border border-borderColor
+ *      rounded-2xl shadow-xl p-3 flex flex-col gap-2`.
+ *   3. Textarea: bg-transparent, text-sm, placeholder "How can Amplify help
+ *      you today?" (→ "How can Zai help you today?"), react-textarea-autosize
+ *      min 32px / max 200-400px → RN multiline TextInput min 40 / max 112
+ *      (~5 lines, mobile directive).
+ *   4. Bottom action row (`justify-between pt-1`):
+ *      LEFT  — attach (lucide:plus), model picker trigger, ChatModeToggle
+ *              (agent: bg-accent/15 + accent icon + accent/40 border; chat:
+ *              bg-depth-3 + transparent border), sliders (lucide:sliders-
+ *              horizontal). EXACT left-cluster order preserved.
+ *      RIGHT — ContextBudgetIndicator (DESCOPED: token counting is
+ *              provider-side on z.ai — see review note) + send button.
+ *   5. SendButton.client.tsx logic ported 1:1: send (paper-plane glyph,
+ *      MaterialCommunityIcons `send` — user directive 7-c "use the actual
+ *      airplane icon" replaced the arrow-right) vs stop (square) states,
+ *      disabled when empty input OR streaming, disabled visual = transparent
+ *      bg + tertiary icon + opacity-50; enabled = accent-500 bg + white icon.
+ *      ChatBox's loader-circle spinner replaced by the stop state (mobile:
+ *      stop must be instantly reachable while streaming).
+ *   6. Subtle accent hairline under the input (left-10 right-10, via-accent/10
+ *      gradient) — rendered with react-native-svg LinearGradient.
+ *   7. SpeechRecognition.tsx mic button REMOVED (user directive 7-c: "remove
+ *      the voice input thing") — no mic UI, no `micAvailable`/`onMicPress`
+ *      props, no listening state. The RIGHT cluster is just send/stop.
+ *
+ * Enter-to-send (Amplify: Enter sends / Shift+Enter newline / Enter-while-
+ * streaming stops) is mobile-adapted: soft keyboards insert newlines in
+ * multiline inputs, so sending stays on the explicit send button (standard
+ * mobile pattern); stop is the visible button state swap while streaming.
+ *
+ * Touch targets: all buttons ≥44pt effective (visual size + hitSlop).
+ * Every text string sits inside <Text> (RULES.md §6).
  */
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useCallback } from 'react';
 import {
   View,
+  Text,
   TextInput,
   Pressable,
+  Image,
   useColorScheme,
+  type ViewStyle,
 } from 'react-native';
+import Svg, { Defs, Rect, Stop, LinearGradient } from 'react-native-svg';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import { ModelPicker } from './ModelPicker';
+import { AttachSheet, type AttachSource, type AttachSheetRef } from './AttachSheet';
+import { ConfigSheet, type ChatConfig, type ConfigSheetRef } from './ConfigSheet';
+
+/* ── Composer attachment model (ready for the R6 file pipeline) ──────────
+ * Mirrors Amplify's `uploadedFiles: File[]` + `imageDataList: string[]` pair
+ * collapsed into one typed item (RN has no File objects). `kind` decides the
+ * chip visual exactly like ChatBox's `file.type.startsWith('image/')`. */
+export interface ComposerAttachment {
+  id: string;
+  name: string;
+  kind: 'image' | 'file';
+  uri?: string;
+  mimeType?: string;
+  size?: number;
+}
 
 interface Props {
   onSend: (text: string) => void;
   onStop: () => void;
   isStreaming: boolean;
   disabled?: boolean;
-  modelLabel?: string;
-  onModelPress?: () => void;
+  // model (Popover-based, lockable mid-conversation)
+  selectedModel: string;
+  modelName: string;
+  modelLocked?: boolean;
+  onModelSelect: (modelId: string, modelName: string) => void;
+  // mode toggle (chat ↔ agent) — ChatModeToggle port
   isAgentMode?: boolean;
   onToggleMode?: () => void;
-  onSettingsPress?: () => void;
+  // per-mode config (sliders sheet)
+  config: ChatConfig;
+  onConfigChange: (patch: Partial<ChatConfig>) => void;
+  // attach (+ sheet)
+  onAttachPick?: (source: AttachSource) => void;
+  // attachment chips (FilePreview port — R6 pipeline wires these)
+  attachments?: ComposerAttachment[];
+  onRemoveAttachment?: (id: string) => void;
   placeholder?: string;
 }
 
+/* Amplify BaseChat: TEXTAREA_MIN_HEIGHT = 32 (px) — raised to 40 on mobile for
+ * comfortable touch entry. Max: Amplify allows 200 (empty) / 400 (started);
+ * mobile directive caps growth at ~5 lines (fontSize 15 × lineHeight 21 ≈ 105
+ * + vertical padding). */
+const TEXTAREA_MIN_HEIGHT = 40;
+const TEXTAREA_MAX_HEIGHT = 112;
+
+/* Amplify gap-2 = 8 between the card's children and inside the action row. */
+const ROW_GAP = 8;
+
 export function ChatInputBar({
   onSend, onStop, isStreaming, disabled,
-  modelLabel = 'GLM-5.3',
-  onModelPress,
+  selectedModel, modelName, modelLocked = false, onModelSelect,
   isAgentMode = false,
   onToggleMode,
-  onSettingsPress,
+  config, onConfigChange,
+  onAttachPick,
+  attachments,
+  onRemoveAttachment,
   placeholder,
 }: Props) {
   const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const isDark = colorScheme !== 'light'; // dark-first (RULES.md §5)
   const [text, setText] = useState('');
+  const attachSheetRef = useRef<AttachSheetRef>(null);
+  const configSheetRef = useRef<ConfigSheetRef>(null);
 
-  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
-  const mutedColor = isDark ? '#9aa' : '#666';
-  const inputBg = isDark ? '#1a1a1f' : '#f4f4f5';
-  const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
-  const accentColor = '#0d9fff';
+  /* ── Theme tokens — Amplify variables.scss depth ramp mapped to the
+   * app's established z.ai palette (Task-4f ruling: R12 accent canonical). */
+  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';        // textPrimary
+  const mutedColor = isDark ? '#9aa' : '#666';             // textSecondary/Tertiary
+  const cardBg = isDark ? '#1a1a1f' : '#ffffff';           // bg-depth-2 (card)
+  const btnBg = isDark ? '#24242c' : '#e4e4e7';            // bg-depth-3 (muted)
+  const borderColor = isDark ? '#2a2a30' : '#e4e4e7';      // elements-borderColor
+  const accentColor = '#4099ff';                           // R12 accent (4-f)
 
-  const handleSend = () => {
+  const handleSend = useCallback(() => {
     const trimmed = text.trim();
-    if (!trimmed || isStreaming || disabled) return;
+    if (!trimmed || isStreaming || disabled) return; // SendButton disabled gate
     onSend(trimmed);
     setText('');
-  };
+  }, [text, isStreaming, disabled, onSend]);
 
+  const handleAttachPick = useCallback(
+    (source: AttachSource) => {
+      console.log('[chat] attach picked:', source);
+      onAttachPick?.(source);
+    },
+    [onAttachPick],
+  );
+
+  /* SendButton.client.tsx semantics: `disabled` blocks the click entirely. */
   const canSend = text.trim().length > 0 && !isStreaming && !disabled;
+  const hasAttachments = !!attachments && attachments.length > 0;
+
+  /* Shared icon-button style — Amplify: h-8 w-8 rounded-lg (32px visual);
+   * mobile: 38px visual + hitSlop 3 ⇒ 44pt effective touch target. */
+  const iconBtn = (): ViewStyle => ({
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  });
 
   return (
-    <View style={{
-      paddingHorizontal: 16,
-      paddingVertical: 10,
-      backgroundColor: isDark ? '#0a0a0c' : '#fff',
-    }}>
-      {/* Input card — rounded-2xl with border + subtle shadow */}
-      <View style={{
-        backgroundColor: inputBg,
-        borderRadius: 18,
-        borderWidth: 1,
-        borderColor: borderColor,
-        paddingHorizontal: 12,
-        paddingVertical: 10,
-        gap: 8,
-      }}>
-        {/* Textarea */}
+    <View>
+      {/* ── Attachment preview strip (ChatBox 733-783 / FilePreview port) ── */}
+      {hasAttachments && (
+        <View
+          style={{
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            gap: 10,
+            paddingVertical: 10,
+            paddingHorizontal: 4,
+          }}
+        >
+          {attachments!.map((file) => {
+            const isImage = file.kind === 'image' && !!file.uri;
+            return (
+              <View
+                key={file.id}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: 6,
+                  paddingRight: 26,
+                  backgroundColor: btnBg,
+                  borderWidth: 1,
+                  borderColor,
+                  borderRadius: 12,
+                  shadowColor: '#000',
+                  shadowOpacity: 0.2,
+                  shadowRadius: 3,
+                  shadowOffset: { width: 0, height: 1 },
+                  elevation: 2,
+                }}
+              >
+                {isImage ? (
+                  <Image
+                    source={{ uri: file.uri! }}
+                    style={{ width: 32, height: 32, borderRadius: 8 }}
+                  />
+                ) : (
+                  <View
+                    style={{
+                      padding: 6,
+                      backgroundColor: isDark ? '#2e2e36' : '#d4d4d8',
+                      borderRadius: 8,
+                    }}
+                  >
+                    <Icon name="file-document-outline" size={16} color={textColor} />
+                  </View>
+                )}
+                <View>
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '500',
+                      color: textColor,
+                      maxWidth: 120,
+                    }}
+                  >
+                    {file.name}
+                  </Text>
+                  {typeof file.size === 'number' && (
+                    <Text style={{ fontSize: 10, color: mutedColor, marginTop: 1 }}>
+                      {(file.size / 1024).toFixed(1)} KB
+                    </Text>
+                  )}
+                </View>
+                {/* X remove — Amplify: absolute right, destructive on hover.
+                 * 24px visual + hitSlop 10 ⇒ 44pt effective. */}
+                <Pressable
+                  onPress={() => onRemoveAttachment?.(file.id)}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Remove attachment ${file.name}`}
+                  style={{
+                    position: 'absolute',
+                    right: 6,
+                    top: '50%' as const,
+                    marginTop: -12,
+                    width: 24,
+                    height: 24,
+                    borderRadius: 6,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Icon name="close" size={14} color={mutedColor} />
+                </Pressable>
+              </View>
+            );
+          })}
+        </View>
+      )}
+
+      {/* ── Input card — bg-depth-2 / border / rounded-2xl / shadow-xl / p-3 / gap-2 ── */}
+      <View
+        style={{
+          backgroundColor: cardBg,
+          borderRadius: 16, // rounded-2xl
+          borderWidth: 1,
+          borderColor,
+          padding: 12, // p-3
+          gap: ROW_GAP,
+          shadowColor: '#000',
+          shadowOpacity: 0.35,
+          shadowRadius: 12,
+          shadowOffset: { width: 0, height: 8 },
+          elevation: 6, // shadow-xl on Android
+        }}
+      >
+        {/* ── Textarea (auto-resize multiline, ~5-line cap) ── */}
         <TextInput
           value={text}
           onChangeText={setText}
-          placeholder={placeholder || 'How can Zai help you today?'}
+          placeholder={placeholder || (isAgentMode ? 'Describe a task for the agent…' : 'How can Zai help you today?')}
           placeholderTextColor={mutedColor}
           multiline
           style={{
             fontSize: 15,
+            lineHeight: 21,
             color: textColor,
-            minHeight: 32,
-            maxHeight: 120,
-            paddingVertical: 0,
+            backgroundColor: 'transparent',
+            minHeight: TEXTAREA_MIN_HEIGHT,
+            maxHeight: TEXTAREA_MAX_HEIGHT,
+            paddingVertical: 4, // py-1
+            textAlignVertical: 'top',
           }}
           editable={!disabled}
         />
 
-        {/* Action row */}
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 4 }}>
-          {/* LEFT cluster */}
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            {/* Attach button */}
+        {/* ── Bottom action row ── */}
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            paddingTop: 4, // pt-1
+          }}
+        >
+          {/* LEFT cluster — attach → model → mode toggle → sliders (EXACT Amplify order) */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: ROW_GAP }}>
+            {/* Attach (lucide:plus) → AttachSheet */}
             <Pressable
-              onPress={() => {}}
-              style={{
-                width: 32, height: 32, borderRadius: 10,
-                backgroundColor: isDark ? '#24242c' : '#e4e4e7',
-                alignItems: 'center', justifyContent: 'center',
-              }}
+              onPress={() => attachSheetRef.current?.present()}
+              hitSlop={3}
+              accessibilityRole="button"
+              accessibilityLabel="Attach content"
+              style={({ pressed }) => [
+                iconBtn(),
+                {
+                  backgroundColor: pressed ? textColor + '22' : btnBg,
+                },
+              ]}
             >
-              <Icon name="plus" size={16} color={mutedColor} />
+              <Icon name="plus" size={18} color={mutedColor} />
             </Pressable>
 
-            {/* Model picker trigger */}
-            <Pressable
-              onPress={onModelPress}
-              style={{
-                flexDirection: 'row', alignItems: 'center', gap: 7,
-                height: 32, paddingHorizontal: 10,
-                backgroundColor: isDark ? '#24242c' : '#e4e4e7',
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: borderColor,
-              }}
-            >
-              {/* Z.ai provider icon (gradient circle with Z) */}
-              <View style={{
-                width: 16, height: 16, borderRadius: 8,
-                backgroundColor: accentColor,
-                alignItems: 'center', justifyContent: 'center',
-              }}>
-                <Icon name="alpha-z" size={12} color="#fff" />
-              </View>
-              <Text style={{ fontSize: 12, fontWeight: '600', color: textColor, maxWidth: 100 }} numberOfLines={1}>
-                {modelLabel}
-              </Text>
-              <Icon name="chevron-down" size={12} color={mutedColor} />
-            </Pressable>
+            {/* Model picker trigger — HeroUI Popover slot (locked mid-conversation) */}
+            <ModelPicker
+              selectedModel={selectedModel}
+              modelName={modelName}
+              locked={modelLocked || isStreaming}
+              onSelect={onModelSelect}
+            />
 
-            {/* Mode toggle */}
+            {/* ChatModeToggle port — agent-active vs chat-inactive visual states */}
             <Pressable
               onPress={onToggleMode}
-              style={{
-                width: 32, height: 32, borderRadius: 10,
-                backgroundColor: isAgentMode ? 'rgba(13, 159, 255, 0.15)' : (isDark ? '#24242c' : '#e4e4e7'),
-                alignItems: 'center', justifyContent: 'center',
-              }}
+              hitSlop={3}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: isAgentMode }}
+              accessibilityLabel={isAgentMode ? 'Agent mode enabled — switch to chat mode' : 'Chat mode enabled — switch to agent mode'}
+              style={({ pressed }) => [
+                iconBtn(),
+                {
+                  backgroundColor: isAgentMode
+                    ? 'rgba(64, 153, 255, 0.15)' // bg-accent-500/15
+                    : pressed
+                      ? textColor + '22' // item-backgroundActive
+                      : btnBg,
+                  borderWidth: isAgentMode ? 1 : 0,
+                  borderColor: isAgentMode ? 'rgba(64, 153, 255, 0.4)' : 'transparent',
+                },
+              ]}
             >
               <Icon
                 name={isAgentMode ? 'robot-outline' : 'chat-processing-outline'}
-                size={16}
+                size={18}
                 color={isAgentMode ? accentColor : mutedColor}
               />
             </Pressable>
 
-            {/* Settings (sliders) */}
+            {/* Sliders (lucide:sliders-horizontal) → ConfigSheet */}
             <Pressable
-              onPress={onSettingsPress}
-              style={{
-                width: 32, height: 32, borderRadius: 10,
-                backgroundColor: isDark ? '#24242c' : '#e4e4e7',
-                alignItems: 'center', justifyContent: 'center',
-              }}
+              onPress={() => configSheetRef.current?.present()}
+              hitSlop={3}
+              accessibilityRole="button"
+              accessibilityLabel="Chat settings"
+              style={({ pressed }) => [
+                iconBtn(),
+                { backgroundColor: pressed ? textColor + '22' : btnBg },
+              ]}
             >
-              <Icon name="tune-vertical" size={16} color={mutedColor} />
+              <Icon name="tune-vertical" size={18} color={mutedColor} />
             </Pressable>
           </View>
 
-          {/* RIGHT cluster: send button */}
-          {isStreaming ? (
+          {/* RIGHT cluster — [ContextBudgetIndicator DESCOPED] + send/stop.
+           * (Mic button removed per user directive 7-c — see header §7.) */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: ROW_GAP }}>
+            {/* SendButton.client.tsx port — send vs stop(square) states.
+             * Amplify visual: w-10 h-10 rounded-full, accent-500 bg + white
+             * icon when actionable; transparent + tertiary + opacity-50 when
+             * disabled. Mobile: 44pt visual (≥40pt Amplify + touch rule). */}
             <Pressable
-              onPress={onStop}
-              style={{
-                width: 40, height: 40, borderRadius: 20,
-                backgroundColor: '#ef4444',
-                alignItems: 'center', justifyContent: 'center',
+              onPress={() => {
+                if (isStreaming) {
+                  onStop();
+                  return;
+                }
+                if (!canSend) return; // disabled → click is a no-op (SendButton guard)
+                handleSend();
               }}
+              disabled={disabled}
+              accessibilityRole="button"
+              accessibilityLabel={isStreaming ? 'Stop generating' : 'Send message'}
+              accessibilityState={{ disabled: !canSend && !isStreaming }}
+              style={({ pressed }) => ({
+                width: 44,
+                height: 44,
+                borderRadius: 22, // rounded-full
+                alignItems: 'center',
+                justifyContent: 'center',
+                overflow: 'hidden',
+                opacity: !canSend && !isStreaming ? 0.5 : pressed ? 0.8 : 1,
+                backgroundColor: canSend || isStreaming ? accentColor : 'transparent',
+              })}
             >
-              <View style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: '#fff' }} />
+              {isStreaming ? (
+                /* stop state — the "square": white rounded square inside the
+                 * accent circle (ph:stop-circle-bold glyph ported natively). */
+                <View
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: 3,
+                    backgroundColor: '#ffffff',
+                  }}
+                />
+              ) : (
+                <Icon
+                  name="send" // MaterialCommunityIcons paper-plane (user directive 7-c)
+                  size={22}
+                  color={canSend ? '#ffffff' : mutedColor}
+                />
+              )}
             </Pressable>
-          ) : (
-            <Pressable
-              onPress={handleSend}
-              disabled={!canSend}
-              style={{
-                width: 40, height: 40, borderRadius: 20,
-                backgroundColor: canSend ? accentColor : 'transparent',
-                alignItems: 'center', justifyContent: 'center',
-              }}
-            >
-              <Icon name="send" size={18} color={canSend ? '#fff' : mutedColor} />
-            </Pressable>
-          )}
+          </View>
         </View>
       </View>
 
-      {/* Subtle gradient line under input (Amplify pattern) */}
-      <View style={{
-        height: 1,
-        marginTop: 1,
-        marginHorizontal: 40,
-        backgroundColor: canSend ? 'rgba(13, 159, 255, 0.1)' : 'transparent',
-      }} />
+      {/* ── Subtle accent line under the input (ChatBox: left-10 right-10,
+       *    h-1px, transparent → accent-500/10 → transparent, blur 1px) ── */}
+      <View style={{ height: 1, marginTop: 1, marginHorizontal: 40 }} pointerEvents="none">
+        <Svg height={1} width="100%">
+          <Defs>
+            <LinearGradient id="composerHairline" x1="0" y1="0" x2="1" y2="0">
+              <Stop offset="0" stopColor={accentColor} stopOpacity="0" />
+              <Stop offset="0.5" stopColor={accentColor} stopOpacity="0.16" />
+              <Stop offset="1" stopColor={accentColor} stopOpacity="0" />
+            </LinearGradient>
+          </Defs>
+          <Rect x="0" y="0" width="100%" height="1" fill="url(#composerHairline)" />
+        </Svg>
+      </View>
+
+      {/* ── Sheets — community bottom sheet (Rule 4.5 exception), 70% snap ── */}
+      <AttachSheet ref={attachSheetRef} onPick={handleAttachPick} />
+      <ConfigSheet
+        ref={configSheetRef}
+        isAgentMode={isAgentMode}
+        config={config}
+        onChange={onConfigChange}
+      />
     </View>
   );
 }

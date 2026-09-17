@@ -16,8 +16,15 @@ import * as SecureStore from 'expo-secure-store';
 
 const AUTH_URL = 'https://chat.z.ai/auth';
 
+// RN-side redaction (review 4-a A2): OAuth-callback URLs carry #token=<JWT>;
+// logging them raw put the credential into OS/Metro logs.
+function redactUrl(url: string): string {
+  return String(url).replace(/([?&#])token=[^&]+/g, '$1token=<redacted>');
+}
+
 // Debug logger — sends messages to RN that show in the Expo log
 function debugLog(msg: string, data?: unknown) {
+  if (!__DEV__) return; // review 4-g: no auth logging in release builds
   console.log(`[AuthWebView] ${msg}`, data ?? '');
 }
 
@@ -52,8 +59,16 @@ export const AuthBottomSheet = forwardRef<
         } catch(e) {}
       };
 
-      postMsg('debug', 'INJECTED_JS running on: ' + window.location.href);
-      postMsg('debug', 'localStorage.token at inject: ' + (localStorage.getItem('token') || 'EMPTY'));
+      // SECURITY (review 3-c): never post the raw JWT to RN logs — only its
+      // presence + length. The token travels via the dedicated 'token' channel.
+      var redactUrl = function(url) {
+        try { return String(url).replace(/([#&])token=[^&]+/g, '$1token=<redacted>'); }
+        catch(e) { return '<unprintable>'; }
+      };
+
+      postMsg('debug', 'INJECTED_JS running on: ' + redactUrl(window.location.href));
+      var _initialToken = localStorage.getItem('token') || '';
+      postMsg('debug', 'localStorage.token at inject: ' + (_initialToken ? 'present (len ' + _initialToken.length + ')' : 'EMPTY'));
 
       // Method 1: Patch localStorage.setItem
       var originalSetItem = localStorage.setItem.bind(localStorage);
@@ -101,7 +116,7 @@ export const AuthBottomSheet = forwardRef<
           }
         } catch(e) {}
         if (pollCount % 10 === 0) {
-          postMsg('debug', 'poll #' + pollCount + ' — no token yet. URL: ' + window.location.href);
+          postMsg('debug', 'poll #' + pollCount + ' — no token yet. URL: ' + redactUrl(window.location.href));
         }
         if (pollCount > 600) clearInterval(pollInterval);
       }, 500);
@@ -126,7 +141,7 @@ export const AuthBottomSheet = forwardRef<
       var urlInterval = setInterval(function() {
         if (window.location.href !== lastUrl) {
           lastUrl = window.location.href;
-          postMsg('debug', 'URL changed to: ' + lastUrl);
+          postMsg('debug', 'URL changed to: ' + redactUrl(lastUrl));
           checkHash();
         }
       }, 200);
@@ -209,7 +224,7 @@ export const AuthBottomSheet = forwardRef<
   // Log all navigation events + intercept token from URL natively
   const handleNavigation = useCallback(
     (e: WebViewNavigation) => {
-      debugLog('Navigation: ' + e.url);
+      debugLog('Navigation: ' + redactUrl(e.url));
 
       // NATIVE token extraction — don't wait for injected JS
       // If the URL has #token=<jwt>, extract it right here
@@ -261,7 +276,7 @@ export const AuthBottomSheet = forwardRef<
   return (
     <BottomSheetModal
       ref={sheetRef}
-      snapPoints={['90%']}
+      snapPoints={['70%']}
       enablePanDownToClose={true}
       onClose={() => {
         debugLog('Bottom sheet onClose event');

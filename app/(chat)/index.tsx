@@ -1,31 +1,88 @@
 /**
  * Chat screen — the main conversation view.
  * Architecture based on Amplify: ChatHeader + message list + ChatInputBar.
+ * Backend: z.ai documented APIs only [R2 completions, R3 chats CRUD].
  *
  * Flow:
  * 1. User types message → ChatInputBar.onSend
  * 2. Create a chat via POST /api/v1/chats/new (if no active chat)
  * 3. Stream via POST /api/v2/chat/completions (SSE)
  * 4. Render tokens incrementally via ChatMessageBubble
+ * 5. Persist the turn server-side via POST /api/v1/chats/{id} (updateChat)
  *
- * Note: X-Signature is required for chat completions. Without it,
- * the API returns 404. This is a known limitation — we need to
- * extract the HMAC key or proxy through the web app.
- * For now, the UI is fully functional — the streaming will work
- * once the signature is resolved.
+ * UI (user directives): composer is absolutely positioned a few px above the
+ * bottom edge with reduced horizontal padding; the whole composer rides the
+ * keyboard (KeyboardAvoidingView); model is locked once the conversation has
+ * messages; messages sit in a HeroUI ScrollShadow; per-mode config (thinking,
+ * reasoning, web search / agent scene cascade) lives in the sliders sheet.
  */
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { View, FlatList, useColorScheme, Text } from 'react-native';
+import {
+  View,
+  Text,
+  FlatList,
+  KeyboardAvoidingView,
+  Platform,
+  useColorScheme,
+} from 'react-native';
 import { useRouter } from 'expo-router';
-import { v4 as uuidv4 } from 'uuid';
+import { ScrollShadow } from 'heroui-native';
+import Svg, { Defs, Rect, Stop, LinearGradient as SvgLinearGradient } from 'react-native-svg';
+
 import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatInputBar } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
-import { ModelPicker, type ModelPickerRef } from '@/components/chat/ModelPicker';
+import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/history/ChatHistoryDrawer';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
-import { createChat, streamChatCompletion } from '@/lib/chat-api';
+import { createChat, streamChatCompletion, updateChat, fetchChat } from '@/lib/chat-api';
+import { uuidv4 } from '@/lib/uuid';
+import { DEFAULT_CONFIG, type ChatConfig } from '@/components/chat/ConfigSheet';
+import type { AttachSource } from '@/components/chat/AttachSheet';
 import type { Message } from '@/lib/types';
+
+/**
+ * Pure-JS LinearGradient shim so HeroUI ScrollShadow works without the
+ * native expo-linear-gradient package (would require a dev-client rebuild).
+ * Built on react-native-svg (already installed as a heroui peer).
+ */
+let gradientSeq = 0;
+function SvgLinearGradientShim({
+  colors, locations, start, end, style,
+}: {
+  colors?: string[];
+  locations?: number[];
+  start?: { x: number; y: number };
+  end?: { x: number; y: number };
+  style?: object;
+}) {
+  const idRef = useRef(`scroll-shadow-grad-${++gradientSeq}`);
+  const list = colors && colors.length > 0 ? colors : ['transparent', '#000'];
+  const last = locations ? locations[locations.length - 1] : 1;
+  return (
+    <Svg style={style} pointerEvents="none">
+      <Defs>
+        <SvgLinearGradient
+          id={idRef.current}
+          x1={start?.x ?? 0}
+          y1={start?.y ?? 0}
+          x2={end?.x ?? 0}
+          y2={end?.y ?? last}
+        >
+          {list.map((c, i) => (
+            <Stop
+              key={`${idRef.current}-${i}`}
+              offset={locations ? String(locations[i]) : `${i / Math.max(list.length - 1, 1)}`}
+              stopColor={c}
+              stopOpacity={1}
+            />
+          ))}
+        </SvgLinearGradient>
+      </Defs>
+      <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${idRef.current})`} />
+    </Svg>
+  );
+}
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -41,38 +98,178 @@ export default function ChatScreen() {
   const [selectedModelName, setSelectedModelName] = useState('GLM-5.3');
   const [chatTitle, setChatTitle] = useState('New Chat');
   const [isAgentMode, setIsAgentMode] = useState(false);
+  const [config, setConfig] = useState<ChatConfig>(DEFAULT_CONFIG);
 
-  const modelPickerRef = useRef<ModelPickerRef>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const listRef = useRef<FlatList>(null);
+  const historyDrawerRef = useRef<ChatHistoryDrawerRef>(null);
+
+  // Latest-value refs so post-stream persistence always sees the final state
+  // regardless of closure staleness (review 3-f: double data-loss fix).
+  const messagesRef = useRef<Message[]>([]);
+  const chatIdRef = useRef<string | null>(null);
+  const titleRef = useRef('New Chat');
+  const modelRef = useRef(selectedModel);
+  const configRef = useRef(config);
+  useEffect(() => {
+    modelRef.current = selectedModel;
+  }, [selectedModel]);
+  useEffect(() => {
+    configRef.current = config;
+  }, [config]);
+
+  // Single writer for messages — keeps messagesRef in sync synchronously.
+  const applyMessages = useCallback((fn: (prev: Message[]) => Message[]) => {
+    const next = fn(messagesRef.current);
+    messagesRef.current = next;
+    setMessages(next);
+  }, []);
+
+  const patchConfig = useCallback((patch: Partial<ChatConfig>) => {
+    setConfig(prev => ({ ...prev, ...patch }));
+  }, []);
+
+  // ── History integration (round-6 build-6d + 4-e open-chat spec) ──
+  // Open an existing server chat: GET /chats/{id} → walk the id-tree from
+  // the currentId leaf up via parentId → linear display list. Hydration MUST
+  // land in messagesRef (via applyMessages) BEFORE any persistTurn so the
+  // next full-replace write contains the server history (4-e F2/F3 guard).
+  const handleOpenChat = useCallback(async (id: string) => {
+    if (isStreaming) return;
+    try {
+      const chat = await fetchChat(id);
+      const cd = chat.chat;
+      const map: Record<string, Message> = cd.history?.messages ?? {};
+      let list: Message[] = [];
+      let cur: string | null = cd.currentId ?? cd.messages?.[cd.messages.length - 1]?.id ?? null;
+      if (cur && map[cur]) {
+        const chain: Message[] = [];
+        while (cur && map[cur]) {
+          chain.unshift(map[cur]);
+          cur = map[cur].parentId;
+        }
+        list = chain;
+      } else {
+        list = [...(cd.messages ?? [])];
+      }
+      // Ensure childrenIds chain links are bidirectional.
+      list = list.map((m, i) => ({
+        ...m,
+        childrenIds: m.childrenIds?.length ? m.childrenIds : (i < list.length - 1 ? [list[i + 1].id] : []),
+      }));
+      chatIdRef.current = chat.id;
+      titleRef.current = chat.title || 'New Chat';
+      setChatId(chat.id);
+      setSessionId(chat.id);
+      setChatTitle(chat.title || 'New Chat');
+      const modelId = cd.models?.[0] ?? modelRef.current;
+      modelRef.current = modelId;
+      setSelectedModel(modelId);
+      const lastAssistant = [...list].reverse().find(m => m.role === 'assistant');
+      if (lastAssistant?.modelName) setSelectedModelName(lastAssistant.modelName);
+      applyMessages(() => list);
+      console.log('[chat] opened chat:', chat.id, 'messages:', list.length);
+    } catch (e) {
+      console.warn('[chat] open chat failed:', e);
+    }
+  }, [isStreaming, applyMessages]);
+
+  // Amplify ProjectSidebar empty-chat guard: reset in place, never push a
+  // second empty chat; no-op when the current chat is already empty.
+  const handleNewChat = useCallback(() => {
+    if (isStreaming) return;
+    if (messagesRef.current.length === 0 && !chatIdRef.current) return;
+    abortControllerRef.current?.abort();
+    chatIdRef.current = null;
+    setChatId(null);
+    setSessionId(null);
+    titleRef.current = 'New Chat';
+    setChatTitle('New Chat');
+    applyMessages(() => []);
+  }, [isStreaming, applyMessages]);
+
+  // Post-stream persistence (review 3-f P0): the z.ai server chat MUST be
+  // updated after every turn. Timestamps use unix SECONDS per R3 §2.6.
+  // Serialized via persistChainRef (review 4-a B3): two concurrent full-
+  // replace writes could otherwise land out of order and wipe the newest turn.
+  const persistChainRef = useRef<Promise<void>>(Promise.resolve());
+  const persistTurn = useCallback(async () => {
+    const run = async () => {
+      const activeChatId = chatIdRef.current;
+      if (!activeChatId) return;
+      const msgs = messagesRef.current;
+      if (msgs.length === 0) return;
+
+      const history: Record<string, Message> = {};
+      for (const m of msgs) history[m.id] = m;
+      const last = msgs[msgs.length - 1];
+
+      try {
+        await updateChat(activeChatId, {
+          title: titleRef.current,
+          models: [modelRef.current],
+          messages: msgs,
+          params: {},
+          currentId: last.id,
+          history: { currentId: last.id, messages: history },
+          files: [],
+        });
+        console.log('[chat] turn persisted to server:', activeChatId);
+      } catch (e) {
+        // Non-fatal: turn stays on-device for this session; next turn retries.
+        console.warn('[chat] updateChat failed:', e);
+      }
+    };
+    persistChainRef.current = persistChainRef.current.then(run).catch(() => {});
+    await persistChainRef.current;
+  }, []);
 
   const handleSend = useCallback(async (text: string) => {
     console.log('[chat] send:', text.substring(0, 50));
 
-    // Add user message
+    // Model is stamped per turn; once messages exist it is locked in the UI
+    // (user directive — matches z.ai web behavior).
+    const activeModel = modelRef.current;
+    const cfg = configRef.current;
+
+    // Add user message — timestamp in unix SECONDS (z.ai contract, R3 §2.6).
+    // childrenIds back-linked per R3 id-tree contract (review 4-a B2).
+    const assistantId = uuidv4();
     const userMsg: Message = {
       id: uuidv4(),
       parentId: messages.length > 0 ? messages[messages.length - 1].id : null,
-      childrenIds: [],
+      childrenIds: [assistantId],
       role: 'user',
       content: text,
-      timestamp: Date.now(),
+      timestamp: Math.floor(Date.now() / 1000),
       done: true,
     };
 
     // Add empty assistant message (will be filled by stream)
-    const assistantId = uuidv4();
     const assistantMsg: Message = {
       id: assistantId,
       parentId: userMsg.id,
       childrenIds: [],
       role: 'assistant',
       content: '',
-      timestamp: Date.now(),
+      timestamp: Math.floor(Date.now() / 1000),
       done: false,
+      model: activeModel,
+      modelName: selectedModelName,
+      modelIdx: 0,
     };
 
-    setMessages(prev => [...prev, userMsg, assistantMsg]);
+    applyMessages(prev => {
+      // Back-link the previous leaf's childrenIds to this new user message.
+      const withBacklink = prev.length
+        ? prev.map((m, i) =>
+            i === prev.length - 1
+              ? { ...m, childrenIds: m.childrenIds.includes(userMsg.id) ? m.childrenIds : [...m.childrenIds, userMsg.id] }
+              : m
+          )
+        : prev;
+      return [...withBacklink, userMsg, assistantMsg];
+    });
     setIsStreaming(true);
 
     try {
@@ -83,40 +280,41 @@ export default function ChatScreen() {
       if (!activeChatId) {
         console.log('[chat] creating new chat...');
         const chat = await createChat({
-          chat: {
-            title: 'New Chat',
-            models: [selectedModel],
-            messages: [],
-            params: {},
-            currentId: null,
-            history: { currentId: null, messages: {} },
-            files: [],
-          },
+          title: 'New Chat',
+          models: [activeModel],
+          messages: [],
+          params: {},
+          currentId: null,
+          history: { currentId: null, messages: {} },
+          files: [],
         });
         activeChatId = chat.id;
         activeSessionId = chat.id; // session_id == chat_id for default type
+        chatIdRef.current = activeChatId;
         setChatId(activeChatId);
         setSessionId(activeSessionId);
         console.log('[chat] chat created:', activeChatId);
       }
 
-      // Stream the completion
+      // Stream the completion — features per R2 §2 contract; agent scene
+      // rides features.flags[0] per R5 §7.1.
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
       await streamChatCompletion({
         stream: true,
-        model: selectedModel,
+        model: activeModel,
         messages: [{ role: 'user', content: text }],
         signature_prompt: text,
         params: {},
         features: {
           image_generation: false,
-          web_search: false,
-          auto_web_search: false,
+          web_search: cfg.webSearch,
+          auto_web_search: cfg.webSearch,
           preview_mode: 'default',
-          flags: [],
-          enable_thinking: false,
+          flags: isAgentMode ? [cfg.agentScene] : [],
+          enable_thinking: cfg.thinkingEnabled,
+          ...(cfg.thinkingEnabled ? { reasoning_effort: cfg.reasoningEffort } : {}),
         },
         variables: {},
         session_id: activeSessionId!,
@@ -129,7 +327,7 @@ export default function ChatScreen() {
       }, {
         onToken: (delta, phase) => {
           if (phase === 'answer') {
-            setMessages(prev => prev.map(m =>
+            applyMessages(prev => prev.map(m =>
               m.id === assistantId
                 ? { ...m, content: m.content + delta }
                 : m
@@ -137,52 +335,72 @@ export default function ChatScreen() {
           }
         },
         onStatus: (status) => {
-          setMessages(prev => prev.map(m =>
+          applyMessages(prev => prev.map(m =>
             m.id === assistantId
               ? { ...m, statusHistory: [...(m.statusHistory || []), status] }
               : m
           ));
         },
         onSource: (source) => {
-          setMessages(prev => prev.map(m =>
+          applyMessages(prev => prev.map(m =>
             m.id === assistantId
               ? { ...m, sources: [...(m.sources || []), source] }
               : m
           ));
         },
         onTitle: (title) => {
+          titleRef.current = title;
           setChatTitle(title);
         },
         onNotification: (type, content) => {
           console.log('[chat] notification:', type, content);
         },
         onDone: () => {
-          setMessages(prev => prev.map(m =>
+          applyMessages(prev => prev.map(m =>
             m.id === assistantId ? { ...m, done: true } : m
           ));
           setIsStreaming(false);
         },
         onError: (error) => {
           console.error('[chat] stream error:', error);
-          setMessages(prev => prev.map(m =>
-            m.id === assistantId
-              ? { ...m, content: m.content + `\n\n[Error: ${error.message}]`, done: true, error: true }
-              : m
-          ));
+          applyMessages(prev => prev.map(m => {
+            if (m.id !== assistantId) return m;
+            // R3 §2.6: error is an OBJECT. Never persist an empty assistant
+            // message — always leave visible feedback content (review 4-a B1).
+            const marker = `[Error: ${error.message}]`;
+            return {
+              ...m,
+              content: m.content ? m.content + `\n\n${marker}` : marker,
+              done: true,
+              error: { content: error.message },
+            };
+          }));
           setIsStreaming(false);
         },
       }, controller.signal);
 
+      // Persist the completed turn to the server (also covers abort: the
+      // SSE reader surfaces AbortError as onDone).
+      await persistTurn();
+
     } catch (err) {
       console.error('[chat] send error:', err);
-      setMessages(prev => prev.map(m =>
+      const marker = `[Error: ${err instanceof Error ? err.message : String(err)}]`;
+      applyMessages(prev => prev.map(m =>
         m.id === assistantId
-          ? { ...m, content: m.content + `\n\n[Error: ${err instanceof Error ? err.message : String(err)}]`, done: true, error: true }
+          ? {
+              ...m,
+              content: m.content ? m.content + `\n\n${marker}` : marker,
+              done: true,
+              error: { content: err instanceof Error ? err.message : String(err) },
+            }
           : m
       ));
       setIsStreaming(false);
+      // Persist whatever we have — a failed turn must still survive a reload.
+      await persistTurn();
     }
-  }, [chatId, sessionId, selectedModel, messages]);
+  }, [chatId, sessionId, selectedModel, selectedModelName, messages, isAgentMode, applyMessages, persistTurn]);
 
   const handleStop = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -194,6 +412,10 @@ export default function ChatScreen() {
     setSelectedModelName(modelName);
   }, []);
 
+  const handleAttachPick = useCallback((_source: AttachSource) => {
+    // R6 file pipeline lands in a later phase; the picker surface is wired.
+  }, []);
+
   const renderMessage = useCallback(({ item }: { item: Message }) => (
     <ChatMessageBubble
       message={item}
@@ -203,50 +425,88 @@ export default function ChatScreen() {
 
   return (
     <ScreenContainer>
+      {/* Keyboard avoidance (review 3-e V3 + user directive: the whole
+          composer rides the keyboard; Android adjustResize needs no behavior). */}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={{ flex: 1 }}
+      >
       <ChatHeader
         title={chatTitle}
-        onMenuPress={() => {}}
+        onMenuPress={() => {
+          historyDrawerRef.current?.refresh();
+          historyDrawerRef.current?.present();
+        }}
+        onSettingsPress={() => router.push('/(chat)/settings')}
         onWorkspacePress={() => router.push('/(chat)/workspace')}
       />
 
-      {/* Message list */}
+      {/* Message list — wrapped in HeroUI ScrollShadow (user directive) */}
       {messages.length === 0 ? (
-        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40 }}>
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40, paddingBottom: 120 }}>
           <Text style={{ fontSize: 22, fontWeight: '700', color: isDark ? '#f5f5f7' : '#0a0a0c', textAlign: 'center', marginBottom: 8 }}>
             How can I help you today?
           </Text>
           <Text style={{ fontSize: 14, color: isDark ? '#9aa' : '#666', textAlign: 'center' }}>
-            Using {selectedModelName}
+            Using {selectedModelName} · {isAgentMode ? 'Agent mode' : 'Chat mode'}
           </Text>
         </View>
       ) : (
-        <FlatList
-          ref={listRef}
-          data={messages}
-          keyExtractor={(item) => item.id}
-          renderItem={renderMessage}
-          contentContainerStyle={{ paddingVertical: 16, flexGrow: 1 }}
-          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
-          onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
-        />
+        <View style={{ flex: 1 }}>
+          <ScrollShadow
+            size={40}
+            style={{ flex: 1 }}
+            LinearGradientComponent={SvgLinearGradientShim}
+          >
+            <FlatList
+              ref={listRef}
+              data={messages}
+              keyExtractor={(item) => item.id}
+              renderItem={renderMessage}
+              contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 16, paddingBottom: 130, flexGrow: 1 }}
+              onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
+              onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
+            />
+          </ScrollShadow>
+        </View>
       )}
 
-      {/* Input bar — matches the design showcase / Amplify pattern */}
-      <ChatInputBar
-        onSend={handleSend}
-        onStop={handleStop}
-        isStreaming={isStreaming}
-        modelLabel={selectedModelName}
-        onModelPress={() => modelPickerRef.current?.present()}
-        isAgentMode={isAgentMode}
-        onToggleMode={() => setIsAgentMode(!isAgentMode)}
-      />
+      {/* Composer — absolutely pinned a few px above the bottom edge
+          (user directive); inside the KAV so it rides the keyboard. */}
+      <View
+        pointerEvents="box-none"
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          bottom: 6,
+        }}
+      >
+        <ChatInputBar
+          onSend={handleSend}
+          onStop={handleStop}
+          isStreaming={isStreaming}
+          selectedModel={selectedModel}
+          modelName={selectedModelName}
+          modelLocked={messages.length > 0}
+          onModelSelect={handleModelSelect}
+          isAgentMode={isAgentMode}
+          onToggleMode={() => setIsAgentMode(!isAgentMode)}
+          config={config}
+          onConfigChange={patchConfig}
+          onAttachPick={handleAttachPick}
+        />
+      </View>
+      </KeyboardAvoidingView>
 
-      {/* Model picker bottom sheet */}
-      <ModelPicker
-        ref={modelPickerRef}
-        selectedModel={selectedModel}
-        onSelect={handleModelSelect}
+      {/* Chat history sidebar — Amplify ProjectSidebar port (build-6d/7-d),
+          filtered by the selected mode (user directive 7-d). */}
+      <ChatHistoryDrawer
+        ref={historyDrawerRef}
+        onOpenChat={handleOpenChat}
+        onNewChat={handleNewChat}
+        activeChatId={chatId ?? undefined}
+        mode={isAgentMode ? 'agent' : 'chat'}
       />
     </ScreenContainer>
   );
