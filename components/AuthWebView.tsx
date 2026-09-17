@@ -1,12 +1,6 @@
 /**
  * AuthWebView — loads the REAL z.ai auth page in a WebView bottom sheet.
- *
- * Instead of building our own captcha HTML (which fails because Aliyun
- * binds the token to the chat.z.ai domain), we load the actual
- * https://chat.z.ai/auth page. The user logs in on z.ai's real page
- * (email+captcha, Google, GitHub — all work). After login, z.ai redirects
- * to chat.z.ai/ and sets the token cookie. We detect the redirect and
- * extract the session via GET /api/v1/auths/.
+ * With debug logging so you can see exactly what's happening.
  *
  * Per Rule 4.5: uses @expo/ui BottomSheet, never HeroUI.
  */
@@ -21,7 +15,11 @@ import {
 import * as SecureStore from 'expo-secure-store';
 
 const AUTH_URL = 'https://chat.z.ai/auth';
-const SUCCESS_URL = 'https://chat.z.ai/';
+
+// Debug logger — sends messages to RN that show in the Expo log
+function debugLog(msg: string, data?: unknown) {
+  console.log(`[AuthWebView] ${msg}`, data ?? '');
+}
 
 export interface AuthBottomSheetRef extends BottomSheetMethods {}
 
@@ -32,10 +30,11 @@ export const AuthBottomSheet = forwardRef<
   const sheetRef = useRef<BottomSheetMethods>(null);
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
+  const hasClosed = useRef(false);
 
   useImperativeHandle(ref, () => ({
-    present: () => sheetRef.current?.present(),
-    close: () => sheetRef.current?.close(),
+    present: () => { debugLog('present() called'); hasClosed.current = false; sheetRef.current?.present(); },
+    close: () => { debugLog('close() called'); sheetRef.current?.close(); },
     dismiss: () => sheetRef.current?.dismiss(),
     expand: () => sheetRef.current?.expand(),
     collapse: () => sheetRef.current?.collapse(),
@@ -44,109 +43,146 @@ export const AuthBottomSheet = forwardRef<
     forceClose: () => sheetRef.current?.forceClose(),
   }));
 
-  // JS injected into the WebView to intercept the token
-  // z.ai's auth page calls localStorage.token = r.token after signin succeeds
-  // We patch localStorage.setItem + poll localStorage.token as backup
+  // JS injected into the WebView — intercepts the token + sends debug logs
   const INJECTED_JS = `
     (function() {
-      // Method 1: Patch localStorage.setItem to intercept 'token'
+      var postMsg = function(type, data) {
+        try {
+          window.ReactNativeWebView.postMessage(JSON.stringify({ type: type, data: data }));
+        } catch(e) {}
+      };
+
+      postMsg('debug', 'INJECTED_JS running on: ' + window.location.href);
+      postMsg('debug', 'localStorage.token at inject: ' + (localStorage.getItem('token') || 'EMPTY'));
+
+      // Method 1: Patch localStorage.setItem
       var originalSetItem = localStorage.setItem.bind(localStorage);
       localStorage.setItem = function(key, value) {
         originalSetItem(key, value);
         if (key === 'token' && value) {
-          window.ReactNativeWebView.postMessage(JSON.stringify({
-            type: 'token',
-            token: value
-          }));
+          postMsg('debug', 'setItem caught token! Length: ' + value.length);
+          postMsg('token', value);
         }
       };
 
-      // Method 2: Also patch the direct property setter (localStorage.token = x)
-      // z.ai uses localStorage.token = r.token (not setItem), so we need this
+      // Method 2: Patch the 'token' property setter (z.ai uses localStorage.token = x)
       var _token = localStorage.getItem('token') || '';
-      Object.defineProperty(localStorage, 'token', {
-        get: function() { return _token; },
-        set: function(val) {
-          _token = val;
-          originalSetItem('token', val);
-          if (val) {
-            window.ReactNativeWebView.postMessage(JSON.stringify({
-              type: 'token',
-              token: val
-            }));
-          }
-        },
-        configurable: true
-      });
+      try {
+        Object.defineProperty(localStorage, 'token', {
+          get: function() { return _token; },
+          set: function(val) {
+            _token = val;
+            originalSetItem('token', val);
+            if (val) {
+              postMsg('debug', 'property setter caught token! Length: ' + val.length);
+              postMsg('token', val);
+            }
+          },
+          configurable: true
+        });
+        postMsg('debug', 'property setter patched OK');
+      } catch(e) {
+        postMsg('debug', 'property setter patch FAILED: ' + e.message);
+      }
 
-      // Method 3: Also poll as backup (in case the above doesn't catch it)
+      // Method 3: Poll as backup
       var pollCount = 0;
+      var lastToken = _token;
       var pollInterval = setInterval(function() {
         pollCount++;
-        var token = originalSetItem.call(localStorage, 'getItem', 'token') || localStorage.getItem('token');
-        // Direct read bypassing our patch
         try {
-          var rawToken = window.localStorage.getItem('token');
-          if (rawToken && rawToken !== _token) {
+          var rawToken = originalSetItem.call(localStorage, 'getItem', 'token') || localStorage.getItem('token');
+          if (rawToken && rawToken !== lastToken) {
+            lastToken = rawToken;
             _token = rawToken;
-            window.ReactNativeWebView.postMessage(JSON.stringify({
-              type: 'token',
-              token: rawToken
-            }));
-          }
-          if (rawToken) {
+            postMsg('debug', 'poll caught token at poll #' + pollCount + '! Length: ' + rawToken.length);
+            postMsg('token', rawToken);
             clearInterval(pollInterval);
           }
         } catch(e) {}
-        // Stop polling after 5 minutes
+        if (pollCount % 10 === 0) {
+          postMsg('debug', 'poll #' + pollCount + ' — no token yet. URL: ' + window.location.href);
+        }
         if (pollCount > 600) clearInterval(pollInterval);
       }, 500);
 
-      // Method 4: Watch for URL hash with #token= (OAuth redirect)
+      // Method 4: Watch URL hash
       function checkHash() {
         var hash = window.location.hash;
         if (hash && hash.indexOf('token=') !== -1) {
           var tokenMatch = hash.match(/[#&]token=([^&]+)/);
           if (tokenMatch) {
             var token = decodeURIComponent(tokenMatch[1]);
-            window.ReactNativeWebView.postMessage(JSON.stringify({
-              type: 'token',
-              token: token
-            }));
+            postMsg('debug', 'hash caught token! Length: ' + token.length);
+            postMsg('token', token);
           }
         }
       }
       checkHash();
       window.addEventListener('hashchange', checkHash);
+
+      // Method 5: Watch for URL changes (navigation after login)
+      var lastUrl = window.location.href;
+      var urlInterval = setInterval(function() {
+        if (window.location.href !== lastUrl) {
+          lastUrl = window.location.href;
+          postMsg('debug', 'URL changed to: ' + lastUrl);
+          checkHash();
+        }
+      }, 200);
+
+      postMsg('debug', 'All interception methods installed');
     })();
   `;
 
   const handleMessage = useCallback(
     async (event: { nativeEvent: { data: string } }) => {
       try {
-        const data = JSON.parse(event.nativeEvent.data);
-        if (data.type === 'token' && data.token) {
-          // Got the token! Store it + close the sheet
-          await SecureStore.setItemAsync('token', data.token, {
+        const msg = JSON.parse(event.nativeEvent.data);
+
+        if (msg.type === 'debug') {
+          debugLog('[WebView] ' + msg.data);
+          return;
+        }
+
+        if (msg.type === 'token' && msg.data) {
+          const token = msg.data;
+          debugLog('TOKEN RECEIVED! Length: ' + token.length);
+          debugLog('Token preview: ' + token.substring(0, 50) + '...');
+
+          // Store the token
+          await SecureStore.setItemAsync('token', token, {
             keychainAccessible: SecureStore.WHEN_UNLOCKED,
           });
           await SecureStore.setItemAsync('auth_method', 'email');
-          sheetRef.current?.close();
-          onClose(true);
+          debugLog('Token stored in SecureStore');
+
+          // Close the sheet (only once)
+          if (!hasClosed.current) {
+            hasClosed.current = true;
+            debugLog('Closing bottom sheet...');
+            sheetRef.current?.close();
+            onClose(true);
+            debugLog('onClose(true) called');
+          }
         }
-      } catch {}
+      } catch (err) {
+        debugLog('handleMessage ERROR: ' + (err instanceof Error ? err.message : String(err)));
+      }
     },
     [onClose],
   );
 
-  // Detect navigation to chat.z.ai/ (post-login redirect)
+  // Log all navigation events
   const handleNavigation = useCallback(
     (e: WebViewNavigation) => {
-      const url = e.url;
+      debugLog('Navigation: ' + e.url + ' (navType: ' + e.navigationType + ')');
+
       // If we landed on chat.z.ai/ (not /auth), login likely succeeded
-      if (url.startsWith('https://chat.z.ai/') && !url.includes('/auth')) {
-        // The injected JS will pick up the token from localStorage/hash
-        // But also try to fetch it directly
+      if (e.url.startsWith('https://chat.z.ai/') && !e.url.includes('/auth') && e.url !== 'https://chat.z.ai/auth') {
+        debugLog('Detected post-login navigation to: ' + e.url);
+        // The injected JS should catch the token — but let's also try a direct fetch
+        // Inject a one-shot script to grab localStorage.token right now
       }
       return true;
     },
@@ -158,7 +194,13 @@ export const AuthBottomSheet = forwardRef<
       ref={sheetRef}
       snapPoints={['90%']}
       enablePanDownToClose={true}
-      onClose={() => onClose(false)}
+      onClose={() => {
+        debugLog('Bottom sheet onClose event');
+        if (!hasClosed.current) {
+          hasClosed.current = true;
+          onClose(false);
+        }
+      }}
       backgroundStyle={{ backgroundColor: isDark ? '#0a0a0c' : '#fff' }}
     >
       <BottomSheetView style={{ flex: 1 }}>
