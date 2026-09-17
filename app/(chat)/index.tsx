@@ -17,6 +17,7 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { View, FlatList, useColorScheme, Text } from 'react-native';
 import { useRouter } from 'expo-router';
+import { v4 as uuidv4 } from 'uuid';
 import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatInputBar } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
@@ -39,6 +40,7 @@ export default function ChatScreen() {
   const [selectedModel, setSelectedModel] = useState('glm-5.3');
   const [selectedModelName, setSelectedModelName] = useState('GLM-5.3');
   const [chatTitle, setChatTitle] = useState('New Chat');
+  const [isAgentMode, setIsAgentMode] = useState(false);
 
   const modelPickerRef = useRef<ModelPickerRef>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -49,7 +51,7 @@ export default function ChatScreen() {
 
     // Add user message
     const userMsg: Message = {
-      id: crypto.randomUUID(),
+      id: uuidv4(),
       parentId: messages.length > 0 ? messages[messages.length - 1].id : null,
       childrenIds: [],
       role: 'user',
@@ -59,7 +61,7 @@ export default function ChatScreen() {
     };
 
     // Add empty assistant message (will be filled by stream)
-    const assistantId = crypto.randomUUID();
+    const assistantId = uuidv4();
     const assistantMsg: Message = {
       id: assistantId,
       parentId: userMsg.id,
@@ -229,21 +231,15 @@ export default function ChatScreen() {
         />
       )}
 
-      {/* Model name (tap to change) */}
-      <View style={{ paddingHorizontal: 16, paddingBottom: 4 }}>
-        <Text
-          onPress={() => modelPickerRef.current?.present()}
-          style={{ fontSize: 12, color: '#0d9fff', textAlign: 'center' }}
-        >
-          {selectedModelName} ▾
-        </Text>
-      </View>
-
-      {/* Input bar */}
+      {/* Input bar — matches the design showcase / Amplify pattern */}
       <ChatInputBar
         onSend={handleSend}
         onStop={handleStop}
         isStreaming={isStreaming}
+        modelLabel={selectedModelName}
+        onModelPress={() => modelPickerRef.current?.present()}
+        isAgentMode={isAgentMode}
+        onToggleMode={() => setIsAgentMode(!isAgentMode)}
       />
 
       {/* Model picker bottom sheet */}

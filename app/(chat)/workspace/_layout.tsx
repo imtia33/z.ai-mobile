@@ -1,5 +1,4 @@
 import { Tabs } from 'expo-router';
-import { Platform } from 'react-native';
 
 export default function WorkspaceLayout() {
   return (
@@ -7,8 +6,8 @@ export default function WorkspaceLayout() {
       screenOptions={{
         headerShown: false,
         tabBarShowLabel: false,
-        tabBar: () => null,
-        freezeOnBlur: Platform.OS === 'ios',
+        // Hide the tab bar completely — navigation via buttons in headers
+        tabBarStyle: { display: 'none', height: 0 },
       }}
     >
       <Tabs.Screen name="files" />

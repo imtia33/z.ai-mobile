@@ -1,12 +1,11 @@
 /**
- * ChatInputBar — the message input bar at the bottom of the chat screen.
- * Matches the Amplify ChatBox pattern: textarea + send button + mode toggle.
- *
- * Per Amplify R2 research:
- * - Textarea: placeholder "How can Zai help you today?"
+ * ChatInputBar — exact replica of the design showcase chat input.
+ * Matches the Amplify ChatBox pattern:
+ * - rounded-2xl card with border + subtle shadow
+ * - Textarea: "How can Zai help you today?"
  * - Action row LEFT: attach (+), model picker trigger, mode toggle, settings
- * - Action row RIGHT: send button (paper plane icon)
- * - Enter sends, Shift+Enter newline
+ * - Action row RIGHT: send button (paper plane icon, blue circle)
+ * - Subtle gradient line under input
  */
 import React, { useState, useRef } from 'react';
 import {
@@ -14,7 +13,6 @@ import {
   TextInput,
   Pressable,
   useColorScheme,
-  ActivityIndicator,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
@@ -23,19 +21,32 @@ interface Props {
   onStop: () => void;
   isStreaming: boolean;
   disabled?: boolean;
+  modelLabel?: string;
+  onModelPress?: () => void;
+  isAgentMode?: boolean;
+  onToggleMode?: () => void;
+  onSettingsPress?: () => void;
   placeholder?: string;
 }
 
-export function ChatInputBar({ onSend, onStop, isStreaming, disabled, placeholder }: Props) {
+export function ChatInputBar({
+  onSend, onStop, isStreaming, disabled,
+  modelLabel = 'GLM-5.3',
+  onModelPress,
+  isAgentMode = false,
+  onToggleMode,
+  onSettingsPress,
+  placeholder,
+}: Props) {
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
   const [text, setText] = useState('');
-  const inputRef = useRef<TextInput>(null);
 
   const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
   const mutedColor = isDark ? '#9aa' : '#666';
   const inputBg = isDark ? '#1a1a1f' : '#f4f4f5';
   const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
+  const accentColor = '#0d9fff';
 
   const handleSend = () => {
     const trimmed = text.trim();
@@ -49,80 +60,142 @@ export function ChatInputBar({ onSend, onStop, isStreaming, disabled, placeholde
   return (
     <View style={{
       paddingHorizontal: 16,
-      paddingVertical: 12,
-      borderTopWidth: 1,
-      borderTopColor: borderColor,
+      paddingVertical: 10,
       backgroundColor: isDark ? '#0a0a0c' : '#fff',
     }}>
-      {/* Input container */}
+      {/* Input card — rounded-2xl with border + subtle shadow */}
       <View style={{
-        flexDirection: 'row',
-        alignItems: 'flex-end',
-        gap: 10,
         backgroundColor: inputBg,
         borderRadius: 18,
         borderWidth: 1,
         borderColor: borderColor,
-        paddingHorizontal: 14,
+        paddingHorizontal: 12,
         paddingVertical: 10,
-        minHeight: 52,
+        gap: 8,
       }}>
-        {/* Attach button */}
-        <Pressable
-          onPress={() => {}}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          style={{ paddingBottom: 2 }}
-        >
-          <Icon name="plus" size={22} color={mutedColor} />
-        </Pressable>
-
-        {/* Text input */}
+        {/* Textarea */}
         <TextInput
-          ref={inputRef}
           value={text}
           onChangeText={setText}
           placeholder={placeholder || 'How can Zai help you today?'}
           placeholderTextColor={mutedColor}
           multiline
           style={{
-            flex: 1,
-            fontSize: 16,
+            fontSize: 15,
             color: textColor,
+            minHeight: 32,
             maxHeight: 120,
             paddingVertical: 0,
-            textAlignVertical: 'center',
           }}
           editable={!disabled}
         />
 
-        {/* Send / Stop button */}
-        {isStreaming ? (
-          <Pressable
-            onPress={onStop}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            style={{
-              width: 36, height: 36, borderRadius: 18,
-              backgroundColor: '#ef4444',
-              alignItems: 'center', justifyContent: 'center',
-            }}
-          >
-            <View style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: '#fff' }} />
-          </Pressable>
-        ) : (
-          <Pressable
-            onPress={handleSend}
-            disabled={!canSend}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-            style={{
-              width: 36, height: 36, borderRadius: 18,
-              backgroundColor: canSend ? '#0d9fff' : 'transparent',
-              alignItems: 'center', justifyContent: 'center',
-            }}
-          >
-            <Icon name="send" size={18} color={canSend ? '#fff' : mutedColor} />
-          </Pressable>
-        )}
+        {/* Action row */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 4 }}>
+          {/* LEFT cluster */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            {/* Attach button */}
+            <Pressable
+              onPress={() => {}}
+              style={{
+                width: 32, height: 32, borderRadius: 10,
+                backgroundColor: isDark ? '#24242c' : '#e4e4e7',
+                alignItems: 'center', justifyContent: 'center',
+              }}
+            >
+              <Icon name="plus" size={16} color={mutedColor} />
+            </Pressable>
+
+            {/* Model picker trigger */}
+            <Pressable
+              onPress={onModelPress}
+              style={{
+                flexDirection: 'row', alignItems: 'center', gap: 7,
+                height: 32, paddingHorizontal: 10,
+                backgroundColor: isDark ? '#24242c' : '#e4e4e7',
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: borderColor,
+              }}
+            >
+              {/* Z.ai provider icon (gradient circle with Z) */}
+              <View style={{
+                width: 16, height: 16, borderRadius: 8,
+                backgroundColor: accentColor,
+                alignItems: 'center', justifyContent: 'center',
+              }}>
+                <Icon name="alpha-z" size={12} color="#fff" />
+              </View>
+              <Text style={{ fontSize: 12, fontWeight: '600', color: textColor, maxWidth: 100 }} numberOfLines={1}>
+                {modelLabel}
+              </Text>
+              <Icon name="chevron-down" size={12} color={mutedColor} />
+            </Pressable>
+
+            {/* Mode toggle */}
+            <Pressable
+              onPress={onToggleMode}
+              style={{
+                width: 32, height: 32, borderRadius: 10,
+                backgroundColor: isAgentMode ? 'rgba(13, 159, 255, 0.15)' : (isDark ? '#24242c' : '#e4e4e7'),
+                alignItems: 'center', justifyContent: 'center',
+              }}
+            >
+              <Icon
+                name={isAgentMode ? 'robot-outline' : 'chat-processing-outline'}
+                size={16}
+                color={isAgentMode ? accentColor : mutedColor}
+              />
+            </Pressable>
+
+            {/* Settings (sliders) */}
+            <Pressable
+              onPress={onSettingsPress}
+              style={{
+                width: 32, height: 32, borderRadius: 10,
+                backgroundColor: isDark ? '#24242c' : '#e4e4e7',
+                alignItems: 'center', justifyContent: 'center',
+              }}
+            >
+              <Icon name="tune-vertical" size={16} color={mutedColor} />
+            </Pressable>
+          </View>
+
+          {/* RIGHT cluster: send button */}
+          {isStreaming ? (
+            <Pressable
+              onPress={onStop}
+              style={{
+                width: 40, height: 40, borderRadius: 20,
+                backgroundColor: '#ef4444',
+                alignItems: 'center', justifyContent: 'center',
+              }}
+            >
+              <View style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: '#fff' }} />
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={handleSend}
+              disabled={!canSend}
+              style={{
+                width: 40, height: 40, borderRadius: 20,
+                backgroundColor: canSend ? accentColor : 'transparent',
+                alignItems: 'center', justifyContent: 'center',
+              }}
+            >
+              <Icon name="send" size={18} color={canSend ? '#fff' : mutedColor} />
+            </Pressable>
+          )}
+        </View>
       </View>
+
+      {/* Subtle gradient line under input (Amplify pattern) */}
+      <View style={{
+        height: 1,
+        marginTop: 1,
+        marginHorizontal: 40,
+        backgroundColor: canSend ? 'rgba(13, 159, 255, 0.1)' : 'transparent',
+      }} />
     </View>
   );
 }
