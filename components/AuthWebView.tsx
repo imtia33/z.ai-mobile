@@ -45,10 +45,65 @@ export const AuthBottomSheet = forwardRef<
   }));
 
   // JS injected into the WebView to intercept the token
+  // z.ai's auth page calls localStorage.token = r.token after signin succeeds
+  // We patch localStorage.setItem + poll localStorage.token as backup
   const INJECTED_JS = `
     (function() {
-      // Watch for the token in the URL hash (z.ai redirects with #token=<jwt>)
-      function checkForToken() {
+      // Method 1: Patch localStorage.setItem to intercept 'token'
+      var originalSetItem = localStorage.setItem.bind(localStorage);
+      localStorage.setItem = function(key, value) {
+        originalSetItem(key, value);
+        if (key === 'token' && value) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({
+            type: 'token',
+            token: value
+          }));
+        }
+      };
+
+      // Method 2: Also patch the direct property setter (localStorage.token = x)
+      // z.ai uses localStorage.token = r.token (not setItem), so we need this
+      var _token = localStorage.getItem('token') || '';
+      Object.defineProperty(localStorage, 'token', {
+        get: function() { return _token; },
+        set: function(val) {
+          _token = val;
+          originalSetItem('token', val);
+          if (val) {
+            window.ReactNativeWebView.postMessage(JSON.stringify({
+              type: 'token',
+              token: val
+            }));
+          }
+        },
+        configurable: true
+      });
+
+      // Method 3: Also poll as backup (in case the above doesn't catch it)
+      var pollCount = 0;
+      var pollInterval = setInterval(function() {
+        pollCount++;
+        var token = originalSetItem.call(localStorage, 'getItem', 'token') || localStorage.getItem('token');
+        // Direct read bypassing our patch
+        try {
+          var rawToken = window.localStorage.getItem('token');
+          if (rawToken && rawToken !== _token) {
+            _token = rawToken;
+            window.ReactNativeWebView.postMessage(JSON.stringify({
+              type: 'token',
+              token: rawToken
+            }));
+          }
+          if (rawToken) {
+            clearInterval(pollInterval);
+          }
+        } catch(e) {}
+        // Stop polling after 5 minutes
+        if (pollCount > 600) clearInterval(pollInterval);
+      }, 500);
+
+      // Method 4: Watch for URL hash with #token= (OAuth redirect)
+      function checkHash() {
         var hash = window.location.hash;
         if (hash && hash.indexOf('token=') !== -1) {
           var tokenMatch = hash.match(/[#&]token=([^&]+)/);
@@ -58,25 +113,11 @@ export const AuthBottomSheet = forwardRef<
               type: 'token',
               token: token
             }));
-            return;
           }
         }
       }
-
-      // Check on load + on hash change
-      checkForToken();
-      window.addEventListener('hashchange', checkForToken);
-
-      // Also poll for the token in localStorage (z.ai stores it there)
-      setInterval(function() {
-        var token = localStorage.getItem('token');
-        if (token) {
-          window.ReactNativeWebView.postMessage(JSON.stringify({
-            type: 'token',
-            token: token
-          }));
-        }
-      }, 500);
+      checkHash();
+      window.addEventListener('hashchange', checkHash);
     })();
   `;
 
