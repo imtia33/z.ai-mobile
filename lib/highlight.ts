@@ -16,7 +16,6 @@ import {
   type HighlighterCore,
   type ThemedToken,
 } from '@shikijs/core';
-import { createOnigurumaEngine } from '@shikijs/core/oniguruma';
 
 let _highlighter: HighlighterCore | null = null;
 
@@ -58,7 +57,6 @@ async function getHighlighter(): Promise<HighlighterCore> {
   _highlighter = await createHighlighterCore({
     themes: [import('@shikijs/themes/dark-plus')],
     langs: Object.values(LANG_MODULES),
-    engine: createOnigurumaEngine(import('shiki/wasm')),
   });
 
   return _highlighter;
