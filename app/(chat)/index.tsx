@@ -36,6 +36,8 @@ import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatInputBar } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
 import { CaptchaModal } from '@/components/chat/CaptchaModal';
+import { CaptchaEngineView } from '@/components/chat/CaptchaEngineView';
+import { requestCaptchaToken } from '@/lib/captcha-engine';
 import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/history/ChatHistoryDrawer';
 import { SettingsSheet, type SettingsSheetRef } from '@/components/settings/SettingsScreen';
 import { ScreenContainer } from '@/components/ScreenContainer';
@@ -492,6 +494,14 @@ export default function ChatScreen() {
     setIsStreaming(true);
 
     try {
+      // BN()-parity captcha token (R1 §19.17): the web mints a token via
+      // `await BN()` before EVERY completion and attaches it as
+      // captcha_verify_param — low-risk sessions auto-pass with no UI. Fire
+      // the mint in parallel with chat creation so the warm-engine path adds
+      // no serial latency; null ⇒ send without token (the reactive modal
+      // path covers FRONTEND_CAPTCHA_REQUIRED).
+      const captchaTokenPromise = requestCaptchaToken(3500);
+
       // Create chat if needed
       let activeChatId = chatId;
       let activeSessionId = sessionId;
@@ -518,6 +528,9 @@ export default function ChatScreen() {
       // Stream the completion (features per R2 §2; agent scene per R5 §7.1).
       // runStream owns the SSE lifecycle, error routing, the captcha
       // challenge flow (R1 §14 / R2 §6.3) and turn persistence.
+      const captchaToken = await captchaTokenPromise;
+      if (captchaToken) console.log('[chat] pre-fetched captcha token — attaching (BN parity)');
+
       const controller = new AbortController();
       abortControllerRef.current = controller;
       captchaAttemptsRef.current = 0;
@@ -532,7 +545,7 @@ export default function ChatScreen() {
         assistantId,
         agentMode: isAgentMode,
         cfg,
-      }, controller);
+      }, controller, captchaToken ?? undefined);
 
     } catch (err) {
       console.error('[chat] send error:', err);
@@ -665,6 +678,12 @@ export default function ChatScreen() {
       {/* Settings — 70% bottom sheet (user directive: the /settings route is
           gone; opened from the header user popup's Settings item). */}
       <SettingsSheet ref={settingsSheetRef} />
+
+      {/* Hidden BN()-parity captcha engine (R1 §19.17): a permanent 1×1
+          WebView running the real chat.z.ai page + Aliyun SDK — mints tokens
+          on demand before each send so the visible challenge modal mostly
+          never shows. Chat streaming stays fully native. */}
+      <CaptchaEngineView />
 
       {/* Aliyun CAPTCHA challenge (R1 §14 / R2 §6.3) — opened when the
           completions stream demands FRONTEND_CAPTCHA_REQUIRED; the solved
