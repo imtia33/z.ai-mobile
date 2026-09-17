@@ -8,7 +8,7 @@ import { uuidv4 } from './uuid';
 import { buildCompletionsQuery } from './fingerprint';
 import { getCookieHeader } from './cookie-jar';
 import { getDeviceId } from './device-id';
-import { isEngineReady, webviewSendStream } from './captcha-engine';
+import { isPageBridgeReady, webviewSendStream } from './captcha-engine';
 import {
   buildSortedPayload,
   computeXSignature,
@@ -96,17 +96,20 @@ export async function fetchModels(): Promise<{ data: Model[] }> {
 // stream broke.
 //
 // Transport (msg-13 auth-parity): the completion is issued BY the engine
-// WebView page — the same document that minted the captcha token — so the
-// request carries the web's exact context (session cookies incl. HttpOnly,
-// the ARMS _arms_uid device identity per R1 §15.3, Chrome UA, browser-set
-// Origin/Referer). Live-forensic chain: Aliyun passed our minted token
-// (T001/true) yet z.ai rejected the NATIVELY-sent request with "Captcha
-// verification failed" — mint/consume context mismatch. The auth captcha
-// works because mint+consume share the auth page; this restores the same
-// property for chat. The native XHR transport below remains as a fallback
-// for when the page cannot take the request BEFORE a response starts
-// (engine not ready, injection lost, 12s watchdog). Never after — a request
-// that already reached the server is never duplicated.
+// WebView page — the same browser identity (shared per-origin cookie jar +
+// localStorage) that minted the captcha token — so the request carries the
+// web's exact context (session cookies incl. HttpOnly, the ARMS _arms_uid
+// device identity per R1 §15.3, Chrome UA, browser-set Origin/Referer).
+// Live-forensic chain: Aliyun passed our minted token (T001/true) yet z.ai
+// rejected the NATIVELY-sent request with "Captcha verification failed" —
+// mint/consume context mismatch. The auth captcha works because mint+consume
+// share the auth page; this restores the same property for chat. The gate is
+// BRIDGE readiness, not captcha-SDK readiness (a page whose SDK boot flaked
+// can still issue the request — the old engineReady gate forced every such
+// send onto the native fallback, which the server rejects). Native XHR
+// remains as a fallback for when the page cannot take the request BEFORE a
+// response starts (bridge not installed, injection lost, 12s watchdog).
+// Never after — a request that already reached the server is never duplicated.
 
 export interface SSECallbacks {
   onToken: (deltaContent: string, phase: string) => void;
@@ -234,7 +237,7 @@ export async function streamChatCompletion(
       return;
     }
     console.log(
-      `[chat-api] page-context transport unavailable (engineReady=${isEngineReady()}) — native XHR fallback`,
+      `[chat-api] page-context transport unavailable (bridgeReady=${isPageBridgeReady()}) — native XHR fallback`,
     );
   }
 

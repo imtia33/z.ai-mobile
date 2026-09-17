@@ -44,6 +44,7 @@ export interface CaptchaModalProps {
 
 type CaptchaEvent =
   | { type: 'log'; level: string; text: string }
+  | { type: 'bridge_ready'; message?: string }
   | { type: 'captcha_ready'; sceneId?: string }
   | { type: 'captcha_success'; captchaVerifyParam?: string | Record<string, unknown> }
   | { type: 'captcha_error'; message?: string }
@@ -105,6 +106,11 @@ const CaptchaSession = React.memo(function CaptchaSession({
       switch (msg.type) {
         case 'log':
           console.log(`[captcha-web][${msg.level}] ${msg.text}`);
+          return;
+        case 'bridge_ready':
+          // Bridge + send transport installed — nothing to do in the modal
+          // (only the hidden engine page issues completions), but keep the
+          // signal out of the unknown-type bucket.
           return;
         case 'cookies':
           // Session parity: forward the page's JS-visible WAF/session cookies

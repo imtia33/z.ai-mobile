@@ -35,6 +35,8 @@ import { setWebviewDeviceId } from './device-id';
 export interface EngineEvent {
   type:
     | 'log'
+    | /** Bridge + send transport installed (independent of the captcha SDK). */
+    'bridge_ready'
     | 'captcha_ready'
     | 'captcha_success'
     | 'captcha_error'
@@ -77,6 +79,16 @@ const CACHE_TTL_MS = 100_000; // single-use token stays fresh ~100s
 const CHALLENGE_RETRY_MS = 300_000; // re-test the risk engine every 5 min
 
 let engineReady = false;
+/** True once the page's bridge (+ __rnSendChat transport) reports installed.
+ * Deliberately INDEPENDENT of engineReady: a page whose AliyunCaptcha.js
+ * never boots can still ISSUE the chat completion in page context — which is
+ * the auth-parity property that stops "Captcha verification failed" on
+ * tokens minted by the (separate) visible modal webview, because the shared
+ * per-origin cookie jar + localStorage make both webviews one browser
+ * identity. Gating the transport on captcha SDK readiness (the old bug) sent
+ * every request natively whenever the SDK boot flaked — native context ≠
+ * mint context → server reject. */
+let pageBridgeReady = false;
 let pending: PendingRequest | null = null;
 let kickHandler: (() => void) | null = null;
 let reloadHandler: (() => void) | null = null;
@@ -175,7 +187,7 @@ export interface WebViewSendOptions {
  */
 export function webviewSendStream(opts: WebViewSendOptions): Promise<'completed' | 'preflight-failed'> {
   return new Promise((resolve) => {
-    if (!engineReady || !injectHandler || activeSend) {
+    if (!pageBridgeReady || !injectHandler || activeSend) {
       resolve('preflight-failed');
       return;
     }
@@ -249,6 +261,11 @@ export function isEngineReady(): boolean {
   return engineReady;
 }
 
+/** The page can take page-context completion requests (bridge installed). */
+export function isPageBridgeReady(): boolean {
+  return pageBridgeReady;
+}
+
 function resolvePending(token: string | null) {
   const p = pending;
   pending = null;
@@ -285,11 +302,19 @@ export function handleEngineEvent(raw: string): void {
     case 'log':
       console.log(`[captcha-engine][${msg.level ?? 'log'}] ${msg.text ?? ''}`);
       return;
+    case 'bridge_ready':
+      if (!pageBridgeReady) {
+        console.log('[captcha-engine] page bridge ready — page-context sends available');
+      }
+      pageBridgeReady = true;
+      return;
     case 'captcha_ready':
       if (!engineReady) {
         engineReady = true;
         console.log('[captcha-engine] ready — silent token mints available');
       }
+      // The bridge installs before content load — captcha_ready implies it.
+      pageBridgeReady = true;
       // A request may have arrived while the page was still booting.
       if (pending && !pending.kicked) {
         pending.kicked = true;
@@ -315,6 +340,7 @@ export function handleEngineEvent(raw: string): void {
         // time. NEVER reload mid-stream: the page is the completion transport
         // and a remount would kill an active SSE request.
         if (!activeSend) {
+          pageBridgeReady = false; // the page about to be replaced loses the bridge
           try {
             reloadHandler?.();
           } catch {}
@@ -439,6 +465,7 @@ export function requestCaptchaToken(timeoutMs = 3500): Promise<string | null> {
  * so no native resend — the user retries manually). */
 export function markEngineRestarted(): void {
   engineReady = false;
+  pageBridgeReady = false;
   cachedToken = null;
   cachedAt = 0;
   challengeMode = false;

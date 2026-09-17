@@ -158,6 +158,10 @@ export function buildBridgeJS(sessionToken: string | null): string {
     };
   } catch(e){}
   post({ type:'log', level:'bridge', text:'bridge installed @ ' + String(location.href).slice(0,120) });
+  /* Structured readiness signal (decoupled from the captcha SDK): once RN
+   * sees this, the page can take page-context completion requests
+   * (window.__rnSendChat) even if AliyunCaptcha.js never boots. */
+  post({ type:'bridge_ready', message: String(location.href).slice(0,120) });
 })();
 `;
 }
@@ -372,17 +376,35 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
     } catch(e){}
   }
 
-  function ensureSDK(cb, triesLeft){
+  /* SDK loader wait: 40 x 500ms = 20s budget (the old 6s window starved on
+   * slow CDN round-trips — live log: "initAliyunCaptcha still missing after
+   * script injection" while the request used the native fallback and got
+   * CAPTCHA_VERIFICATION_FAILED). A tag that neither errors nor executes
+   * (stalled loader) is re-injected every ~6s; progress is logged so the
+   * Metro console shows the wait instead of a silent give-up. */
+  var SDK_URL = 'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js';
+  function ensureSDK(cb, tries){
     if (window.initAliyunCaptcha) { cb(); return; }
-    if (!document.getElementById('rn-captcha-sdk')) {
+    var tag = document.getElementById('rn-captcha-sdk');
+    if (!tag) {
       var s = document.createElement('script');
       s.id = 'rn-captcha-sdk';
-      s.src = 'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js';
-      s.onerror = function(){ post({ type:'captcha_error', message:'AliyunCaptcha.js failed to load from o.alicdn.com' }); };
+      s.src = SDK_URL;
+      s.onerror = function(){
+        post({ type:'log', level:'net', text:'AliyunCaptcha.js load error — will re-inject' });
+        try { if (s.parentNode) s.parentNode.removeChild(s); } catch(e1){}
+      };
       (document.head || document.body).appendChild(s);
+    } else if (tries > 0 && tries % 12 === 0) {
+      /* No onerror, no execution for ~6s — stalled load. Re-inject. */
+      post({ type:'log', level:'net', text:'AliyunCaptcha.js stalled — re-injecting' });
+      try { if (tag.parentNode) tag.parentNode.removeChild(tag); } catch(e2){}
     }
-    if (triesLeft <= 0) { post({ type:'captcha_error', message:'initAliyunCaptcha still missing after script injection' }); return; }
-    setTimeout(function(){ ensureSDK(cb, triesLeft - 1); }, 400);
+    if (tries >= 40) { post({ type:'captcha_error', message:'initAliyunCaptcha still missing after script injection (20s)' }); return; }
+    if (tries > 0 && tries % 10 === 0) {
+      post({ type:'log', level:'boot', text:'waiting for AliyunCaptcha.js… ' + (tries * 0.5).toFixed(1) + 's' });
+    }
+    setTimeout(function(){ ensureSDK(cb, tries + 1); }, 500);
   }
 
   /* Site-parity trigger elements: off-screen absolutes (the real web uses
@@ -540,7 +562,7 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
     ensureElements();
     if (AUTO_SHOW) setTimeout(startChallenge, 100);
     else post({ type:'log', level:'engine', text:'engine idle — tokens mint on request' });
-  }, 15);
+  }, 0);
 })();
 `;
 }
