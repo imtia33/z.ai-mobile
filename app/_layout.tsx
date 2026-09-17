@@ -6,11 +6,11 @@ import {
   StatusBar,
   useColorScheme,
   ActivityIndicator,
+  Text,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import {
   SafeAreaProvider,
-  SafeAreaView,
 } from 'react-native-safe-area-context';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
@@ -27,50 +27,38 @@ export default function RootLayout() {
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
 
-  // Load react-native-vector-icons fonts (per RULES.md + expo-font docs).
-  // Must load before rendering any icon.
+  // Load fonts in parallel — don't block the app on fonts
   const [fontsLoaded] = useFonts({
     MaterialCommunityIcons: require('react-native-vector-icons/Fonts/MaterialCommunityIcons.ttf'),
     MaterialIcons: require('react-native-vector-icons/Fonts/MaterialIcons.ttf'),
   });
 
-  const [appReady, setAppReady] = useState(false);
-
+  // Hide splash screen as soon as possible (don't wait for fonts)
   useEffect(() => {
-    if (fontsLoaded) {
-      setAppReady(true);
-      SplashScreen.hideAsync().catch(() => {});
-    }
-  }, [fontsLoaded]);
+    SplashScreen.hideAsync().catch(() => {});
+  }, []);
 
-  if (!appReady) {
-    return (
-      <View style={{ flex: 1, backgroundColor: isDark ? '#0a0a0c' : '#fff', justifyContent: 'center', alignItems: 'center' }}>
-        <ActivityIndicator size="large" color="#0d9fff" />
-      </View>
-    );
-  }
+  // If fonts aren't loaded yet, render the app anyway — icons just won't
+  // show until fonts are ready. This prevents the app from being stuck.
+  // (Previously: appReady gate blocked EVERYTHING including session boot)
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
         <HeroUINativeProvider>
           <BottomSheetModalProvider>
-          <SessionProvider>
-            <ThemeProvider
-              value={isDark ? DarkTheme : DefaultTheme}
-            >
-              {/* Full-screen View — sets the background + holds the SafeAreaView */}
-              <View style={{ flex: 1, width: '100%', backgroundColor: isDark ? '#0a0a0c' : '#fff' }}>
-                <StatusBar
-                  translucent
-                  backgroundColor="transparent"
-                  barStyle={isDark ? 'light-content' : 'dark-content'}
-                />
-                <RootNavigator />
-              </View>
-            </ThemeProvider>
-          </SessionProvider>
+            <SessionProvider>
+              <ThemeProvider value={isDark ? DarkTheme : DefaultTheme}>
+                <View style={{ flex: 1, width: '100%', backgroundColor: isDark ? '#0a0a0c' : '#fff' }}>
+                  <StatusBar
+                    translucent
+                    backgroundColor="transparent"
+                    barStyle={isDark ? 'light-content' : 'dark-content'}
+                  />
+                  <RootNavigator />
+                </View>
+              </ThemeProvider>
+            </SessionProvider>
           </BottomSheetModalProvider>
         </HeroUINativeProvider>
       </SafeAreaProvider>
@@ -80,16 +68,27 @@ export default function RootLayout() {
 
 /**
  * Auth gate. While session is loading, render a loading screen.
- * Once loaded, redirect to /(auth)/login if not authenticated, or /(chat)
- * if authenticated.
+ * Hard timeout: if loading takes more than 15 seconds, force-stop
+ * and show an error (prevents infinite loading).
  */
 function RootNavigator() {
   const { isLoading, isAuthenticated } = useSession();
   const segments = useSegments();
   const router = useRouter();
+  const [forceStop, setForceStop] = useState(false);
+
+  // Hard timeout — if loading takes more than 15s, force-stop
+  useEffect(() => {
+    if (!isLoading) return;
+    const timer = setTimeout(() => {
+      console.warn('[session] loading timeout — force stopping');
+      setForceStop(true);
+    }, 15000);
+    return () => clearTimeout(timer);
+  }, [isLoading]);
 
   useEffect(() => {
-    if (isLoading) return;
+    if (isLoading || forceStop) return;
 
     const inAuthGroup = segments[0] === '(auth)';
 
@@ -98,12 +97,29 @@ function RootNavigator() {
     } else if (isAuthenticated && inAuthGroup) {
       router.replace('/(chat)');
     }
-  }, [isLoading, isAuthenticated, segments, router]);
+  }, [isLoading, isAuthenticated, segments, router, forceStop]);
 
-  if (isLoading) {
+  if (isLoading && !forceStop) {
     return (
       <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
         <ActivityIndicator size="large" color="#0d9fff" />
+      </View>
+    );
+  }
+
+  // If force-stopped (timeout), show error screen
+  if (forceStop && isLoading) {
+    return (
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40 }}>
+        <Text style={{ fontSize: 16, color: '#ef4444', textAlign: 'center', marginBottom: 16 }}>
+          Unable to connect to Zai. Check your network and try again.
+        </Text>
+        <Text
+          style={{ fontSize: 14, color: '#0d9fff', textAlign: 'center' }}
+          onPress={() => { setForceStop(false); router.replace('/(auth)/login'); }}
+        >
+          Go to login
+        </Text>
       </View>
     );
   }
