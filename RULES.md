@@ -43,6 +43,21 @@ export default function Screen() {
 - Use HeroUI Native components (`Button`, `Checkbox`, `TextField`, `InputGroup`, `Card`, etc.) instead of DIY.
 - Don't build custom checkboxes, inputs, buttons when HeroUI has them.
 
+## 4.5. Bottom Sheet — ALWAYS use @expo/ui, NEVER HeroUI
+
+**NEVER use `BottomSheet` from `heroui-native`.**
+**ALWAYS use `BottomSheet` from `@expo/ui`.**
+
+```tsx
+// ❌ WRONG — HeroUI bottom sheet
+import { BottomSheet } from 'heroui-native';
+
+// ✅ CORRECT — Expo UI bottom sheet
+import { BottomSheet } from '@expo/ui';
+```
+
+The `@expo/ui` `BottomSheet` is the native platform bottom sheet (Jetpack Compose on Android, UIKit on iOS). It's smoother, respects system gestures, and is the official Expo solution.
+
 ## 5. Theme
 
 - Dark mode is the default (z.ai theme from R12 research).
