@@ -125,7 +125,14 @@ export const BRIDGE_JS = `
       try {
         if (captchaUrl(self.__rnUrl) && netCount < MAX_NET) {
           netCount += 1;
-          self.addEventListener('load', function(){ post({ type:'log', level:'net', text:'xhr ' + self.status + ' ' + String(self.__rnUrl).slice(0, 160) }); });
+          self.addEventListener('load', function(){
+            post({ type:'log', level:'net', text:'xhr ' + self.status + ' ' + String(self.__rnUrl).slice(0, 160) });
+            /* The -verify roundtrip verdict is THE ground truth for why the
+             * server later rejects a param — capture its response body. */
+            if (/-verify|captcha-open/i.test(String(self.__rnUrl))) {
+              try { post({ type:'log', level:'net', text:'verify body ' + String(self.responseText || '').slice(0, 360) }); } catch(e2){}
+            }
+          });
           self.addEventListener('error', function(){ post({ type:'log', level:'net', text:'xhr ERR ' + String(self.__rnUrl).slice(0, 160) }); });
         }
       } catch(e){}
@@ -233,7 +240,7 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
       var named = document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[class*="aliyun" i]');
       for (var i = 0; i < named.length; i++) {
         var n = named[i];
-        if (n.id === 'rn-captcha-sdk' || n.id === 'aliyunCaptcha-common-errorTip' || n.id === 'aliyunCaptcha-common-errorText') continue;
+        if (/^rn-captcha-/.test(String(n.id)) || n.id === 'aliyunCaptcha-common-errorTip' || n.id === 'aliyunCaptcha-common-errorText') continue;
         if (n.tagName === 'SCRIPT' || n.tagName === 'STYLE' || n.tagName === 'LINK') continue;
         candidates.push(n);
       }
@@ -291,7 +298,22 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
         timeout: 10000,
         delayBeforeSuccess: false,
         success: function (captchaVerifyParam) {
-          post({ type:'captcha_success', captchaVerifyParam: String(captchaVerifyParam || '') });
+          /* RAW passthrough — the web resolves BN() with this value and puts
+           * it in the body UNCHANGED; the working auth captcha also forwards
+           * it raw. Never String() it: if the SDK delivers an object,
+           * String() would send "[object Object]" and the server verify
+           * would always fail. Shape is logged so Metro shows the truth. */
+          try {
+            var desc = typeof captchaVerifyParam === 'string'
+              ? 'string(' + captchaVerifyParam.length + ') ' + captchaVerifyParam.slice(0, 140)
+              : typeof captchaVerifyParam + ' ' + JSON.stringify(captchaVerifyParam).slice(0, 140);
+            post({ type:'log', level:'boot', text:'success param: ' + desc });
+          } catch(e1){}
+          if (captchaVerifyParam == null || captchaVerifyParam === '') {
+            post({ type:'captcha_error', message:'captcha success fired without a verify param' });
+            return;
+          }
+          post({ type:'captcha_success', captchaVerifyParam: captchaVerifyParam });
         },
         fail: function (err) {
           post({ type:'captcha_error', message:'captcha fail: ' + (typeof err === 'object' ? JSON.stringify(err).slice(0, 200) : String(err).slice(0, 200)) });

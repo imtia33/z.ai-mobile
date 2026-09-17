@@ -37,7 +37,7 @@ import { ChatInputBar } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
 import { CaptchaModal } from '@/components/chat/CaptchaModal';
 import { CaptchaEngineView } from '@/components/chat/CaptchaEngineView';
-import { requestCaptchaToken } from '@/lib/captcha-engine';
+import { requestCaptchaToken, setModalActive } from '@/lib/captcha-engine';
 import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/history/ChatHistoryDrawer';
 import { SettingsSheet, type SettingsSheetRef } from '@/components/settings/SettingsScreen';
 import { ScreenContainer } from '@/components/ScreenContainer';
@@ -265,7 +265,7 @@ export default function ChatScreen() {
   const runStream = useCallback(async (
     spec: TurnSpec,
     controller: AbortController,
-    captchaVerifyParam?: string,
+    captchaVerifyParam?: string | Record<string, unknown>,
   ) => {
     // R2 §2 (api-body-audit N1): full linearized history — recomputed per
     // attempt so a captcha retry carries the same context as the first try.
@@ -365,6 +365,8 @@ export default function ChatScreen() {
             label: 'Security verification required',
             description: 'Complete the check to send your message.',
           });
+          // The modal now owns token minting — the engine stands down.
+          setModalActive(true);
           setCaptchaVisible(true);
         },
         onError: (error) => {
@@ -411,8 +413,9 @@ export default function ChatScreen() {
   }, [applyMessages, persistTurn]);
 
   /** Captcha solved → reset the parked bubble and retry the SAME turn. */
-  const handleCaptchaSolved = useCallback(async (captchaVerifyParam: string) => {
+  const handleCaptchaSolved = useCallback(async (captchaVerifyParam: string | Record<string, unknown>) => {
     setCaptchaVisible(false);
+    setModalActive(false);
     const spec = captchaTurnRef.current;
     captchaTurnRef.current = null;
     if (!spec) return;
@@ -432,6 +435,7 @@ export default function ChatScreen() {
   /** User closed the challenge without solving → fail the parked turn. */
   const handleCaptchaDismissed = useCallback(() => {
     setCaptchaVisible(false);
+    setModalActive(false);
     const spec = captchaTurnRef.current;
     captchaTurnRef.current = null;
     if (!spec) return;

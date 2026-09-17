@@ -124,7 +124,7 @@ export async function streamChatCompletion(
   body: ChatCompletionRequest,
   callbacks: SSECallbacks,
   signal?: AbortSignal,
-  captchaVerifyParam?: string,
+  captchaVerifyParam?: string | Record<string, unknown>,
 ): Promise<void> {
   const token = await api.getToken();
   if (!token) throw new Error('No auth token');
@@ -148,6 +148,13 @@ export async function streamChatCompletion(
   const finalBody: ChatCompletionRequest = captchaVerifyParam
     ? { ...body, captcha_verify_param: captchaVerifyParam }
     : body;
+  if (captchaVerifyParam) {
+    const desc =
+      typeof captchaVerifyParam === 'string'
+        ? `string(${captchaVerifyParam.length}) ${captchaVerifyParam.slice(0, 100)}`
+        : `object keys=${Object.keys(captchaVerifyParam).join(',')}`;
+    console.log(`[chat-api] outgoing captcha_verify_param: ${desc}`);
+  }
 
   const sortedPayload = buildSortedPayload(ts, requestId, userId);
   const signature = computeXSignature(sortedPayload, prompt, ts);

@@ -59,11 +59,20 @@ let cachedToken: string | null = null;
 let cachedAt = 0;
 let challengeMode = false;
 let challengeSince = 0;
+/** True while the visible CaptchaModal owns token minting — the engine stands
+ * down (no pre-warm, no background mints, instant nulls) so only ONE captcha
+ * session runs at a time, exactly like the web (one BN() at a time). */
+let modalActive = false;
 
 /** Registered by CaptchaEngineView on mount; nulled on unmount. */
 export function setEngineHandlers(handlers: { kick: () => void; reload: () => void } | null) {
   kickHandler = handlers ? handlers.kick : null;
   reloadHandler = handlers ? handlers.reload : null;
+}
+
+/** Called by the chat screen around the visible challenge modal lifecycle. */
+export function setModalActive(active: boolean): void {
+  modalActive = active;
 }
 
 export function isEngineReady(): boolean {
@@ -90,7 +99,7 @@ function kickPage() {
 /** Background re-mint so the next send always finds a fresh cached token. */
 function scheduleBackgroundMint(delayMs: number) {
   setTimeout(() => {
-    if (!pending && engineReady && !challengeMode) kickPage();
+    if (!pending && engineReady && !challengeMode && !modalActive) kickPage();
   }, delayMs);
 }
 
@@ -115,7 +124,7 @@ export function handleEngineEvent(raw: string): void {
       if (pending && !pending.kicked) {
         pending.kicked = true;
         kickPage();
-      } else if (!pending && !challengeMode) {
+      } else if (!pending && !challengeMode && !modalActive) {
         // Pre-warm: mint one token now so the first send is instant.
         scheduleBackgroundMint(600);
       }
@@ -167,6 +176,8 @@ export function handleEngineEvent(raw: string): void {
  */
 export function requestCaptchaToken(timeoutMs = 3500): Promise<string | null> {
   if (pending) return Promise.resolve(null);
+  // The visible modal owns minting while it is open — don't double-run.
+  if (modalActive) return Promise.resolve(null);
   // 1. Single-use cache hit — drain and immediately re-mint in background.
   if (cachedToken && Date.now() - cachedAt < CACHE_TTL_MS) {
     const token = cachedToken;

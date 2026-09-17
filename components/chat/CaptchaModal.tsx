@@ -73,7 +73,7 @@ const BOOTSTRAP_JS = sharedBootstrapJs;
 type CaptchaEvent =
   | { type: 'log'; level: string; text: string }
   | { type: 'captcha_ready'; sceneId?: string }
-  | { type: 'captcha_success'; captchaVerifyParam?: string }
+  | { type: 'captcha_success'; captchaVerifyParam?: string | Record<string, unknown> }
   | { type: 'captcha_error'; message?: string }
   | { type: 'popup_state'; panelFound?: boolean; popupVisible?: boolean; width?: number; height?: number; detail?: string }
   | { type: 'reload' }; // internal: session → parent watchdog request
@@ -139,6 +139,14 @@ const CaptchaSession = React.memo(function CaptchaSession({
           if (settledRef.current || !msg.captchaVerifyParam) return;
           settledRef.current = true;
           clearWatchdog();
+          try {
+            const p = msg.captchaVerifyParam as string | Record<string, unknown>;
+            const desc =
+              typeof p === 'string'
+                ? `string(${p.length}) ${p.slice(0, 120)}`
+                : `object keys=[${Object.keys(p).join(',')}]`;
+            console.log(`[captcha-web] solved — verify param: ${desc}`);
+          } catch {}
           onEvent(msg);
           return;
         case 'popup_state':

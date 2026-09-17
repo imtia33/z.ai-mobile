@@ -193,8 +193,11 @@ export interface ChatCompletionRequest {
   // R2 §2 conditional fields (documented, not currently sent by the app):
   // stream_options only when stream AND model.capabilities.usage;
   // captcha_verify_param only when settings.features.enable_captcha.
+  // Raw web parity: the SDK's success payload is forwarded UNCHANGED (the web
+  // resolves BN() straight into the body) — usually a string, but never
+  // String()-coerced, so an object payload survives verbatim.
   stream_options?: { include_usage: boolean };
-  captcha_verify_param?: string;
+  captcha_verify_param?: string | Record<string, unknown>;
 }
 
 // ─── SSE event types (from R2 §3.7) ─────────────────────────────────────
