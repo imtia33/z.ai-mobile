@@ -30,33 +30,12 @@ export default function SignupScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [captchaVisible, setCaptchaVisible] = useState(false);
-  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
-  const [captchaTime, setCaptchaTime] = useState<number | null>(null);
 
-  const handleCaptcha = (token: string | null) => {
+  // Captcha solved → IMMEDIATELY send signup (zero delay, token expires fast)
+  const handleCaptcha = async (token: string | null) => {
     setCaptchaVisible(false);
-    if (token) {
-      setCaptchaToken(token);
-      setCaptchaTime(Date.now());
-      setError(null);
-    } else {
-      setCaptchaToken(null);
-      setCaptchaTime(null);
-    }
-  };
-
-  // Check if captcha is still fresh — Aliyun tokens expire in ~10s
-  const isCaptchaFresh = () => {
-    if (!captchaToken || !captchaTime) return false;
-    return Date.now() - captchaTime < 8000;
-  };
-
-  const handleSignUp = async () => {
-    if (!captchaToken) return;
-    if (!isCaptchaFresh()) {
-      setCaptchaToken(null);
-      setCaptchaTime(null);
-      setCaptchaVisible(true);
+    if (!token) {
+      setLoading(false);
       return;
     }
     setLoading(true);
@@ -64,15 +43,13 @@ export default function SignupScreen() {
     try {
       const session = await api.signup({
         name: name.trim(), email: email.trim(), password,
-        captcha_verify_param: captchaToken,
+        captcha_verify_param: token,
       });
       await signInWithToken(session.token);
       router.replace('/');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign up failed';
       if (msg.toLowerCase().includes('captcha')) {
-        setCaptchaToken(null);
-        setCaptchaTime(null);
         setCaptchaVisible(true);
       } else {
         setError(msg);
@@ -80,6 +57,12 @@ export default function SignupScreen() {
     } finally {
       setLoading(false);
     }
+  };
+
+  // Tap "Create account" → opens captcha, on solve immediately sends the request
+  const handleSignUp = () => {
+    setError(null);
+    setCaptchaVisible(true);
   };
 
   const handleOAuth = async (provider: 'google' | 'github') => {
@@ -94,7 +77,7 @@ export default function SignupScreen() {
     } finally { setLoading(false); }
   };
 
-  const canSubmit = name.trim() && email.trim() && password.trim() && agreeTerms && captchaToken && !loading;
+  const canSubmit = name.trim() && email.trim() && password.trim() && agreeTerms && !loading;
 
   // Custom checkbox: [✓] text  (checkbox first, then label)
   const renderCheckbox = (checked: boolean, onPress: () => void, label: React.ReactNode) => (
@@ -183,37 +166,6 @@ export default function SignupScreen() {
               <Text style={{ color: '#0d9fff' }}>Privacy Policy</Text>
             </>
           )}
-
-          {/* CAPTCHA verification — separate from submit */}
-          <Pressable
-            onPress={() => { setCaptchaToken(null); setCaptchaTime(null); setCaptchaVisible(true); }}
-            style={{
-              flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
-              height: 52, borderRadius: 12,
-              backgroundColor: captchaToken ? successColor + '15' : inputBg,
-              borderWidth: 1,
-              borderColor: captchaToken ? successColor : borderColor,
-              paddingHorizontal: 14,
-            }}
-          >
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-              <View style={{
-                width: 24, height: 24, borderRadius: 6,
-                backgroundColor: captchaToken ? successColor : 'transparent',
-                borderWidth: captchaToken ? 0 : 1.5,
-                borderColor: mutedColor,
-                alignItems: 'center', justifyContent: 'center',
-              }}>
-                {captchaToken && <Icon name="check" size={16} color="#fff" />}
-              </View>
-              <Text style={{ fontSize: 14, fontWeight: '500', color: captchaToken ? successColor : textColor }}>
-                {captchaToken ? 'Verified' : 'Verify you\'re human'}
-              </Text>
-            </View>
-            {!captchaToken && (
-              <Text style={{ fontSize: 12, color: mutedColor }}>Tap to verify</Text>
-            )}
-          </Pressable>
 
           {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
 
