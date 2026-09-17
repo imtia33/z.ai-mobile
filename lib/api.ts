@@ -1,17 +1,20 @@
 /**
- * Z.ai API client — based on R1 research (verified endpoints + shapes).
- * All endpoints are on https://chat.z.ai (NOT api.z.ai).
+ * Z.ai API client — supports 3 auth methods:
+ * 1. Guest mode (GET /api/v1/auths/ with no token → guest JWT, no captcha)
+ * 2. API key (user's z.ai developer API key → direct LLM access, no captcha)
+ * 3. Email/password (POST /api/v1/auths/signin → requires Aliyun captcha)
  *
- * Auth: Bearer token from /api/v1/auths/ (guest or real).
- * Token stored in expo-secure-store, sent as `Authorization: Bearer <token>`.
+ * chat.z.ai = the chat platform (JWT auth, captcha required for email login)
+ * api.z.ai = the developer LLM API (API key auth, no captcha)
  */
 
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
-const BASE_URL = 'https://chat.z.ai';
+const CHAT_BASE = 'https://chat.z.ai';
+const API_BASE = 'https://api.z.ai/api/paas/v4';
 
-// ─── Types (from R1 research — verified against live API) ───────────────
+// ─── Types ───────────────────────────────────────────────────────────────
 
 export interface SessionUser {
   id: string;
@@ -32,58 +35,12 @@ export interface SessionUser {
   };
 }
 
-export interface SigninRequest {
-  email: string;
-  password: string;
-  captcha_verify_param?: string;
-}
+export type AuthMethod = 'guest' | 'api_key' | 'email';
 
-export interface SignupRequest {
-  name: string;
-  email: string;
-  password: string;
-  captcha_verify_param?: string;
-}
-
-export interface AppConfig {
-  status: boolean;
-  name: string;
-  version: string;
-  default_locale: string;
-  oauth: { providers: Record<string, string> };
-  completion_version: string;
-  default_ppt_model: string;
-  features: {
-    auth: boolean;
-    auth_trusted_header: boolean;
-    enable_ldap: boolean;
-    enable_api_key: boolean;
-    enable_signup: boolean;
-    enable_login_form: boolean;
-    enable_websocket: boolean;
-    enable_upload_image: boolean;
-    enable_artifacts_mode: boolean;
-    enable_mcp: boolean;
-    enable_captcha: boolean;
-  };
-  values: Record<string, unknown>;
-  default_models: string;
-  mcp_servers: Array<{
-    name: string;
-    title: string;
-    title_zh: string;
-    title_en: string;
-    description: string;
-    icon_name: string;
-  }>;
-}
-
-// ─── HTTP helpers ───────────────────────────────────────────────────────
+// ─── Token storage ──────────────────────────────────────────────────────
 
 async function getToken(): Promise<string | null> {
-  if (Platform.OS === 'web') {
-    return localStorage.getItem('token');
-  }
+  if (Platform.OS === 'web') return localStorage.getItem('token');
   return SecureStore.getItemAsync('token').catch(() => null);
 }
 
@@ -93,12 +50,26 @@ async function setToken(token: string | null): Promise<void> {
     else localStorage.removeItem('token');
     return;
   }
-  if (token) {
-    await SecureStore.setItemAsync('token', token, { keychainAccessible: SecureStore.WHEN_UNLOCKED });
-  } else {
-    await SecureStore.deleteItemAsync('token').catch(() => {});
-  }
+  if (token) await SecureStore.setItemAsync('token', token, { keychainAccessible: SecureStore.WHEN_UNLOCKED });
+  else await SecureStore.deleteItemAsync('token').catch(() => {});
 }
+
+async function getAuthMethod(): Promise<AuthMethod | null> {
+  if (Platform.OS === 'web') return (localStorage.getItem('auth_method') as AuthMethod) || null;
+  return SecureStore.getItemAsync('auth_method').catch(() => null) as Promise<AuthMethod | null>;
+}
+
+async function setAuthMethod(method: AuthMethod | null): Promise<void> {
+  if (Platform.OS === 'web') {
+    if (method) localStorage.setItem('auth_method', method);
+    else localStorage.removeItem('auth_method');
+    return;
+  }
+  if (method) await SecureStore.setItemAsync('auth_method', method);
+  else await SecureStore.deleteItemAsync('auth_method').catch(() => {});
+}
+
+// ─── HTTP helper ────────────────────────────────────────────────────────
 
 async function request<T>(
   path: string,
@@ -107,9 +78,11 @@ async function request<T>(
     body?: unknown;
     auth?: boolean;
     headers?: Record<string, string>;
+    baseUrl?: string;
   } = {},
 ): Promise<T> {
-  const { method = 'GET', body, auth = false, headers = {} } = options;
+  const { method = 'GET', body, auth = false, headers = {}, baseUrl } = options;
+  const base = baseUrl || CHAT_BASE;
 
   const finalHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -121,7 +94,7 @@ async function request<T>(
     if (token) finalHeaders['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${BASE_URL}${path}`, {
+  const res = await fetch(`${base}${path}`, {
     method,
     headers: finalHeaders,
     body: body ? JSON.stringify(body) : undefined,
@@ -129,29 +102,20 @@ async function request<T>(
 
   const text = await res.text();
   let data: unknown;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = text;
-  }
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
 
   if (!res.ok) {
     const rawMsg = (data as { detail?: string })?.detail || `HTTP ${res.status}`;
-    // z.ai returns some error messages in Chinese — translate to English
     throw new Error(translateError(rawMsg));
   }
 
   return data as T;
 }
 
-/**
- * Translate Chinese error messages from z.ai to English.
- * z.ai's backend returns rate-limit and some validation errors in Chinese.
- */
 function translateError(msg: string): string {
   const translations: Array<[RegExp, string]> = [
-    [/此邮箱的请求过于频繁.*?重试。/i, 'Too many requests for this email. Please wait 60 seconds and try again.'],
-    [/请求过于频繁/i, 'Too many requests. Please wait a minute and try again.'],
+    [/此邮箱的请求过于频繁.*?重试。/i, 'Too many requests. Please wait 60 seconds and try again.'],
+    [/请求过于频繁/i, 'Too many requests. Please wait and try again.'],
     [/请于.*?秒后重试/i, 'Please wait a minute and try again.'],
     [/验证码.*?失败/i, 'Captcha verification failed.'],
     [/邮箱.*?已存在/i, 'This email is already registered.'],
@@ -164,32 +128,26 @@ function translateError(msg: string): string {
   return msg;
 }
 
-// ─── Auth API (R1 research) ─────────────────────────────────────────────
+// ─── Auth API ───────────────────────────────────────────────────────────
 
 export const api = {
-  /** GET /api/config — public, no auth. Boot config. */
-  getConfig: () => request<AppConfig>('/api/config'),
+  /** GET /api/config — public, no auth. */
+  getConfig: () => request<any>('/api/config'),
 
-  /** GET /api/v1/auths/ — returns guest session if no Bearer, or real user if Bearer. */
+  /** GET /api/v1/auths/ — guest session (no token) or real user (with token). */
   getSession: () => request<SessionUser>('/api/v1/auths/', { auth: true }),
 
-  /** POST /api/v1/auths/signin — email + password + optional captcha. */
-  signin: (body: SigninRequest) =>
+  /** POST /api/v1/auths/signin — email + password + captcha. */
+  signin: (body: { email: string; password: string; captcha_verify_param?: string }) =>
     request<SessionUser>('/api/v1/auths/signin', { method: 'POST', body }),
 
-  /** POST /api/v1/auths/signup — name + email + password + captcha.
-   *  Per R1: z.ai expects {name, email, password, profile_image_url, sso_redirect, captcha_verify_param}.
-   *  On success: returns {token, ...} — auto-creates a session (no separate signin needed).
-   */
-  signup: (body: SignupRequest) =>
+  /** POST /api/v1/auths/signup — name + email + password + captcha. */
+  signup: (body: { name: string; email: string; password: string; captcha_verify_param?: string }) =>
     request<SessionUser>('/api/v1/auths/signup', {
       method: 'POST',
       body: {
-        name: body.name,
-        email: body.email,
-        password: body.password,
-        profile_image_url: '/user.png',
-        sso_redirect: '/',
+        name: body.name, email: body.email, password: body.password,
+        profile_image_url: '/user.png', sso_redirect: '/',
         captcha_verify_param: body.captcha_verify_param,
       },
     }),
@@ -197,62 +155,38 @@ export const api = {
   /** GET /api/v1/auths/signout — clears the session. */
   signout: () => request<{ status: boolean }>('/api/v1/auths/signout', { auth: true }),
 
-  /** GET /api/oauth/{provider}/login — returns the OAuth redirect URL. */
-  getOAuthUrl: (provider: 'google' | 'github' | 'maas') =>
-    `${BASE_URL}/oauth/${provider}/login`,
+  /**
+   * Verify an API key against z.ai's developer LLM API.
+   * No captcha, no OAuth — just the key.
+   * Returns true if the key is valid.
+   */
+  verifyApiKey: async (apiKey: string): Promise<boolean> => {
+    try {
+      const res = await fetch(`${API_BASE}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: 'glm-4-flash',
+          messages: [{ role: 'user', content: 'hi' }],
+          max_tokens: 1,
+        }),
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  },
 
-  /** Store the token after login/signup/OAuth. */
+  /** Token storage */
   storeToken: setToken,
   getToken,
-};
+  storeAuthMethod: setAuthMethod,
+  getAuthMethod,
 
-// ─── SSO (OAuth) — per R1 research ──────────────────────────────────────
-//
-// z.ai's OAuth flow (verified live in R1):
-//   1. Open https://chat.z.ai/oauth/{provider}/login
-//   2. z.ai redirects to Google/GitHub → user authenticates
-//   3. Provider redirects back to z.ai's /oauth/{provider}/callback
-//   4. z.ai mints a JWT, sets a `token` cookie, redirects to the web app
-//
-// z.ai IGNORES the redirect_uri param — the callback always goes to z.ai's
-// web app. So we can't use a custom scheme redirect. Instead:
-//   - openAuthSessionAsync opens z.ai's login page
-//   - After auth, z.ai sets a `token` cookie + redirects to chat.z.ai/
-//   - We detect the redirect to chat.z.ai and extract the session
-//   - We call GET /api/v1/auths/ with the cookie to get the JWT
-
-export const oauth = {
-  signInWithProvider: async (
-    provider: 'google' | 'github' | 'maas',
-  ): Promise<string | null> => {
-    const WebBrowser = await import('expo-web-browser');
-    WebBrowser.maybeCompleteAuthSession();
-
-    const loginUrl = `${BASE_URL}/oauth/${provider}/login`;
-
-    // Open z.ai's OAuth login page. After auth, z.ai redirects to
-    // chat.z.ai/ (the web app). We detect that redirect.
-    const result = await WebBrowser.openAuthSessionAsync(
-      loginUrl,
-      BASE_URL + '/',
-    );
-
-    if (result.type !== 'success') return null;
-
-    // After OAuth, z.ai sets a token cookie. We call /api/v1/auths/
-    // which reads the cookie and returns the session (including the JWT).
-    try {
-      const session = await api.getSession();
-      if (session && session.token) {
-        return session.token;
-      }
-    } catch {}
-
-    // Fallback: try to parse token from the redirect URL
-    const url = result.url || '';
-    const hashMatch = url.match(/[#&]token=([^&]+)/);
-    if (hashMatch) return decodeURIComponent(hashMatch[1]);
-
-    return null;
-  },
+  /** The z.ai developer API base URL (for API key mode) */
+  apiBaseUrl: API_BASE,
+  chatBaseUrl: CHAT_BASE,
 };

@@ -1,18 +1,26 @@
 /**
- * Aliyun CAPTCHA WebView — solves the captcha_verify_param required by z.ai's
- * signin/signup endpoints (R1 research: SceneId 36qgs6xb, embed mode, sgp region).
+ * Aliyun CAPTCHA WebView — exact replica of z.ai's auth page captcha.
  *
- * Uses the EXACT init pattern from the z.ai bundle (not the generic Aliyun docs):
- *   - window.AliyunCaptchaConfig = { region, prefix }  (must be set BEFORE the script loads)
- *   - window.initAliyunCaptcha({ SceneId, mode, element, button, success, fail, onError, onClose })
- *   - The token comes via the `success` callback's argument (NOT captchaVerifyCallback)
- *   - Uses `upLang` for English translations (z.ai's own language map)
+ * Source: _page-D0ub1gMA.js (z.ai's auth page chunk, captured live)
+ *
+ * z.ai's exact init:
+ *   window.AliyunCaptchaConfig = { region, prefix }
+ *   → dynamically load AliyunCaptcha.js via <script>
+ *   → window.initAliyunCaptcha({
+ *       SceneId: '36qgs6xb', mode: 'embed', element: '#captcha-element',
+ *       slideStyle: { width: max(elementWidth, 320), height: 40 },
+ *       captchaLogoImg, upLang, rem: scaleFactor, timeout: 10000,
+ *       success(R) { R = base64 JSON string = captcha_verify_param },
+ *       fail(R) { ... },
+ *       onError(R) { ... },
+ *       onClose() { ... },
+ *       getInstance(instance) { ... }
+ *     })
  */
 import { useState, useCallback } from 'react';
 import { View, Modal, ActivityIndicator, Text, useColorScheme } from 'react-native';
 import { WebView } from 'react-native-webview';
 
-// Per R1 research: z.ai auth-captcha config
 const CAPTCHA_CONFIG = {
   REGION: 'sgp',
   PREFIX: 'no8xfe',
@@ -20,17 +28,17 @@ const CAPTCHA_CONFIG = {
   MODE: 'embed',
 };
 
-// The HTML page — mirrors z.ai's exact captcha init pattern from the bundle.
+// Exact replica of z.ai's auth page captcha HTML
 const CAPTCHA_HTML = `
 <!DOCTYPE html>
 <html>
 <head>
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body {
       font-family: -apple-system, sans-serif;
-      background: #161616;
+      background: #0a0a0c;
       color: #fff;
       padding: 24px;
       min-height: 100vh;
@@ -39,25 +47,35 @@ const CAPTCHA_HTML = `
       align-items: center;
       justify-content: center;
     }
-    #captcha-element { margin: 16px 0; width: 100%; max-width: 320px; }
-    #captcha-trigger {
-      display: none;  /* hidden — we auto-trigger in embed mode */
+    #captcha-element {
+      margin: 16px 0;
+      width: 100%;
+      max-width: 320px;
     }
-    #status { font-size: 14px; color: #888; margin-top: 16px; text-align: center; }
-    #err { font-size: 13px; color: #ef4444; margin-top: 8px; text-align: center; display: none; }
+    #status {
+      font-size: 14px;
+      color: #888;
+      margin-top: 16px;
+      text-align: center;
+    }
+    #err {
+      font-size: 13px;
+      color: #ef4444;
+      margin-top: 8px;
+      text-align: center;
+      display: none;
+    }
   </style>
   <script>
-    // Must set AliyunCaptchaConfig BEFORE the SDK script loads (per z.ai bundle)
+    // Must set AliyunCaptchaConfig BEFORE the SDK script loads
     window.AliyunCaptchaConfig = {
       region: '${CAPTCHA_CONFIG.REGION}',
       prefix: '${CAPTCHA_CONFIG.PREFIX}',
     };
   </script>
-  <script src="https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"></script>
 </head>
 <body>
   <div id="captcha-element"></div>
-  <button id="captcha-trigger"></button>
   <div id="status">Loading captcha...</div>
   <div id="err"></div>
 
@@ -71,81 +89,95 @@ const CAPTCHA_HTML = `
       el.style.display = 'block';
     }
 
+    // z.ai loads the SDK dynamically (not in <head>), then inits on onload
+    function loadAndInitCaptcha() {
+      var script = document.createElement('script');
+      script.src = 'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js';
+      script.onload = function() {
+        initCaptcha();
+      };
+      script.onerror = function() {
+        showError('Captcha SDK failed to load. Check your network.');
+        setStatus('');
+      };
+      document.head.appendChild(script);
+    }
+
     function initCaptcha() {
-      if (!window.initAliyunCaptcha) {
-        setStatus('Captcha SDK failed to load. Retrying...');
-        setTimeout(initCaptcha, 1000);
+      if (typeof window.initAliyunCaptcha !== 'function') {
+        setStatus('Waiting for captcha SDK...');
+        setTimeout(initCaptcha, 200);
         return;
       }
 
-      window.initAliyunCaptcha({
-        SceneId: '${CAPTCHA_CONFIG.SCENE_ID}',
-        mode: '${CAPTCHA_CONFIG.MODE}',
-        element: '#captcha-element',
-        button: '#captcha-trigger',
-        captchaLogoImg: 'https://z-cdn.chatglm.cn/z-ai/static/logo.svg',
-        language: 'en',
-        timeout: 15000,
-        // English translations (z.ai uses upLang)
-        upLang: {
-          'en': {
-            'LOADING': 'Loading...',
-            'SLIDE_TITLE': 'Slide to verify',
-            'SLIDE_SUCCESS': 'Verified!',
-            'SLIDE_FAIL': 'Failed — try again',
-            'SLIDE_TIP': 'Drag the slider to complete the puzzle',
-            'BUTTON_TEXT': 'Submit',
-            'NETWORK_ERROR': 'Network error, please retry',
-            'RETRY': 'Retry',
+      // Calculate scale factor for small screens (z.ai's exact logic)
+      var element = document.getElementById('captcha-element');
+      var elementWidth = element.offsetWidth;
+      var viewportWidth = window.innerWidth;
+      var minWidth = 320;
+      var rem = 1;
+      if (viewportWidth <= minWidth) {
+        rem = Math.floor(viewportWidth / minWidth * 100) / 100;
+      }
+
+      try {
+        window.initAliyunCaptcha({
+          SceneId: '${CAPTCHA_CONFIG.SCENE_ID}',
+          mode: '${CAPTCHA_CONFIG.MODE}',
+          element: '#captcha-element',
+          slideStyle: {
+            width: Math.max(elementWidth, minWidth),
+            height: 40
+          },
+          captchaLogoImg: 'https://z-cdn.chatglm.cn/z-ai/static/logo.svg',
+          upLang: {
+            'en': {
+              'LOADING': 'Loading...',
+              'SLIDE_TITLE': 'Slide to verify',
+              'SLIDE_SUCCESS': 'Verified!',
+              'SLIDE_FAIL': 'Failed — try again',
+              'BUTTON_TEXT': 'Submit',
+              'NETWORK_ERROR': 'Network error, please retry',
+              'RETRY': 'Retry'
+            }
+          },
+          rem: rem,
+          timeout: 10000,
+          // Exact success callback from z.ai's auth page:
+          // R = the base64 captcha_verify_param string
+          success: function(R) {
+            console.log('Captcha solved! Param:', R);
+            setStatus('Verified!');
+            window.ReactNativeWebView.postMessage(JSON.stringify({
+              type: 'success',
+              captcha_verify_param: R
+            }));
+          },
+          fail: function(R) {
+            console.log('Captcha failed:', R);
+            showError('Verification failed. Please try again.');
+            setStatus('Please try again');
+          },
+          onError: function(R) {
+            console.error('Captcha error:', R);
+            showError('Captcha error. Please retry.');
+          },
+          onClose: function() {
+            window.ReactNativeWebView.postMessage(JSON.stringify({
+              type: 'close'
+            }));
+          },
+          getInstance: function(instance) {
+            setStatus('Slide to verify');
           }
-        },
-        success: function(e) {
-          // e = the captcha_verify_param token (per z.ai bundle: ihe(e))
-          setStatus('Verified!');
-          window.ReactNativeWebView.postMessage(JSON.stringify({
-            type: 'success',
-            captcha_verify_param: e,
-          }));
-        },
-        fail: function(e) {
-          var reason = typeof e === 'string' ? e : JSON.stringify(e || '');
-          showError('Verification failed: ' + reason);
-          setStatus('Please try again');
-        },
-        onError: function(e) {
-          var reason = typeof e === 'string' ? e : JSON.stringify(e || '');
-          showError('Captcha error: ' + reason);
-        },
-        onClose: function() {
-          window.ReactNativeWebView.postMessage(JSON.stringify({
-            type: 'close',
-          }));
-        },
-        getInstance: function(instance) {
-          setStatus('Slide to verify');
-        },
-      });
+        });
+      } catch(e) {
+        showError('Captcha init error: ' + e.message);
+      }
     }
 
-    // Wait for the SDK to load, then init
-    if (window.initAliyunCaptcha) {
-      initCaptcha();
-    } else {
-      // Poll until the SDK is ready
-      var pollInterval = setInterval(function() {
-        if (window.initAliyunCaptcha) {
-          clearInterval(pollInterval);
-          initCaptcha();
-        }
-      }, 200);
-      // Timeout after 10s
-      setTimeout(function() {
-        if (!window.initAliyunCaptcha) {
-          clearInterval(pollInterval);
-          showError('Captcha SDK failed to load. Check your network.');
-        }
-      }, 10000);
-    }
+    // Start loading
+    loadAndInitCaptcha();
   </script>
 </body>
 </html>
