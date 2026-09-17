@@ -36,7 +36,7 @@ export default function LoginScreen() {
       setLoading(false);
       return;
     }
-    // Now send signin WITH the captcha token (single request, no wasted first attempt)
+    // Send signin WITH the captcha token (single request)
     setLoading(true);
     setError(null);
     try {
@@ -48,7 +48,14 @@ export default function LoginScreen() {
       await signInWithToken(session.token);
       router.replace('/');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Sign in failed');
+      const msg = err instanceof Error ? err.message : 'Sign in failed';
+      // If z.ai rejected the captcha token (expired/consumed), re-open
+      // the captcha so the user can solve a fresh one.
+      if (msg.toLowerCase().includes('captcha')) {
+        setCaptchaVisible(true);
+        return;
+      }
+      setError(msg);
     } finally {
       setLoading(false);
     }
