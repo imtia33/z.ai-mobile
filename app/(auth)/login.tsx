@@ -1,70 +1,52 @@
-import { useRef } from 'react';
-import { useState } from 'react';
-import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput, ScrollView } from 'react-native';
+import { useRef, useState } from 'react';
+import { View, Text, Pressable, ActivityIndicator, useColorScheme, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { Button, Checkbox, ControlField, Label } from 'heroui-native';
+import { Button } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
-import { api, oauth } from '@/lib/api';
-import { CaptchaBottomSheet, type CaptchaBottomSheetRef } from '@/components/CaptchaWebView';
+import { api } from '@/lib/api';
+import { AuthBottomSheet, type AuthBottomSheetRef } from '@/components/AuthWebView';
 import { ScreenContainer } from '@/components/ScreenContainer';
 
 WebBrowser.maybeCompleteAuthSession();
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { signInWithToken } = useSession();
+  const { signInWithToken, refresh } = useSession();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
   const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
   const mutedColor = isDark ? '#9aa' : '#666';
-  const inputBg = isDark ? '#1a1a1f' : '#f4f4f5';
   const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
-  const successColor = '#22c55e';
 
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [remember, setRemember] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const captchaRef = useRef<CaptchaBottomSheetRef>(null);
+  const authRef = useRef<AuthBottomSheetRef>(null);
 
-  // Captcha solved → IMMEDIATELY send signin (zero delay, token expires fast)
-  const handleCaptcha = async (token: string | null) => {
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-    // Send signin INSTANTLY — the token from Aliyun expires within seconds
-    setLoading(true);
-    setError(null);
-    try {
-      const session = await api.signin({
-        email: email.trim(),
-        password,
-        captcha_verify_param: token,
-      });
-      await signInWithToken(session.token);
-      router.replace('/');
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Sign in failed';
-      if (msg.toLowerCase().includes('captcha')) {
-        // Token expired — re-open captcha for another try
-        captchaRef.current?.present();
-      } else {
-        setError(msg);
+  // Called when the auth WebView closes (success or cancel)
+  const handleAuthClose = async (success: boolean) => {
+    if (success) {
+      // Token was stored by the WebView — refresh the session
+      setLoading(true);
+      try {
+        await refresh();
+        router.replace('/');
+      } catch (err) {
+        setError('Login succeeded but session refresh failed. Please restart the app.');
+      } finally {
+        setLoading(false);
       }
-    } finally {
+    } else {
       setLoading(false);
     }
   };
 
-  // Tap "Sign in" → opens captcha, which on solve immediately sends the request
+  // Tap "Sign in" → opens the real z.ai auth page in a bottom sheet
   const handleSignIn = () => {
     setError(null);
-    captchaRef.current?.present();
+    setLoading(true);
+    authRef.current?.present();
   };
 
   const handleGuest = async () => {
@@ -72,26 +54,12 @@ export default function LoginScreen() {
     setError(null);
     try {
       const guest = await api.getSession();
-      await signInWithToken(guest.token);
+      await signInWithToken(guest.token, 'guest');
       router.replace('/');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Guest mode failed');
     } finally { setLoading(false); }
   };
-
-  const handleOAuth = async (provider: 'google' | 'github') => {
-    setLoading(true);
-    setError(null);
-    try {
-      const token = await oauth.signInWithProvider(provider);
-      if (token) { await signInWithToken(token); router.replace('/'); }
-      else setError('OAuth cancelled or failed. z.ai may need to whitelist the redirect URI.');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : `${provider} OAuth failed`);
-    } finally { setLoading(false); }
-  };
-
-  const canSubmit = email.trim() && password.trim() && !loading;
 
   return (
     <ScreenContainer>
@@ -105,103 +73,27 @@ export default function LoginScreen() {
           }}>
             <Text style={{ fontSize: 30, fontWeight: 'bold', color: '#fff' }}>Z</Text>
           </View>
-          <Text style={{ fontSize: 24, fontWeight: 'bold', color: textColor }}>Welcome back</Text>
-          <Text style={{ fontSize: 14, color: mutedColor, marginTop: 4 }}>Sign in to continue to Zai</Text>
+          <Text style={{ fontSize: 24, fontWeight: 'bold', color: textColor }}>Welcome to Zai</Text>
+          <Text style={{ fontSize: 14, color: mutedColor, marginTop: 4 }}>Sign in to continue</Text>
         </View>
 
         {/* Form */}
         <View style={{ gap: 16, marginBottom: 32 }}>
-          {/* Email */}
-          <View>
-            <Text style={{ fontSize: 14, fontWeight: '500', color: textColor, marginBottom: 6 }}>Email</Text>
-            <View style={{
-              flexDirection: 'row', alignItems: 'center',
-              height: 52, borderRadius: 12,
-              backgroundColor: inputBg, borderWidth: 1, borderColor: borderColor,
-              paddingHorizontal: 14,
-            }}>
-              <View style={{ width: 24, marginRight: 10, alignItems: 'center' }}>
-                <Icon name="email-outline" size={20} color={mutedColor} />
-              </View>
-              <TextInput
-                value={email}
-                onChangeText={setEmail}
-                placeholder="you@example.com"
-                placeholderTextColor={mutedColor}
-                keyboardType="email-address"
-                autoCapitalize="none"
-                autoComplete="email"
-                style={{ flex: 1, fontSize: 16, color: textColor, paddingVertical: 0 }}
-              />
-            </View>
-          </View>
-
-          {/* Password */}
-          <View>
-            <Text style={{ fontSize: 14, fontWeight: '500', color: textColor, marginBottom: 6 }}>Password</Text>
-            <View style={{
-              flexDirection: 'row', alignItems: 'center',
-              height: 52, borderRadius: 12,
-              backgroundColor: inputBg, borderWidth: 1, borderColor: borderColor,
-              paddingHorizontal: 14,
-            }}>
-              <View style={{ width: 24, marginRight: 10, alignItems: 'center' }}>
-                <Icon name="lock-outline" size={20} color={mutedColor} />
-              </View>
-              <TextInput
-                value={password}
-                onChangeText={setPassword}
-                placeholder="••••••••"
-                placeholderTextColor={mutedColor}
-                secureTextEntry={!showPassword}
-                autoComplete="password"
-                style={{ flex: 1, fontSize: 16, color: textColor, paddingVertical: 0 }}
-              />
-              <Pressable onPress={() => setShowPassword(!showPassword)} style={{ width: 24, marginLeft: 10, alignItems: 'center' }}>
-                <Icon name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={20} color={mutedColor} />
-              </Pressable>
-            </View>
-          </View>
-
-          {/* Remember me [✓] text + Forgot password — HeroUI ControlField */}
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <ControlField isSelected={remember} onSelectedChange={setRemember} style={{ flex: 1 }}>
-              <ControlField.Indicator variant="checkbox" />
-              <Label style={{ flex: 1 }}>
-                <Text style={{ fontSize: 14, color: textColor }}>Remember me</Text>
-              </Label>
-            </ControlField>
-            <Pressable>
-              <Text style={{ fontSize: 14, color: '#0d9fff' }}>Forgot password?</Text>
-            </Pressable>
-          </View>
-
           {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
 
-          {/* Sign in — opens captcha, on solve immediately sends the request */}
-          <Button variant="primary" size="lg" onPress={handleSignIn} isDisabled={!canSubmit}>
+          {/* Sign in — opens z.ai's real auth page */}
+          <Button variant="primary" size="lg" onPress={handleSignIn} isDisabled={loading}>
             {loading ? <ActivityIndicator color="#fff" /> : 'Sign in'}
           </Button>
 
           {/* Divider */}
           <View style={{ flexDirection: 'row', alignItems: 'center', marginVertical: 8 }}>
             <View style={{ flex: 1, height: 1, backgroundColor: borderColor }} />
-            <Text style={{ fontSize: 12, color: mutedColor, marginHorizontal: 12 }}>or continue with</Text>
+            <Text style={{ fontSize: 12, color: mutedColor, marginHorizontal: 12 }}>or</Text>
             <View style={{ flex: 1, height: 1, backgroundColor: borderColor }} />
           </View>
 
-          {/* OAuth */}
-          <View style={{ flexDirection: 'row', gap: 12 }}>
-            <Button variant="outline" size="md" style={{ flex: 1 }} onPress={() => handleOAuth('google')} isDisabled={loading}>
-              <Icon name="google" size={18} color={textColor} />
-              <Text style={{ color: textColor, marginLeft: 8 }}>Google</Text>
-            </Button>
-            <Button variant="outline" size="md" style={{ flex: 1 }} onPress={() => handleOAuth('github')} isDisabled={loading}>
-              <Icon name="github" size={18} color={textColor} />
-              <Text style={{ color: textColor, marginLeft: 8 }}>GitHub</Text>
-            </Button>
-          </View>
-
+          {/* Guest mode */}
           <Button variant="ghost" size="md" onPress={handleGuest} isDisabled={loading}>
             Continue as guest
           </Button>
@@ -210,13 +102,14 @@ export default function LoginScreen() {
         {/* Footer */}
         <View style={{ flexDirection: 'row', justifyContent: 'center', marginBottom: 40 }}>
           <Text style={{ fontSize: 14, color: mutedColor }}>New to Zai? </Text>
-          <Pressable onPress={() => router.push('/(auth)/signup')}>
+          <Pressable onPress={handleSignIn}>
             <Text style={{ fontSize: 14, color: '#0d9fff', fontWeight: '500' }}>Create account</Text>
           </Pressable>
         </View>
       </ScrollView>
 
-      <CaptchaBottomSheet ref={captchaRef} onClose={handleCaptcha} />
+      {/* Auth bottom sheet — loads the real z.ai/auth page */}
+      <AuthBottomSheet ref={authRef} onClose={handleAuthClose} />
     </ScreenContainer>
   );
 }
