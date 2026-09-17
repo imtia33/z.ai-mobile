@@ -32,6 +32,8 @@ export interface EngineEvent {
   message?: string;
   panelFound?: boolean;
   popupVisible?: boolean;
+  width?: number;
+  height?: number;
 }
 
 interface PendingRequest {
@@ -113,7 +115,7 @@ export function handleEngineEvent(raw: string): void {
       return;
     case 'popup_state':
       console.log(
-        `[captcha-engine][popup] panelFound=${msg.panelFound} visible=${msg.popupVisible}`,
+        `[captcha-engine][popup] panelFound=${msg.panelFound} visible=${msg.popupVisible} ${msg.width ?? 0}x${msg.height ?? 0}`,
       );
       return;
   }

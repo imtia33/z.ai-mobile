@@ -75,7 +75,7 @@ type CaptchaEvent =
   | { type: 'captcha_ready'; sceneId?: string }
   | { type: 'captcha_success'; captchaVerifyParam?: string }
   | { type: 'captcha_error'; message?: string }
-  | { type: 'popup_state'; panelFound?: boolean; popupVisible?: boolean }
+  | { type: 'popup_state'; panelFound?: boolean; popupVisible?: boolean; width?: number; height?: number }
   | { type: 'reload' }; // internal: session → parent watchdog request
 
 type Phase = 'loading' | 'preparing' | 'ready' | 'error';
@@ -142,7 +142,7 @@ const CaptchaSession = React.memo(function CaptchaSession({
           onEvent(msg);
           return;
         case 'popup_state':
-          console.log(`[captcha-web][popup] panelFound=${msg.panelFound} visible=${msg.popupVisible}`);
+          console.log(`[captcha-web][popup] panelFound=${msg.panelFound} visible=${msg.popupVisible} ${msg.width ?? 0}x${msg.height ?? 0}`);
           onEvent(msg);
           return;
         case 'captcha_error':

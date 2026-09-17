@@ -500,7 +500,7 @@ export default function ChatScreen() {
       // the mint in parallel with chat creation so the warm-engine path adds
       // no serial latency; null ⇒ send without token (the reactive modal
       // path covers FRONTEND_CAPTCHA_REQUIRED).
-      const captchaTokenPromise = requestCaptchaToken(3500);
+      const captchaTokenPromise = requestCaptchaToken(5000);
 
       // Create chat if needed
       let activeChatId = chatId;

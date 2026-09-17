@@ -19,11 +19,23 @@
 
 /** Console bridge — warn/error + page errors + unhandled rejections. The
  * site's own console traffic is throttled (MAX_CONSOLE_FORWARDS per load);
- * our own typed events bypass the throttle. */
+ * our own typed events bypass the throttle.
+ *
+ * ALSO hides the site shell at document start via a CSS rule on the known
+ * SPA roots — future nodes (the Aliyun popup appended to body later) are
+ * NEVER touched. A previous MutationObserver-based hider was the device
+ * bug: it display:none'd the SDK's generic popup wrapper → 0×0 panel →
+ * blank modal with 'ready' status (device log: panelFound=true visible=false). */
 export const BRIDGE_JS = `
 (function(){
   if (window.__rnBridgeInstalled) return;
   window.__rnBridgeInstalled = true;
+  try {
+    var st = document.createElement('style');
+    st.id = 'rn-hide-site-style';
+    st.textContent = '#__next, #root { display: none !important; }';
+    (document.head || document.documentElement).appendChild(st);
+  } catch(e){}
   var forwarded = 0;
   var MAX_FORWARDS = 30;
   function post(m){ try { window.ReactNativeWebView.postMessage(JSON.stringify(m)); } catch(e){} }
@@ -78,6 +90,9 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
     return /captcha|aliyun/i.test(s);
   }
   function hide(el){ try { el.style.setProperty('display','none','important'); } catch(e){} }
+  /* ONE-SHOT hide of the site shell present at bootstrap time. NO
+   * MutationObserver — anything appended later (the Aliyun popup!) must stay
+   * visible. #__next/#root are already CSS-hidden from document start. */
   function hideSiteUI(){
     try {
       Array.prototype.slice.call(document.body.children).forEach(function(el){
@@ -86,18 +101,6 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
       });
     } catch(e){}
   }
-  try {
-    var mo = new MutationObserver(function(muts){
-      muts.forEach(function(m){
-        Array.prototype.slice.call(m.addedNodes).forEach(function(n){
-          if (n.nodeType !== 1) return;
-          if (n.id === 'rn-captcha-root' || isCaptchaNode(n)) return;
-          hide(n);
-        });
-      });
-    });
-    mo.observe(document.body, { childList: true });
-  } catch(e){ post({ type:'log', level:'boot', text:'MutationObserver unavailable: ' + e }); }
 
   function ensureSDK(cb, triesLeft){
     if (window.initAliyunCaptcha) { cb(); return; }
@@ -112,18 +115,40 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
     setTimeout(function(){ ensureSDK(cb, triesLeft - 1); }, 400);
   }
 
+  /* Truthful popup probe: search captcha-ish nodes OUTSIDE our own root,
+   * skip the always-present error tip, report real rect sizes — and if a
+   * candidate is invisible, log its ancestry display chain (diagnoses any
+   * future hiding bug instantly). */
+  function probePopup(){
+    try {
+      var rootEl = document.getElementById('rn-captcha-root');
+      var nodes = document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[class*="aliyun" i]');
+      var sdkNodes = 0;
+      for (var i = 0; i < nodes.length; i++) {
+        var n = nodes[i];
+        if (rootEl && rootEl.contains(n)) continue;
+        if (n.id === 'aliyunCaptcha-common-errorTip') continue;
+        sdkNodes += 1;
+        var r = n.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          return { found: true, visible: true, w: Math.round(r.width), h: Math.round(r.height) };
+        }
+        var chain = [];
+        var p = n;
+        while (p && p !== document.body) {
+          chain.push((p.id ? '#' + p.id : '') + ':' + getComputedStyle(p).display);
+          p = p.parentElement;
+        }
+        post({ type:'log', level:'probe', text:'hidden sdk node ancestry: ' + chain.join(' < ').slice(0, 400) });
+      }
+      return { found: sdkNodes > 0, visible: false, w: 0, h: 0 };
+    } catch(e){ return { found: false, visible: false, w: 0, h: 0 }; }
+  }
+
   function verifyPopup(){
     setTimeout(function(){
-      try {
-        var el = document.getElementById('rn-captcha-element');
-        var panel = document.querySelector('[id*="captcha" i], [class*="captcha" i], [class*="aliyun" i]');
-        var popupVisible = false;
-        if (panel && panel !== el) {
-          var r = panel.getBoundingClientRect();
-          popupVisible = r.width > 0 && r.height > 0;
-        }
-        post({ type:'popup_state', panelFound: !!(panel || (el && el.childElementCount > 0)), popupVisible: popupVisible });
-      } catch(e){}
+      var s = probePopup();
+      post({ type:'popup_state', panelFound: s.found, popupVisible: s.visible, width: s.w, height: s.h });
     }, 1500);
   }
 
@@ -140,13 +165,18 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
 
   function boot(){
     hideSiteUI();
+    /* Fixed 0×0 root, overflow visible — popup content anchored inside still
+     * renders on screen. Trigger gets a REAL 1×1 layout box (fixed, invisible)
+     * instead of display:none — display:none elements have no layout box, and
+     * an SDK anchoring against the button would compute a degenerate rect. */
     var root = document.createElement('div');
     root.id = 'rn-captcha-root';
+    root.style.cssText = 'position:fixed;left:0;bottom:0;width:0;height:0;overflow:visible;z-index:2147483000;';
     var el = document.createElement('div');
     el.id = 'rn-captcha-element';
     var btn = document.createElement('button');
     btn.id = 'rn-captcha-trigger';
-    btn.style.display = 'none';
+    btn.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0;';
     root.appendChild(el);
     root.appendChild(btn);
     document.body.appendChild(root);
