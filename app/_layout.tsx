@@ -96,9 +96,15 @@ function RootNavigator() {
   useEffect(() => {
     if (isLoading || forceStop) return;
 
+    // Wait for segments to be available (router ready)
+    if (!segments || segments.length === 0) {
+      console.log('[layout] segments not ready yet, waiting...');
+      return;
+    }
+
     const inAuthGroup = segments[0] === '(auth)';
 
-    console.log('[layout] routing — authGroup:', inAuthGroup, '| authenticated:', isAuthenticated);
+    console.log('[layout] routing — authGroup:', inAuthGroup, '| authenticated:', isAuthenticated, '| segments:', JSON.stringify(segments));
 
     if (!isAuthenticated && !inAuthGroup) {
       console.log('[layout] → redirect to /(auth)/login');
@@ -106,6 +112,12 @@ function RootNavigator() {
     } else if (isAuthenticated && inAuthGroup) {
       console.log('[layout] → redirect to /(chat)');
       router.replace('/(chat)');
+    } else if (isAuthenticated && !inAuthGroup) {
+      // Already authenticated and not on auth screen — make sure we're on a valid route
+      console.log('[layout] already authenticated, staying on current route');
+    } else {
+      // Not authenticated and on auth screen — stay
+      console.log('[layout] not authenticated, staying on auth screen');
     }
   }, [isLoading, isAuthenticated, segments, router, forceStop]);
 
