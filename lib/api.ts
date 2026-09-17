@@ -79,9 +79,10 @@ async function request<T>(
     auth?: boolean;
     headers?: Record<string, string>;
     baseUrl?: string;
+    timeoutMs?: number;
   } = {},
 ): Promise<T> {
-  const { method = 'GET', body, auth = false, headers = {}, baseUrl } = options;
+  const { method = 'GET', body, auth = false, headers = {}, baseUrl, timeoutMs = 10000 } = options;
   const base = baseUrl || CHAT_BASE;
 
   const finalHeaders: Record<string, string> = {
@@ -94,22 +95,36 @@ async function request<T>(
     if (token) finalHeaders['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(`${base}${path}`, {
-    method,
-    headers: finalHeaders,
-    body: body ? JSON.stringify(body) : undefined,
-  });
+  // Add timeout — prevents the app from hanging forever if z.ai is slow
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
-  const text = await res.text();
-  let data: unknown;
-  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  try {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: finalHeaders,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: controller.signal,
+    });
 
-  if (!res.ok) {
-    const rawMsg = (data as { detail?: string })?.detail || `HTTP ${res.status}`;
-    throw new Error(translateError(rawMsg));
+    const text = await res.text();
+    let data: unknown;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+
+    if (!res.ok) {
+      const rawMsg = (data as { detail?: string })?.detail || `HTTP ${res.status}`;
+      throw new Error(translateError(rawMsg));
+    }
+
+    return data as T;
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Request timed out. Check your network connection.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  return data as T;
 }
 
 function translateError(msg: string): string {

@@ -44,25 +44,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const storedMethod = await api.getAuthMethod();
 
       if (storedMethod === 'api_key') {
-        // API key mode — the "token" IS the API key
         const storedKey = await api.getToken();
         if (storedKey) {
           setApiKey(storedKey);
           setToken(storedKey);
           setAuthMethodState('api_key');
-          // Don't fetch session from chat.z.ai — API key doesn't work there
-          // Create a mock user
           setUser({
-            id: 'api_key_user',
-            email: '',
-            name: 'API Key User',
-            role: 'user',
-            profile_image_url: '/user.png',
-            idp: 'api_key',
-            phone_num: null,
-            token: storedKey,
-            token_type: 'Bearer',
-            expires_at: null,
+            id: 'api_key_user', email: '', name: 'API Key User',
+            role: 'user', profile_image_url: '/user.png', idp: 'api_key',
+            phone_num: null, token: storedKey, token_type: 'Bearer', expires_at: null,
             permissions: {
               workspace: { models: true, knowledge: true, prompts: true, tools: true },
               sharing: { public_models: false, public_knowledge: false, public_prompts: false, public_tools: false },
@@ -74,7 +64,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // Guest or email mode — validate via chat.z.ai
+      // Email mode — validate the stored token via chat.z.ai
       const storedToken = await api.getToken();
       if (storedToken) {
         try {
@@ -85,21 +75,32 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             setAuthMethodState(session.role === 'guest' ? 'guest' : 'email');
             return;
           }
-        } catch {}
+        } catch (err) {
+          // Token is invalid/expired — clear it and fall through to guest
+          console.log('[session] stored token invalid, falling back to guest:', err instanceof Error ? err.message : err);
+          await api.storeToken(null);
+          await api.storeAuthMethod(null);
+        }
       }
 
-      // Fall back to guest session
-      const guest = await api.getSession();
-      if (guest && guest.token) {
-        await api.storeToken(guest.token);
-        await api.storeAuthMethod('guest');
-        setUser(guest);
-        setToken(guest.token);
-        setAuthMethodState('guest');
+      // Fall back to guest session (with timeout — won't hang)
+      try {
+        const guest = await api.getSession();
+        if (guest && guest.token) {
+          await api.storeToken(guest.token);
+          await api.storeAuthMethod('guest');
+          setUser(guest);
+          setToken(guest.token);
+          setAuthMethodState('guest');
+        }
+      } catch (err) {
+        // Even guest failed — show error state, don't hang forever
+        console.error('[session] guest session failed:', err);
       }
     } catch (err) {
       console.error('[session] boot failed:', err);
     } finally {
+      // ALWAYS set isLoading to false — never hang
       setIsLoading(false);
     }
   };
@@ -159,10 +160,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   };
 
   const refresh = async () => {
-    if (authMethod === 'api_key') return;
-    const session = await api.getSession();
-    setUser(session);
-    setToken(session.token);
+    try {
+      if (authMethod === 'api_key') return;
+      const session = await api.getSession();
+      if (session && session.token) {
+        setUser(session);
+        setToken(session.token);
+        setAuthMethodState(session.role === 'guest' ? 'guest' : 'email');
+      }
+    } catch (err) {
+      // If refresh fails (token invalid), fall back to re-boot
+      console.error('[session] refresh failed, re-booting:', err);
+      await boot();
+    }
   };
 
   const value: SessionContextValue = {
