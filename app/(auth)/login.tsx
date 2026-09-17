@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import { useState } from 'react';
 import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -6,8 +7,9 @@ import { Button, Checkbox, ControlField, Label } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
-import { CaptchaWebView } from '@/components/CaptchaWebView';
+import { CaptchaBottomSheet } from '@/components/CaptchaWebView';
 import { ScreenContainer } from '@/components/ScreenContainer';
+import type { BottomSheetMethods } from '@expo/ui/community/bottom-sheet';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -28,11 +30,10 @@ export default function LoginScreen() {
   const [remember, setRemember] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [captchaVisible, setCaptchaVisible] = useState(false);
+  const captchaRef = useRef<BottomSheetMethods>(null);
 
   // Captcha solved → IMMEDIATELY send signin (zero delay, token expires fast)
   const handleCaptcha = async (token: string | null) => {
-    setCaptchaVisible(false);
     if (!token) {
       setLoading(false);
       return;
@@ -52,7 +53,7 @@ export default function LoginScreen() {
       const msg = err instanceof Error ? err.message : 'Sign in failed';
       if (msg.toLowerCase().includes('captcha')) {
         // Token expired — re-open captcha for another try
-        setCaptchaVisible(true);
+        captchaRef.current?.present();
       } else {
         setError(msg);
       }
@@ -64,7 +65,7 @@ export default function LoginScreen() {
   // Tap "Sign in" → opens captcha, which on solve immediately sends the request
   const handleSignIn = () => {
     setError(null);
-    setCaptchaVisible(true);
+    captchaRef.current?.present();
   };
 
   const handleGuest = async () => {
@@ -216,7 +217,7 @@ export default function LoginScreen() {
         </View>
       </ScrollView>
 
-      <CaptchaWebView visible={captchaVisible} onClose={handleCaptcha} />
+      <CaptchaBottomSheet ref={captchaRef} onClose={handleCaptcha} />
     </ScreenContainer>
   );
 }

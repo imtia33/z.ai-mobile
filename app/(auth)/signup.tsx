@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
@@ -6,8 +6,9 @@ import { Button, Checkbox, ControlField, Label } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
-import { CaptchaWebView } from '@/components/CaptchaWebView';
+import { CaptchaBottomSheet } from '@/components/CaptchaWebView';
 import { ScreenContainer } from '@/components/ScreenContainer';
+import type { BottomSheetMethods } from '@expo/ui/community/bottom-sheet';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -29,11 +30,10 @@ export default function SignupScreen() {
   const [agreeTerms, setAgreeTerms] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [captchaVisible, setCaptchaVisible] = useState(false);
+  const captchaRef = useRef<BottomSheetMethods>(null);
 
   // Captcha solved → IMMEDIATELY send signup (zero delay, token expires fast)
   const handleCaptcha = async (token: string | null) => {
-    setCaptchaVisible(false);
     if (!token) {
       setLoading(false);
       return;
@@ -50,7 +50,7 @@ export default function SignupScreen() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign up failed';
       if (msg.toLowerCase().includes('captcha')) {
-        setCaptchaVisible(true);
+        captchaRef.current?.present();
       } else {
         setError(msg);
       }
@@ -62,7 +62,7 @@ export default function SignupScreen() {
   // Tap "Create account" → opens captcha, on solve immediately sends the request
   const handleSignUp = () => {
     setError(null);
-    setCaptchaVisible(true);
+    captchaRef.current?.present();
   };
 
   const handleOAuth = async (provider: 'google' | 'github') => {
@@ -185,7 +185,7 @@ export default function SignupScreen() {
         </View>
       </ScrollView>
 
-      <CaptchaWebView visible={captchaVisible} onClose={handleCaptcha} />
+      <CaptchaBottomSheet ref={captchaRef} onClose={handleCaptcha} />
     </ScreenContainer>
   );
 }

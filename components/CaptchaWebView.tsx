@@ -1,25 +1,21 @@
 /**
- * Aliyun CAPTCHA WebView — exact replica of z.ai's auth page captcha.
+ * CaptchaWebView — Aliyun captcha in an @expo/ui BottomSheet.
  *
- * Source: _page-D0ub1gMA.js (z.ai's auth page chunk, captured live)
+ * Per Rule 4.5: ALWAYS use @expo/ui BottomSheet, NEVER HeroUI.
  *
- * z.ai's exact init:
- *   window.AliyunCaptchaConfig = { region, prefix }
- *   → dynamically load AliyunCaptcha.js via <script>
- *   → window.initAliyunCaptcha({
- *       SceneId: '36qgs6xb', mode: 'embed', element: '#captcha-element',
- *       slideStyle: { width: max(elementWidth, 320), height: 40 },
- *       captchaLogoImg, upLang, rem: scaleFactor, timeout: 10000,
- *       success(R) { R = base64 JSON string = captcha_verify_param },
- *       fail(R) { ... },
- *       onError(R) { ... },
- *       onClose() { ... },
- *       getInstance(instance) { ... }
- *     })
+ * The captcha WebView sits inside a native bottom sheet (SwiftUI on iOS,
+ * Material3 on Android). Sleek, native gestures, system-backed.
  */
-import { useState, useCallback } from 'react';
-import { View, Modal, ActivityIndicator, Text, useColorScheme } from 'react-native';
+import { useRef, useCallback } from 'react';
+import { View, Text, useColorScheme } from 'react-native';
 import { WebView } from 'react-native-webview';
+import {
+  BottomSheetModal,
+  BottomSheetView,
+  type BottomSheetMethods,
+} from '@expo/ui/community/bottom-sheet';
+
+// ─── Captcha config (from z.ai's auth page _page-D0ub1gMA.js) ───────────
 
 const CAPTCHA_CONFIG = {
   REGION: 'sgp',
@@ -28,7 +24,8 @@ const CAPTCHA_CONFIG = {
   MODE: 'embed',
 };
 
-// Exact replica of z.ai's auth page captcha HTML
+// ─── Captcha HTML (exact replica of z.ai's auth page) ───────────────────
+
 const CAPTCHA_HTML = `
 <!DOCTYPE html>
 <html>
@@ -38,9 +35,9 @@ const CAPTCHA_HTML = `
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body {
       font-family: -apple-system, sans-serif;
-      background: #0a0a0c;
+      background: transparent;
       color: #fff;
-      padding: 24px;
+      padding: 16px;
       min-height: 100vh;
       display: flex;
       flex-direction: column;
@@ -48,18 +45,18 @@ const CAPTCHA_HTML = `
       justify-content: center;
     }
     #captcha-element {
-      margin: 16px 0;
+      margin: 8px 0;
       width: 100%;
       max-width: 320px;
     }
     #status {
-      font-size: 14px;
+      font-size: 13px;
       color: #888;
-      margin-top: 16px;
+      margin-top: 12px;
       text-align: center;
     }
     #err {
-      font-size: 13px;
+      font-size: 12px;
       color: #ef4444;
       margin-top: 8px;
       text-align: center;
@@ -67,7 +64,6 @@ const CAPTCHA_HTML = `
     }
   </style>
   <script>
-    // Must set AliyunCaptchaConfig BEFORE the SDK script loads
     window.AliyunCaptchaConfig = {
       region: '${CAPTCHA_CONFIG.REGION}',
       prefix: '${CAPTCHA_CONFIG.PREFIX}',
@@ -78,119 +74,69 @@ const CAPTCHA_HTML = `
   <div id="captcha-element"></div>
   <div id="status">Loading captcha...</div>
   <div id="err"></div>
-
   <script>
-    function setStatus(msg) {
-      document.getElementById('status').textContent = msg;
-    }
-    function showError(msg) {
-      var el = document.getElementById('err');
-      el.textContent = msg;
-      el.style.display = 'block';
-    }
+    function setStatus(msg) { document.getElementById('status').textContent = msg; }
+    function showError(msg) { var el = document.getElementById('err'); el.textContent = msg; el.style.display = 'block'; }
 
-    // z.ai loads the SDK dynamically (not in <head>), then inits on onload
     function loadAndInitCaptcha() {
       var script = document.createElement('script');
       script.src = 'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js';
-      script.onload = function() {
-        initCaptcha();
-      };
-      script.onerror = function() {
-        showError('Captcha SDK failed to load. Check your network.');
-        setStatus('');
-      };
+      script.onload = function() { initCaptcha(); };
+      script.onerror = function() { showError('Captcha SDK failed to load.'); setStatus(''); };
       document.head.appendChild(script);
     }
 
     function initCaptcha() {
       if (typeof window.initAliyunCaptcha !== 'function') {
-        setStatus('Waiting for captcha SDK...');
         setTimeout(initCaptcha, 200);
         return;
       }
-
-      // Calculate scale factor for small screens (z.ai's exact logic)
       var element = document.getElementById('captcha-element');
       var elementWidth = element.offsetWidth;
       var viewportWidth = window.innerWidth;
       var minWidth = 320;
       var rem = 1;
-      if (viewportWidth <= minWidth) {
-        rem = Math.floor(viewportWidth / minWidth * 100) / 100;
-      }
+      if (viewportWidth <= minWidth) rem = Math.floor(viewportWidth / minWidth * 100) / 100;
 
       try {
         window.initAliyunCaptcha({
           SceneId: '${CAPTCHA_CONFIG.SCENE_ID}',
           mode: '${CAPTCHA_CONFIG.MODE}',
           element: '#captcha-element',
-          slideStyle: {
-            width: Math.max(elementWidth, minWidth),
-            height: 40
-          },
+          slideStyle: { width: Math.max(elementWidth, minWidth), height: 40 },
           captchaLogoImg: 'https://z-cdn.chatglm.cn/z-ai/static/logo.svg',
-          upLang: {
-            'en': {
-              'LOADING': 'Loading...',
-              'SLIDE_TITLE': 'Slide to verify',
-              'SLIDE_SUCCESS': 'Verified!',
-              'SLIDE_FAIL': 'Failed — try again',
-              'BUTTON_TEXT': 'Submit',
-              'NETWORK_ERROR': 'Network error, please retry',
-              'RETRY': 'Retry'
-            }
-          },
+          upLang: { 'en': {
+            'LOADING': 'Loading...', 'SLIDE_TITLE': 'Slide to verify',
+            'SLIDE_SUCCESS': 'Verified!', 'SLIDE_FAIL': 'Failed — try again',
+            'BUTTON_TEXT': 'Submit', 'NETWORK_ERROR': 'Network error', 'RETRY': 'Retry'
+          }},
           rem: rem,
           timeout: 10000,
-          // Exact success callback from z.ai's auth page:
-          // R = the base64 captcha_verify_param string
           success: function(R) {
-            console.log('Captcha solved! Param:', R);
             setStatus('Verified!');
-            window.ReactNativeWebView.postMessage(JSON.stringify({
-              type: 'success',
-              captcha_verify_param: R
-            }));
+            window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'success', captcha_verify_param: R }));
           },
-          fail: function(R) {
-            console.log('Captcha failed:', R);
-            showError('Verification failed. Please try again.');
-            setStatus('Please try again');
-          },
-          onError: function(R) {
-            console.error('Captcha error:', R);
-            showError('Captcha error. Please retry.');
-          },
-          onClose: function() {
-            window.ReactNativeWebView.postMessage(JSON.stringify({
-              type: 'close'
-            }));
-          },
-          getInstance: function(instance) {
-            setStatus('Slide to verify');
-          }
+          fail: function(R) { showError('Verification failed. Try again.'); setStatus('Please try again'); },
+          onError: function(R) { showError('Captcha error. Please retry.'); },
+          onClose: function() { window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'close' })); },
+          getInstance: function(instance) { setStatus('Slide to verify'); }
         });
-      } catch(e) {
-        showError('Captcha init error: ' + e.message);
-      }
+      } catch(e) { showError('Init error: ' + e.message); }
     }
-
-    // Start loading
     loadAndInitCaptcha();
   </script>
 </body>
 </html>
 `;
 
-export function CaptchaWebView({
-  visible,
+// ─── Component ──────────────────────────────────────────────────────────
+
+export function CaptchaBottomSheet({
   onClose,
 }: {
-  visible: boolean;
   onClose: (token: string | null) => void;
 }) {
-  const [loading, setLoading] = useState(true);
+  const sheetRef = useRef<BottomSheetMethods>(null);
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
 
@@ -199,43 +145,49 @@ export function CaptchaWebView({
       try {
         const data = JSON.parse(event.nativeEvent.data);
         if (data.type === 'success' && data.captcha_verify_param) {
+          sheetRef.current?.close();
           onClose(data.captcha_verify_param);
         } else if (data.type === 'close') {
+          sheetRef.current?.close();
           onClose(null);
         }
-      } catch {
-        // ignore parse errors
-      }
+      } catch {}
     },
     [onClose],
   );
 
   return (
-    <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={() => onClose(null)}>
-      <View style={{ flex: 1, backgroundColor: isDark ? '#0a0a0c' : '#fff' }}>
-        <View style={{ paddingTop: 60, paddingHorizontal: 24, paddingBottom: 12 }}>
-          <Text style={{ color: isDark ? '#f5f5f7' : '#0a0a0c', fontSize: 18, fontWeight: '700' }}>
+    <BottomSheetModal
+      ref={sheetRef}
+      snapPoints={['60%']}
+      enablePanDownToClose={true}
+      onClose={() => onClose(null)}
+      backgroundStyle={{ backgroundColor: isDark ? '#1a1a1f' : '#fff' }}
+    >
+      <BottomSheetView style={{ flex: 1 }}>
+        {/* Header */}
+        <View style={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 12 }}>
+          <Text style={{ color: isDark ? '#f5f5f7' : '#0a0a0c', fontSize: 17, fontWeight: '700' }}>
             Verify you're human
           </Text>
-          <Text style={{ color: isDark ? '#9aa' : '#666', fontSize: 13, marginTop: 4 }}>
-            Complete the captcha to continue
+          <Text style={{ color: isDark ? '#9aa' : '#666', fontSize: 13, marginTop: 2 }}>
+            Slide to complete the puzzle
           </Text>
         </View>
-        {loading && (
-          <View style={{ padding: 20, alignItems: 'center' }}>
-            <ActivityIndicator size="small" color="#0d9fff" />
-          </View>
-        )}
-        <WebView
-          source={{ html: CAPTCHA_HTML, baseUrl: 'https://chat.z.ai' }}
-          onMessage={handleMessage}
-          onLoad={() => setLoading(false)}
-          style={{ flex: 1, backgroundColor: isDark ? '#0a0a0c' : '#fff' }}
-          javaScriptEnabled
-          domStorageEnabled
-          originWhitelist={['*']}
-        />
-      </View>
-    </Modal>
+
+        {/* Captcha WebView */}
+        <View style={{ flex: 1, backgroundColor: isDark ? '#1a1a1f' : '#fff' }}>
+          <WebView
+            source={{ html: CAPTCHA_HTML, baseUrl: 'https://chat.z.ai' }}
+            onMessage={handleMessage}
+            style={{ flex: 1, backgroundColor: 'transparent' }}
+            javaScriptEnabled
+            domStorageEnabled
+            originWhitelist={['*']}
+            scrollEnabled={false}
+          />
+        </View>
+      </BottomSheetView>
+    </BottomSheetModal>
   );
 }
