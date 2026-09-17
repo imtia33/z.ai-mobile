@@ -26,18 +26,23 @@ export default function LoginScreen() {
 
   // Called when the auth WebView closes (success or cancel)
   const handleAuthClose = async (success: boolean) => {
+    console.log('[login] handleAuthClose — success:', success);
     if (success) {
       // Token was stored by the WebView — refresh the session
       setLoading(true);
+      console.log('[login] refreshing session...');
       try {
         await refresh();
+        console.log('[login] refresh done — redirecting to /');
         router.replace('/');
       } catch (err) {
+        console.error('[login] refresh failed:', err);
         setError('Login succeeded but session refresh failed. Please restart the app.');
       } finally {
         setLoading(false);
       }
     } else {
+      console.log('[login] auth cancelled by user');
       setLoading(false);
     }
   };

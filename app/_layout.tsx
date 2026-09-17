@@ -77,11 +77,17 @@ function RootNavigator() {
   const router = useRouter();
   const [forceStop, setForceStop] = useState(false);
 
+  // Debug logging
+  useEffect(() => {
+    console.log('[layout] isLoading:', isLoading, '| isAuthenticated:', isAuthenticated, '| segments:', segments[0]);
+  }, [isLoading, isAuthenticated, segments]);
+
   // Hard timeout — if loading takes more than 15s, force-stop
   useEffect(() => {
     if (!isLoading) return;
+    console.log('[layout] loading started — 15s timeout armed');
     const timer = setTimeout(() => {
-      console.warn('[session] loading timeout — force stopping');
+      console.warn('[layout] LOADING TIMEOUT — force stopping');
       setForceStop(true);
     }, 15000);
     return () => clearTimeout(timer);
@@ -92,9 +98,13 @@ function RootNavigator() {
 
     const inAuthGroup = segments[0] === '(auth)';
 
+    console.log('[layout] routing — authGroup:', inAuthGroup, '| authenticated:', isAuthenticated);
+
     if (!isAuthenticated && !inAuthGroup) {
+      console.log('[layout] → redirect to /(auth)/login');
       router.replace('/(auth)/login');
     } else if (isAuthenticated && inAuthGroup) {
+      console.log('[layout] → redirect to /(chat)');
       router.replace('/(chat)');
     }
   }, [isLoading, isAuthenticated, segments, router, forceStop]);

@@ -1,9 +1,6 @@
 /**
  * Session provider — manages auth state + token persistence.
- * Supports 3 auth methods:
- * 1. Guest (no login, temporary chats)
- * 2. API key (z.ai developer key, persistent, no captcha)
- * 3. Email/password (requires captcha)
+ * Comprehensive debug logging for every step.
  */
 
 import {
@@ -13,7 +10,12 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { Platform } from 'react-native';
 import { api, type SessionUser, type AuthMethod } from './api';
+
+function log(msg: string, data?: unknown) {
+  console.log(`[session] ${msg}`, data !== undefined ? data : '');
+}
 
 type SessionContextValue = {
   user: SessionUser | null;
@@ -40,101 +42,123 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [isLoading, setIsLoading] = useState(true);
 
   const boot = async () => {
-    try {
-      const storedMethod = await api.getAuthMethod();
+    log('boot() START');
 
-      if (storedMethod === 'api_key') {
-        const storedKey = await api.getToken();
-        if (storedKey) {
-          setApiKey(storedKey);
-          setToken(storedKey);
-          setAuthMethodState('api_key');
-          setUser({
-            id: 'api_key_user', email: '', name: 'API Key User',
-            role: 'user', profile_image_url: '/user.png', idp: 'api_key',
-            phone_num: null, token: storedKey, token_type: 'Bearer', expires_at: null,
-            permissions: {
-              workspace: { models: true, knowledge: true, prompts: true, tools: true },
-              sharing: { public_models: false, public_knowledge: false, public_prompts: false, public_tools: false },
-              chat: { temporary: false, temporary_enforced: false },
-              features: { direct_tool_servers: true, web_search: true, image_generation: true, code_interpreter: true },
-            },
-          });
-          return;
-        }
+    try {
+      // Step 1: Check stored auth method
+      const storedMethod = await api.getAuthMethod();
+      log('storedMethod:', storedMethod);
+
+      // Step 2: Get stored token
+      const storedToken = await api.getToken();
+      log('storedToken:', storedToken ? `${storedToken.substring(0, 30)}... (len=${storedToken.length})` : 'null');
+
+      if (storedMethod === 'api_key' && storedToken) {
+        log('API key mode — skipping server validation');
+        setApiKey(storedToken);
+        setToken(storedToken);
+        setAuthMethodState('api_key');
+        setUser({
+          id: 'api_key_user', email: '', name: 'API Key User',
+          role: 'user', profile_image_url: '/user.png', idp: 'api_key',
+          phone_num: null, token: storedToken, token_type: 'Bearer', expires_at: null,
+          permissions: {
+            workspace: { models: true, knowledge: true, prompts: true, tools: true },
+            sharing: { public_models: false, public_knowledge: false, public_prompts: false, public_tools: false },
+            chat: { temporary: false, temporary_enforced: false },
+            features: { direct_tool_servers: true, web_search: true, image_generation: true, code_interpreter: true },
+          },
+        });
+        log('boot() DONE — API key user');
+        return;
       }
 
-      // Email mode — validate the stored token via chat.z.ai
-      const storedToken = await api.getToken();
+      // Step 3: If we have a stored token, validate it
       if (storedToken) {
+        log('Validating stored token via GET /api/v1/auths/ ...');
         try {
           const session = await api.getSession();
+          log('getSession() response:', session ? `role=${session.role} name=${session.name} token=${session.token?.substring(0, 20)}...` : 'null');
+
           if (session && session.token) {
             setUser(session);
             setToken(session.token);
-            setAuthMethodState(session.role === 'guest' ? 'guest' : 'email');
+            const method = session.role === 'guest' ? 'guest' : 'email';
+            setAuthMethodState(method);
+            log(`boot() DONE — authenticated as ${method} (role=${session.role})`);
             return;
+          } else {
+            log('getSession() returned no token — falling through');
           }
         } catch (err) {
-          // Token is invalid/expired — clear it and fall through to guest
-          console.log('[session] stored token invalid, falling back to guest:', err instanceof Error ? err.message : err);
+          log('getSession() FAILED:', err instanceof Error ? err.message : String(err));
+          log('Clearing stored token + auth_method...');
           await api.storeToken(null);
           await api.storeAuthMethod(null);
         }
+      } else {
+        log('No stored token — skipping validation');
       }
 
-      // Fall back to guest session (with timeout — won't hang)
+      // Step 4: Fall back to guest session
+      log('Falling back to guest session...');
       try {
         const guest = await api.getSession();
+        log('Guest session:', guest ? `role=${guest.role} token=${guest.token?.substring(0, 20)}...` : 'null');
+
         if (guest && guest.token) {
           await api.storeToken(guest.token);
           await api.storeAuthMethod('guest');
           setUser(guest);
           setToken(guest.token);
           setAuthMethodState('guest');
+          log('boot() DONE — guest session');
+        } else {
+          log('boot() DONE — no session (guest failed)');
         }
       } catch (err) {
-        // Even guest failed — show error state, don't hang forever
-        console.error('[session] guest session failed:', err);
+        log('Guest session FAILED:', err instanceof Error ? err.message : String(err));
+        log('boot() DONE — no session (network error?)');
       }
     } catch (err) {
-      console.error('[session] boot failed:', err);
+      log('boot() ERROR:', err instanceof Error ? err.message : String(err));
     } finally {
-      // ALWAYS set isLoading to false — never hang
+      log('Setting isLoading = false');
       setIsLoading(false);
     }
   };
 
-  useEffect(() => { boot(); }, []);
+  useEffect(() => {
+    log('SessionProvider mounted — calling boot()');
+    boot();
+  }, []);
 
   const signInWithToken = async (newToken: string, method: AuthMethod = 'email') => {
+    log('signInWithToken() — method:', method, 'token len:', newToken.length);
     await api.storeToken(newToken);
     await api.storeAuthMethod(method);
+    log('Token + method stored, calling getSession()...');
     const session = await api.getSession();
+    log('getSession() response:', session ? `role=${session.role}` : 'null');
     setUser(session);
     setToken(session.token);
     setAuthMethodState(method);
+    log('signInWithToken() DONE');
   };
 
   const signInWithApiKey = async (key: string): Promise<boolean> => {
+    log('signInWithApiKey()');
     const valid = await api.verifyApiKey(key);
-    if (!valid) return false;
+    if (!valid) { log('API key invalid'); return false; }
     await api.storeToken(key);
     await api.storeAuthMethod('api_key');
     setApiKey(key);
     setToken(key);
     setAuthMethodState('api_key');
     setUser({
-      id: 'api_key_user',
-      email: '',
-      name: 'API Key User',
-      role: 'user',
-      profile_image_url: '/user.png',
-      idp: 'api_key',
-      phone_num: null,
-      token: key,
-      token_type: 'Bearer',
-      expires_at: null,
+      id: 'api_key_user', email: '', name: 'API Key User',
+      role: 'user', profile_image_url: '/user.png', idp: 'api_key',
+      phone_num: null, token: key, token_type: 'Bearer', expires_at: null,
       permissions: {
         workspace: { models: true, knowledge: true, prompts: true, tools: true },
         sharing: { public_models: false, public_knowledge: false, public_prompts: false, public_tools: false },
@@ -142,12 +166,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         features: { direct_tool_servers: true, web_search: true, image_generation: true, code_interpreter: true },
       },
     });
+    log('signInWithApiKey() DONE');
     return true;
   };
 
   const signOut = async () => {
+    log('signOut()');
     if (authMethod !== 'api_key') {
-      try { await api.signout(); } catch {}
+      try { await api.signout(); } catch { log('signout() API call failed (ignored)'); }
     }
     await api.storeToken(null);
     await api.storeAuthMethod(null);
@@ -155,22 +181,33 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setToken(null);
     setApiKey(null);
     setAuthMethodState(null);
+    log('signOut() — cleared, re-booting...');
     setIsLoading(true);
     await boot();
   };
 
   const refresh = async () => {
+    log('refresh() START');
     try {
-      if (authMethod === 'api_key') return;
+      if (authMethod === 'api_key') {
+        log('refresh() — API key mode, skipping');
+        return;
+      }
+      log('refresh() — calling getSession()...');
       const session = await api.getSession();
+      log('refresh() — getSession() response:', session ? `role=${session.role} token=${session.token?.substring(0, 20)}...` : 'null');
       if (session && session.token) {
         setUser(session);
         setToken(session.token);
         setAuthMethodState(session.role === 'guest' ? 'guest' : 'email');
+        log('refresh() DONE — session updated');
+      } else {
+        log('refresh() — no session in response, re-booting...');
+        await boot();
       }
     } catch (err) {
-      // If refresh fails (token invalid), fall back to re-boot
-      console.error('[session] refresh failed, re-booting:', err);
+      log('refresh() FAILED:', err instanceof Error ? err.message : String(err));
+      log('refresh() — re-booting...');
       await boot();
     }
   };
