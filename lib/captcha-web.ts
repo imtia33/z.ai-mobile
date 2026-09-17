@@ -1,5 +1,5 @@
 /**
- * Shared injected scripts for the Aliyun CAPTCHA WebView pages (R1 §14).
+ * Shared injected scripts for the Aliyun CAPTCHA WebViews (R1 §14).
  *
  * Used by BOTH consumers:
  *   - CaptchaModal      (visible challenge — autoShow: true, the web's
@@ -9,35 +9,66 @@
  *                        mirroring the web's `oc = await BN()` pre-send fetch,
  *                        R1 §19.17)
  *
- * Strategy: load the REAL https://chat.z.ai/ page (SceneId didk33e0 is bound
- * to that exact origin — genuine host, cookies, storage; a raw-HTML page with
- * a baseUrl imitation failed invisibly on device). BRIDGE_JS installs a
- * console/error bridge BEFORE content loads so in-page failures always reach
- * Metro logs. BOOTSTRAP_JS hides the site UI, ensures the SDK, creates unique
- * #rn-captcha-* containers and inits the SDK with the bundle's chat config.
+ * DEVICE-VERIFIED ROOT CAUSES (Metro log: panelFound=true visible=false 0x0,
+ * instance.show() called → silence, no popup DOM ever created):
+ *
+ *   1. The web NEVER calls instance.show(). Decoded from the real z.ai bundle:
+ *      `BN = async () => { ...; await ohe(); return new Promise((t,e) => {
+ *      J2 = {resolve:t, reject:e}; OU(); }) }` where `OU()` is literally
+ *      `document.getElementById("chat-captcha-trigger").click()`. The popup
+ *      opens from a real CLICK on a hidden 1×1 <button>. instance.show()
+ *      silently no-ops in this SDK build — our old trigger was wrong.
+ *   2. The web sets `window.AliyunCaptchaConfig = { region, prefix }` BEFORE
+ *      injecting AliyunCaptcha.js; the loader reads that global (init-params
+ *      are fallbacks). We now set it in BRIDGE_JS, before any script loads.
+ *   3. The web re-initialises the SDK BEFORE EVERY send (BN() nulls the cached
+ *      init promise and re-runs initAliyunCaptcha), then clicks the button.
+ *      We mirror that per-mint re-init.
+ *   4. The web uses EVENT callbacks (`success`/`fail`/`onError`), NOT
+ *      captchaVerifyCallback (that param only exists in the SDK's failover
+ *      path). `success` receives the captchaVerifyParam directly.
+ *   5. The site's own trigger elements are off-screen absolutes:
+ *      element `position:absolute;left:-99999px;width:0;height:0`, button
+ *      1×1 opacity:0 — so degenerate layout boxes are fine; the trigger
+ *      METHOD was the bug.
+ *   6. The 225KB AliyunCaptcha.js is a LOADER — the real popup/slider code is
+ *      fetched at runtime from obfuscated CDN endpoints. Any failure there is
+ *      silent, so BRIDGE_JS now hooks fetch/XHR + resource errors and forwards
+ *      console.log/info too (was warn/error only — SDK logs its failures at
+ *      info level).
  */
 
-/** Console bridge — warn/error + page errors + unhandled rejections. The
- * site's own console traffic is throttled (MAX_CONSOLE_FORWARDS per load);
- * our own typed events bypass the throttle.
- *
- * ALSO hides the site shell at document start via a CSS rule on the known
- * SPA roots — future nodes (the Aliyun popup appended to body later) are
- * NEVER touched. A previous MutationObserver-based hider was the device
- * bug: it display:none'd the SDK's generic popup wrapper → 0×0 panel →
- * blank modal with 'ready' status (device log: panelFound=true visible=false). */
+/** A real desktop/mobile Chrome UA — react-native-webview's Android default
+ * contains "; wv)" which is a classic bot signal for Aliyun's risk engine.
+ * Both the modal and the hidden engine use the SAME UA (one device, one
+ * browser — truthful). */
+export const CAPTCHA_USER_AGENT =
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
+
+/** Region/prefix for the chat scene (R1 §14). The z.ai bundle sets exactly
+ * this global before injecting the SDK — the loader overrides init-params
+ * with it. Host-agnostic in the real bundle (constant), so unconditional. */
+export const ALIYUN_CAPTCHA_CONFIG_GLOBAL_JS = `window.AliyunCaptchaConfig = { region: 'sgp', prefix: 'no8xfe' };`;
+
+/** Console + error + network bridge. Installs BEFORE content loads so every
+ * page failure reaches Metro logs. Forwards console.log/info/warn/error
+ * (capped), window error/unhandledrejection, RESOURCE load errors (script
+ * injection failures — the SDK lazy-loads its popup UI), and captcha-related
+ * fetch/XHR traffic with status codes. Also hides the site shell via a CSS
+ * rule on the SPA roots — nodes appended later (the popup!) are untouched. */
 export const BRIDGE_JS = `
 (function(){
   if (window.__rnBridgeInstalled) return;
   window.__rnBridgeInstalled = true;
+  ${ALIYUN_CAPTCHA_CONFIG_GLOBAL_JS}
   try {
     var st = document.createElement('style');
     st.id = 'rn-hide-site-style';
     st.textContent = '#__next, #root { display: none !important; }';
     (document.head || document.documentElement).appendChild(st);
   } catch(e){}
-  var forwarded = 0;
-  var MAX_FORWARDS = 30;
+  var forwarded = 0, netCount = 0;
+  var MAX_FORWARDS = 60, MAX_NET = 40;
   function post(m){ try { window.ReactNativeWebView.postMessage(JSON.stringify(m)); } catch(e){} }
   function text(a){
     if (a instanceof Error) return a.message || String(a);
@@ -52,29 +83,68 @@ export const BRIDGE_JS = `
       post({ type:'log', level: level, text: s.slice(0, 500) });
     } catch(e){}
   }
-  ['warn','error'].forEach(function(k){
+  ['log','info','warn','error'].forEach(function(k){
     var orig = console[k] ? console[k].bind(console) : function(){};
     console[k] = function(){ emit(k, arguments); try { orig.apply(null, arguments); } catch(e){} };
   });
   window.addEventListener('error', function(e){
+    if (e && e.target && e.target.tagName && /script|link|img/i.test(e.target.tagName)) {
+      post({ type:'log', level:'res', text:'resource failed: ' + String(e.target.src || e.target.href || '').slice(0, 180) });
+      return;
+    }
     post({ type:'log', level:'pageerror', text: String((e && e.message) || e).slice(0,500) });
-  });
+  }, true);
   window.addEventListener('unhandledrejection', function(e){
     var r = e && e.reason; emit('unhandled', [ (r && r.message) || r ]);
   });
+  function captchaUrl(u){ return /captcha|aliyun|alicdn|aliapp/i.test(String(u || '')); }
+  try {
+    var of = window.fetch;
+    if (of) {
+      window.fetch = function(input, init){
+        var url = (input && input.url) || String(input || '');
+        var p = of.apply(this, arguments);
+        if (captchaUrl(url) && netCount < MAX_NET) {
+          netCount += 1;
+          p.then(function(res){ post({ type:'log', level:'net', text:'fetch ' + res.status + ' ' + String(url).slice(0, 160) }); })
+           .catch(function(err){ post({ type:'log', level:'net', text:'fetch ERR ' + String((err && err.message) || err).slice(0, 100) + ' ' + String(url).slice(0, 160) }); });
+        }
+        return p;
+      };
+    }
+  } catch(e){}
+  try {
+    var oOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function(method, url){
+      try { this.__rnUrl = String(url || ''); } catch(e){}
+      return oOpen.apply(this, arguments);
+    };
+    var oSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function(){
+      var self = this;
+      try {
+        if (captchaUrl(self.__rnUrl) && netCount < MAX_NET) {
+          netCount += 1;
+          self.addEventListener('load', function(){ post({ type:'log', level:'net', text:'xhr ' + self.status + ' ' + String(self.__rnUrl).slice(0, 160) }); });
+          self.addEventListener('error', function(){ post({ type:'log', level:'net', text:'xhr ERR ' + String(self.__rnUrl).slice(0, 160) }); });
+        }
+      } catch(e){}
+      return oSend.apply(this, arguments);
+    };
+  } catch(e){}
   post({ type:'log', level:'bridge', text:'bridge installed @ ' + String(location.href).slice(0,120) });
 })();
 `;
 
 export interface BootstrapOptions {
-  /** true: open the popup right after getInstance (visible challenge flow).
-   *  false: only init — tokens are minted later via __rnCaptchaRequestToken. */
+  /** true: open the popup right after boot (visible challenge flow).
+   *  false: init only — tokens are minted later via __rnCaptchaRequestToken. */
   autoShow: boolean;
 }
 
-/** Bootstraps the captcha SDK on the real chat.z.ai page. Idempotent per
- * document load (__rnCaptchaBooted guard — SPA internal navigations re-inject
- * harmlessly). */
+/** Bootstraps the captcha SDK on the real chat.z.ai page — the same sequence
+ * as the web's BN(): ensure SDK → (re)init with the site's exact config →
+ * click the hidden trigger button. Idempotent per document load. */
 export function buildBootstrapJS(opts: BootstrapOptions): string {
   const autoShow = opts.autoShow ? 'true' : 'false';
   return `
@@ -89,15 +159,14 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
     var s = String(n.id || '') + ' ' + String(n.className || '');
     return /captcha|aliyun/i.test(s);
   }
-  function hide(el){ try { el.style.setProperty('display','none','important'); } catch(e){} }
-  /* ONE-SHOT hide of the site shell present at bootstrap time. NO
-   * MutationObserver — anything appended later (the Aliyun popup!) must stay
-   * visible. #__next/#root are already CSS-hidden from document start. */
+  /* ONE-SHOT hide of the site shell present at bootstrap time. The Aliyun
+   * popup appends itself to <body> AFTER this — never touched. */
   function hideSiteUI(){
     try {
       Array.prototype.slice.call(document.body.children).forEach(function(el){
-        if (el.id === 'rn-captcha-root' || isCaptchaNode(el)) return;
-        hide(el);
+        if (isCaptchaNode(el)) return;
+        el.setAttribute('data-rn-seen', '1');
+        try { el.style.setProperty('display','none','important'); } catch(e){}
       });
     } catch(e){}
   }
@@ -115,72 +184,101 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
     setTimeout(function(){ ensureSDK(cb, triesLeft - 1); }, 400);
   }
 
-  /* Truthful popup probe: search captcha-ish nodes OUTSIDE our own root,
-   * skip the always-present error tip, report real rect sizes — and if a
-   * candidate is invisible, log its ancestry display chain (diagnoses any
-   * future hiding bug instantly). */
+  /* Site-parity trigger elements: off-screen absolutes (the real web uses
+   * exactly this shape — element 0x0, button 1x1 opacity:0). */
+  function ensureElements(){
+    if (!document.getElementById('rn-captcha-element')) {
+      var el = document.createElement('div');
+      el.id = 'rn-captcha-element';
+      el.style.cssText = 'position:absolute;left:-99999px;top:-99999px;width:0;height:0;overflow:hidden;pointer-events:none;';
+      document.body.appendChild(el);
+    }
+    if (!document.getElementById('rn-captcha-trigger')) {
+      var btn = document.createElement('button');
+      btn.id = 'rn-captcha-trigger';
+      btn.type = 'button';
+      btn.setAttribute('aria-hidden', 'true');
+      btn.tabIndex = -1;
+      btn.style.cssText = 'position:absolute;left:-99999px;top:-99999px;width:1px;height:1px;opacity:0;';
+      document.body.appendChild(btn);
+    }
+  }
+
+  function triggerClick(){
+    try {
+      var b = document.getElementById('rn-captcha-trigger');
+      if (b) { b.click(); post({ type:'log', level:'boot', text:'trigger clicked (web-parity open)' }); return true; }
+      post({ type:'captcha_error', message:'trigger button missing' });
+    } catch(e){ post({ type:'captcha_error', message:'trigger click failed: ' + String((e && e.message) || e) }); }
+    return false;
+  }
+
+  /* ---- popup probe -------------------------------------------------
+   * The SDK's popup DOM ids are built at runtime, so detect candidates by
+   * behaviour: (a) top-level <body> children added after bootstrap,
+   * (b) captcha/aliyun-named nodes outside our containers (excluding the
+   * always-present error tip), (c) large fixed-position high-z-index
+   * elements (popup masks). Reports the error tip's text — the SDK's own
+   * error channel. */
   function probePopup(){
     try {
-      var rootEl = document.getElementById('rn-captcha-root');
-      var nodes = document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[class*="aliyun" i]');
-      var sdkNodes = 0;
-      for (var i = 0; i < nodes.length; i++) {
-        var n = nodes[i];
-        if (rootEl && rootEl.contains(n)) continue;
-        if (n.id === 'aliyunCaptcha-common-errorTip') continue;
-        sdkNodes += 1;
-        var r = n.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0) {
-          return { found: true, visible: true, w: Math.round(r.width), h: Math.round(r.height) };
-        }
-        var chain = [];
-        var p = n;
-        while (p && p !== document.body) {
-          chain.push((p.id ? '#' + p.id : '') + ':' + getComputedStyle(p).display);
-          p = p.parentElement;
-        }
-        post({ type:'log', level:'probe', text:'hidden sdk node ancestry: ' + chain.join(' < ').slice(0, 400) });
+      var candidates = [];
+      var seen = {};
+      Array.prototype.slice.call(document.body.children).forEach(function(el){
+        if (el.getAttribute('data-rn-seen')) return;
+        if (el.id === 'rn-captcha-element' || el.id === 'rn-captcha-trigger' || el.id === 'rn-captcha-sdk') return;
+        seen[el.tagName + (el.id ? '#' + el.id : '')] = true;
+        candidates.push(el);
+      });
+      var named = document.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[class*="aliyun" i]');
+      for (var i = 0; i < named.length; i++) {
+        var n = named[i];
+        if (n.id === 'rn-captcha-sdk' || n.id === 'aliyunCaptcha-common-errorTip' || n.id === 'aliyunCaptcha-common-errorText') continue;
+        if (n.tagName === 'SCRIPT' || n.tagName === 'STYLE' || n.tagName === 'LINK') continue;
+        candidates.push(n);
       }
-      return { found: sdkNodes > 0, visible: false, w: 0, h: 0 };
-    } catch(e){ return { found: false, visible: false, w: 0, h: 0 }; }
+      try {
+        var all = document.querySelectorAll('body *');
+        for (var j = 0; j < all.length; j++) {
+          var el2 = all[j];
+          if (candidates.indexOf(el2) !== -1) continue;
+          if (el2.id === 'rn-captcha-sdk' || el2.id === 'rn-captcha-element' || el2.id === 'rn-captcha-trigger') continue;
+          var cs = getComputedStyle(el2);
+          if (cs.position === 'fixed' && parseInt(cs.zIndex || '0', 10) > 500 && el2.offsetWidth > 40) candidates.push(el2);
+        }
+      } catch(e2){}
+      var errTip = document.getElementById('aliyunCaptcha-common-errorTip') || document.getElementById('aliyunCaptcha-common-errorText');
+      var errText = errTip ? String(errTip.textContent || '').slice(0, 120) : '';
+      var visible = 0, detail = [];
+      for (var k = 0; k < candidates.length && detail.length < 6; k++) {
+        var c = candidates[k];
+        var r = c.getBoundingClientRect();
+        var d = getComputedStyle(c).display;
+        var tag = (c.tagName || '?').toLowerCase() + (c.id ? '#' + c.id : '') + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' ' + d;
+        detail.push(tag);
+        if (r.width > 0 && r.height > 0 && d !== 'none') visible += 1;
+      }
+      if (errText) detail.push('errorTip:"' + errText + '"');
+      post({ type:'popup_state', panelFound: candidates.length > 0, popupVisible: visible > 0, width: visible > 0 ? 1 : 0, height: visible > 0 ? 1 : 0, detail: detail.join(' | ').slice(0, 420) });
+      return visible > 0;
+    } catch(e){ return false; }
   }
 
-  function verifyPopup(){
-    setTimeout(function(){
-      var s = probePopup();
-      post({ type:'popup_state', panelFound: s.found, popupVisible: s.visible, width: s.w, height: s.h });
-    }, 1500);
+  function scheduleProbes(){
+    [1200, 2800, 5500].forEach(function(t){
+      setTimeout(function(){
+        var anyVisible = probePopup();
+        if (!anyVisible && t === 5500) {
+          post({ type:'captcha_error', message:'popup never appeared after trigger click — see net/probe logs' });
+        }
+      }, t);
+    });
   }
 
-  window.__rnCaptchaRequestToken = function(){
-    try {
-      var inst = window.__rnCaptchaInstance;
-      if (!inst) { post({ type:'captcha_error', message:'token request but no captcha instance' }); return; }
-      post({ type:'log', level:'engine', text:'token mint requested — instance.show()' });
-      inst.show();
-    } catch(e){
-      post({ type:'captcha_error', message:'instance.show() failed: ' + String((e && e.message) || e) });
-    }
-  };
-
-  function boot(){
-    hideSiteUI();
-    /* Fixed 0×0 root, overflow visible — popup content anchored inside still
-     * renders on screen. Trigger gets a REAL 1×1 layout box (fixed, invisible)
-     * instead of display:none — display:none elements have no layout box, and
-     * an SDK anchoring against the button would compute a degenerate rect. */
-    var root = document.createElement('div');
-    root.id = 'rn-captcha-root';
-    root.style.cssText = 'position:fixed;left:0;bottom:0;width:0;height:0;overflow:visible;z-index:2147483000;';
-    var el = document.createElement('div');
-    el.id = 'rn-captcha-element';
-    var btn = document.createElement('button');
-    btn.id = 'rn-captcha-trigger';
-    btn.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;opacity:0;pointer-events:none;border:0;padding:0;';
-    root.appendChild(el);
-    root.appendChild(btn);
-    document.body.appendChild(root);
-
+  /* BN() parity: (re)init the SDK with the site's exact config, then click
+   * the hidden trigger — the web does this sequence before EVERY send. */
+  function startChallenge(){
+    ensureElements();
     var sceneId = location.hostname === 'chat.z.ai' ? 'didk33e0' : 'xswyjefn';
     try {
       window.initAliyunCaptcha({
@@ -188,31 +286,24 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
         mode: 'popup',
         element: '#rn-captcha-element',
         button: '#rn-captcha-trigger',
-        region: 'sgp',
-        prefix: 'no8xfe',
-        language: 'en',
-        slideStyle: { width: 320, height: 40 },
         captchaLogoImg: 'https://z-cdn.chatglm.cn/z-ai/static/logo.svg',
-        captchaVerifyCallback: function (captchaVerifyParam) {
-          post({ type:'captcha_success', captchaVerifyParam: captchaVerifyParam });
-          return { captchaResult: true, bizResult: true };
+        language: 'en',
+        timeout: 10000,
+        delayBeforeSuccess: false,
+        success: function (captchaVerifyParam) {
+          post({ type:'captcha_success', captchaVerifyParam: String(captchaVerifyParam || '') });
         },
-        onBizResultCallback: function () {},
+        fail: function (err) {
+          post({ type:'captcha_error', message:'captcha fail: ' + (typeof err === 'object' ? JSON.stringify(err).slice(0, 200) : String(err).slice(0, 200)) });
+        },
+        onError: function (err) {
+          post({ type:'captcha_error', message:'captcha onError: ' + (typeof err === 'object' ? JSON.stringify(err).slice(0, 200) : String(err).slice(0, 200)) });
+        },
         getInstance: function (instance) {
           window.__rnCaptchaInstance = instance;
           post({ type:'captcha_ready', sceneId: sceneId });
-          if (AUTO_SHOW) {
-            setTimeout(function () {
-              try {
-                if (instance && typeof instance.show === 'function') { instance.show(); post({ type:'log', level:'boot', text:'instance.show() called' }); return; }
-              } catch (e) { post({ type:'log', level:'boot', text:'instance.show() threw: ' + e }); }
-              try { document.getElementById('rn-captcha-trigger').click(); post({ type:'log', level:'boot', text:'trigger click fallback' }); }
-              catch (e2) { post({ type:'captcha_error', message:'could not open captcha popup: ' + e2 }); }
-            }, 80);
-            verifyPopup();
-          } else {
-            post({ type:'log', level:'engine', text:'engine idle — tokens mint on request' });
-          }
+          setTimeout(triggerClick, 120);
+          scheduleProbes();
         }
       });
     } catch (err) {
@@ -220,8 +311,19 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
     }
   }
 
+  window.__rnCaptchaRequestToken = function(){
+    post({ type:'log', level:'engine', text:'token mint requested — re-init + trigger click' });
+    startChallenge();
+  };
+  window.__rnCaptchaProbe = function(){ probePopup(); };
+
   post({ type:'log', level:'boot', text:'bootstrap on ' + String(location.href).slice(0,120) + ' (autoShow=' + AUTO_SHOW + ')' });
-  ensureSDK(boot, 15);
+  hideSiteUI();
+  ensureSDK(function(){
+    ensureElements();
+    if (AUTO_SHOW) setTimeout(startChallenge, 100);
+    else post({ type:'log', level:'engine', text:'engine idle — tokens mint on request' });
+  }, 15);
 })();
 `;
 }

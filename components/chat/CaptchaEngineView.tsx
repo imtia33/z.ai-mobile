@@ -1,11 +1,13 @@
 /**
  * CaptchaEngineView — the hidden BN()-parity token engine (R1 §19.17).
  *
- * A permanently-mounted 1×1 invisible WebView running the REAL chat.z.ai page
- * + Aliyun SDK. The SDK collects its browser risk signals in a genuine
- * chat.z.ai context (host-bound SceneId didk33e0), its cookies/storage persist
- * across sends, and tokens are minted on demand via
- * window.__rnCaptchaRequestToken (injected by lib/captcha-web.ts bootstrap).
+ * A permanently-mounted, OFF-SCREEN WebView (real 360×640 viewport, positioned
+ * at -4000px so nothing is visible) running the REAL chat.z.ai page + Aliyun
+ * SDK. Two device-verified constraints shaped this:
+ *   - a 1×1 viewport is itself a bot signal AND cannot render the SDK's popup;
+ *   - the popup must be able to OPEN inside the page for Aliyun's smart
+ *     verification to run and fire the `success` event — off-screen with a
+ *     real viewport keeps every signal natural while staying invisible.
  *
  * The visible CaptchaModal keeps its own independent WebView (challenge UX) —
  * engine and modal never share page state, so an in-flight modal challenge
@@ -18,7 +20,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Platform, View } from 'react-native';
 import { WebView } from 'react-native-webview';
-import { BRIDGE_JS, buildBootstrapJS } from '@/lib/captcha-web';
+import { BRIDGE_JS, CAPTCHA_USER_AGENT, buildBootstrapJS } from '@/lib/captcha-web';
 import { handleEngineEvent, markEngineRestarted, setEngineHandlers } from '@/lib/captcha-engine';
 
 const BOOTSTRAP_JS = buildBootstrapJS({ autoShow: false });
@@ -63,12 +65,14 @@ export function CaptchaEngineView() {
         originWhitelist={['*']}
         javaScriptEnabled
         domStorageEnabled
+        thirdPartyCookiesEnabled
         setSupportMultipleWindows={false}
+        userAgent={CAPTCHA_USER_AGENT}
         injectedJavaScriptBeforeContentLoaded={BRIDGE_JS}
         injectedJavaScript={BOOTSTRAP_JS}
         onMessage={(e) => handleEngineEvent(e.nativeEvent.data)}
         onShouldStartLoadWithRequest={(req) =>
-          /chat\.z\.ai|alicdn|aliyuncs|z-cdn|aliyun\.com/i.test(req.url)
+          /chat\.z\.ai|alicdn|aliyuncs|aliyun\.com|aliapp|z-cdn/i.test(req.url)
         }
         onRenderProcessGone={() => {
           console.log('[captcha-engine][crash] render process gone — restarting');
@@ -76,7 +80,7 @@ export function CaptchaEngineView() {
           setEpoch((e) => e + 1);
         }}
         onError={(e) => console.log('[captcha-engine][error]', e.nativeEvent.description?.slice(0, 160))}
-        style={{ width: 1, height: 1, backgroundColor: 'transparent' }}
+        style={{ position: 'absolute', left: -4000, top: 0, width: 360, height: 640, backgroundColor: '#ffffff' }}
         {...(Platform.OS === 'android' ? { androidLayerType: 'none' as const } : {})}
       />
     </View>

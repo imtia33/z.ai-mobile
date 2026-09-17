@@ -47,7 +47,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { Modal, Platform, Pressable, Text, View, useColorScheme } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { WebViewMessageEvent } from 'react-native-webview';
-import { BRIDGE_JS as sharedBridgeJs, buildBootstrapJS } from '@/lib/captcha-web';
+import { BRIDGE_JS as sharedBridgeJs, CAPTCHA_USER_AGENT, buildBootstrapJS } from '@/lib/captcha-web';
 
 const sharedBootstrapJs = buildBootstrapJS({ autoShow: true });
 
@@ -75,7 +75,7 @@ type CaptchaEvent =
   | { type: 'captcha_ready'; sceneId?: string }
   | { type: 'captcha_success'; captchaVerifyParam?: string }
   | { type: 'captcha_error'; message?: string }
-  | { type: 'popup_state'; panelFound?: boolean; popupVisible?: boolean; width?: number; height?: number }
+  | { type: 'popup_state'; panelFound?: boolean; popupVisible?: boolean; width?: number; height?: number; detail?: string }
   | { type: 'reload' }; // internal: session → parent watchdog request
 
 type Phase = 'loading' | 'preparing' | 'ready' | 'error';
@@ -142,7 +142,10 @@ const CaptchaSession = React.memo(function CaptchaSession({
           onEvent(msg);
           return;
         case 'popup_state':
-          console.log(`[captcha-web][popup] panelFound=${msg.panelFound} visible=${msg.popupVisible} ${msg.width ?? 0}x${msg.height ?? 0}`);
+          console.log(
+            `[captcha-web][popup] panelFound=${msg.panelFound} visible=${msg.popupVisible}` +
+              (msg.detail ? ` — ${msg.detail}` : ''),
+          );
           onEvent(msg);
           return;
         case 'captcha_error':
@@ -165,13 +168,15 @@ const CaptchaSession = React.memo(function CaptchaSession({
       originWhitelist={['*']}
       javaScriptEnabled
       domStorageEnabled
+      thirdPartyCookiesEnabled
       setSupportMultipleWindows={false}
+      userAgent={CAPTCHA_USER_AGENT}
       injectedJavaScriptBeforeContentLoaded={BRIDGE_JS}
       injectedJavaScript={BOOTSTRAP_JS}
       onMessage={handleMessage}
       onLoadEnd={handleLoadEnd}
       onShouldStartLoadWithRequest={(req) => {
-        const ok = /chat\.z\.ai|alicdn|aliyuncs|z-cdn|aliyun\.com/i.test(req.url);
+        const ok = /chat\.z\.ai|alicdn|aliyuncs|aliyun\.com|aliapp|z-cdn/i.test(req.url);
         if (!ok) console.log('[captcha-web][nav] blocked external navigation:', req.url.slice(0, 120));
         return ok;
       }}
