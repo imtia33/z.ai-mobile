@@ -1,6 +1,6 @@
 import '../global.css';
 
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import {
   View,
   StatusBar,
@@ -9,12 +9,9 @@ import {
   Text,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import {
-  SafeAreaProvider,
-} from 'react-native-safe-area-context';
-import { Stack, useRouter, useSegments } from 'expo-router';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { Stack, SplashScreen } from 'expo-router';
 import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
 import { useFonts } from 'expo-font';
 import { HeroUINativeProvider } from 'heroui-native';
 import { BottomSheetModalProvider } from '@expo/ui/community/bottom-sheet';
@@ -27,20 +24,15 @@ export default function RootLayout() {
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
 
-  // Load fonts in parallel — don't block the app on fonts
-  const [fontsLoaded] = useFonts({
+  // Load fonts in parallel — don't block the app
+  useFonts({
     MaterialCommunityIcons: require('react-native-vector-icons/Fonts/MaterialCommunityIcons.ttf'),
     MaterialIcons: require('react-native-vector-icons/Fonts/MaterialIcons.ttf'),
   });
 
-  // Hide splash screen as soon as possible (don't wait for fonts)
   useEffect(() => {
     SplashScreen.hideAsync().catch(() => {});
   }, []);
-
-  // If fonts aren't loaded yet, render the app anyway — icons just won't
-  // show until fonts are ready. This prevents the app from being stuck.
-  // (Previously: appReady gate blocked EVERYTHING including session boot)
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
@@ -67,61 +59,15 @@ export default function RootLayout() {
 }
 
 /**
- * Auth gate. While session is loading, render a loading screen.
- * Hard timeout: if loading takes more than 15 seconds, force-stop
- * and show an error (prevents infinite loading).
+ * Per Expo Router SDK 57 docs: use Stack.Protected with guard prop.
+ * NO manual router.replace() — the router handles redirects automatically.
+ * https://docs.expo.dev/router/reference/authentication/
  */
 function RootNavigator() {
   const { isLoading, isAuthenticated } = useSession();
-  const segments = useSegments();
-  const router = useRouter();
-  const [forceStop, setForceStop] = useState(false);
 
-  // Debug logging
-  useEffect(() => {
-    console.log('[layout] isLoading:', isLoading, '| isAuthenticated:', isAuthenticated, '| segments:', segments[0]);
-  }, [isLoading, isAuthenticated, segments]);
-
-  // Hard timeout — if loading takes more than 15s, force-stop
-  useEffect(() => {
-    if (!isLoading) return;
-    console.log('[layout] loading started — 15s timeout armed');
-    const timer = setTimeout(() => {
-      console.warn('[layout] LOADING TIMEOUT — force stopping');
-      setForceStop(true);
-    }, 15000);
-    return () => clearTimeout(timer);
-  }, [isLoading]);
-
-  useEffect(() => {
-    if (isLoading || forceStop) return;
-
-    // Wait for segments to be available (router ready)
-    if (!segments || segments.length === 0) {
-      console.log('[layout] segments not ready yet, waiting...');
-      return;
-    }
-
-    const inAuthGroup = segments[0] === '(auth)';
-
-    console.log('[layout] routing — authGroup:', inAuthGroup, '| authenticated:', isAuthenticated, '| segments:', JSON.stringify(segments));
-
-    if (!isAuthenticated && !inAuthGroup) {
-      console.log('[layout] → redirect to /(auth)/login');
-      router.replace('/(auth)/login');
-    } else if (isAuthenticated && inAuthGroup) {
-      console.log('[layout] → redirect to /(chat)');
-      router.replace('/(chat)');
-    } else if (isAuthenticated && !inAuthGroup) {
-      // Already authenticated and not on auth screen — make sure we're on a valid route
-      console.log('[layout] already authenticated, staying on current route');
-    } else {
-      // Not authenticated and on auth screen — stay
-      console.log('[layout] not authenticated, staying on auth screen');
-    }
-  }, [isLoading, isAuthenticated, segments, router, forceStop]);
-
-  if (isLoading && !forceStop) {
+  // Show loading screen while session boots
+  if (isLoading) {
     return (
       <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
         <ActivityIndicator size="large" color="#0d9fff" />
@@ -129,28 +75,23 @@ function RootNavigator() {
     );
   }
 
-  // If force-stopped (timeout), show error screen
-  if (forceStop && isLoading) {
-    return (
-      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40 }}>
-        <Text style={{ fontSize: 16, color: '#ef4444', textAlign: 'center', marginBottom: 16 }}>
-          Unable to connect to Zai. Check your network and try again.
-        </Text>
-        <Text
-          style={{ fontSize: 14, color: '#0d9fff', textAlign: 'center' }}
-          onPress={() => { setForceStop(false); router.replace('/(auth)/login'); }}
-        >
-          Go to login
-        </Text>
-      </View>
-    );
-  }
-
+  // Stack.Protected handles redirects automatically:
+  // - If guard=true, only authenticated users can access the route
+  // - If guard=false, only unauthenticated users can access the route
   return (
     <Stack screenOptions={{ headerShown: false }}>
+      {/* Auth screens — only accessible when NOT authenticated */}
+      <Stack.Protected guard={!isAuthenticated}>
+        <Stack.Screen name="(auth)" />
+      </Stack.Protected>
+
+      {/* App screens — only accessible when authenticated */}
+      <Stack.Protected guard={isAuthenticated}>
+        <Stack.Screen name="(chat)" />
+      </Stack.Protected>
+
+      {/* Index — always accessible (loading/redirect screen) */}
       <Stack.Screen name="index" />
-      <Stack.Screen name="(auth)" />
-      <Stack.Screen name="(chat)" />
     </Stack>
   );
 }
