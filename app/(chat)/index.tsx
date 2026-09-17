@@ -309,15 +309,25 @@ export default function ChatScreen() {
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
+      // R2 §2 (api-body-audit N1): the web maps the FULL linearized history
+      // via tf() — send the whole visible chain as {role, content} pairs so
+      // multi-turn context survives; the just-typed message is appended last
+      // exactly once (userMsg is excluded from the chain to avoid doubling).
+      const historyMessages = messagesRef.current
+        .filter(m => m.id !== assistantMsg.id && m.id !== userMsg.id && m.content.trim().length > 0)
+        .map(m => ({ role: m.role, content: m.content }));
+
       await streamChatCompletion({
         stream: true,
         model: activeModel,
-        messages: [{ role: 'user', content: text }],
+        messages: [...historyMessages, { role: 'user', content: text }],
         signature_prompt: text,
         params: {},
         features: {
           image_generation: false,
-          web_search: cfg.webSearch,
+          // R2 §2 (api-body-audit N2): web_search is HARDCODED false in the
+          // completions body — auto_web_search carries the user's toggle.
+          web_search: false,
           auto_web_search: cfg.webSearch,
           // R10 §4: boolean per-model capability switch, NOT a string mode.
           // Artifacts are not wired on mobile yet → always false.

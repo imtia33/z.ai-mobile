@@ -1,28 +1,45 @@
 /**
  * constants/tokens.ts — the single source of truth for design tokens.
  *
- * PROVENANCE (round-6 charter, binding):
- *   "Amplify provides the FORM including its VISUAL IDENTITY — the exact
- *    palette, radii, shadows, typography scale. z.ai documented APIs = SUBSTANCE."
+ * PROVENANCE (user directive, supersedes the round-6 Amplify charter):
+ *   "set our ui theme to theme exactly same as hero ui's default theme".
  *
- * Every value below is extracted EXACTLY from Amplify (READ-ONLY sources):
- *   - app/styles/variables.scss  → semantic palette (light + dark), radius,
- *                                  layout lengths, terminal palette, scrollbar
- *   - uno.config.ts              → primitive scales (accent/gray/green/orange/
- *                                  red 50–950) + generateAlphaPalette()
- *   - app/components/chat/Markdown.module.scss → typography (17px/1.6 body,
- *                                  13px code, heading ratios)
- *   - app/components/sidebar/amplify.jsx → brand mark colors
- *   - app/root.tsx + index.scss  → font stacks (Almarai body, Geist Mono code)
+ * Source of truth: HeroUI Native's default theme —
+ *   node_modules/heroui-native/lib/module/styles/variables.css (light/dark
+ *   semantic palette) + theme.css (color-mix derivations). The sRGB hex
+ *   values below are exact CSS Color 4 oklch→sRGB conversions of THOSE
+ *   tokens (RN <Text>/<View> styles cannot consume oklch()):
+ *     --snow      oklch(0.9911 0 0)              → #FCFCFC
+ *     --eclipse   oklch(0.2103 0.0059 285.89)    → #18181B
+ *     --accent    oklch(0.6204 0.195 253.83)     → #0485F7 (both schemes)
+ *     dark --background  oklch(12% 0.005 285.823) → #060607
+ *     light --background oklch(0.9702 0 0)       → #F5F5F5
+ *     dark --surface-secondary oklch(0.257 0.0037 286.14) → #232325
+ *     light --surface-secondary oklch(0.9524 0.0013 286.37) → #EFEFF0
+ *     dark --default oklch(27.4% 0.006 286.033) → #27272A
+ *     light --default oklch(94% 0.001 286.375)  → #EBEBEC
+ *     --muted (text) dark oklch(70.5% 0.015 286.067) → #9F9FA9
+ *                 light oklch(0.5517 0.0138 285.94)  → #71717A
+ *     --border dark oklch(28% 0.006 286.033) → #28282C / light oklch(90% 0.004 286.32) → #DEDEE0
+ *     --success oklch(0.7329 0.1935 150.81) → #17C964
+ *     --warning dark oklch(0.8203 0.1388 76.34) → #F7B750 / light oklch(0.7819 0.1585 72.33) → #F5A524
+ *     --danger dark oklch(0.594 0.1967 24.63) → #DB3B3E / light oklch(0.6532 0.2328 25.74) → #FF383C
  *
- * oklch() literals are preserved verbatim in comments; RN styles consume the
- * exact sRGB hex equivalents (CSS Color 4 oklch→sRGB conversion, channel-clamped).
- * Verified anchors: oklch(0.145 0 0)=#0A0A0A, oklch(0.269 0 0)=#262626,
- * oklch(0.2301 0.0025 247.93)=#1C1D1E, oklch(0.1906 0.0026 247.96)=#131415.
+ * Hover/soft hexes mirror HeroUI's own theme.css formulas computed in oklab:
+ *   accent-hover  = color-mix(in oklab, accent 90%, accent-foreground 10%) → #3592F9
+ *   default-hover = color-mix(in oklab, default 96%, default-foreground 4%)
+ *   danger-hover  = color-mix(in oklab, danger 90%, danger-foreground 10%)
+ *   *-soft        = 15% alpha of the base color (…26 suffix)
+ *
+ * Legacy key names from the Amplify era (primary/card/popover/muted/
+ * destructive/…) are KEPT as aliases so existing consumers keep compiling —
+ * each now carries the corresponding HeroUI default value. The ONLY keys
+ * with no HeroUI equivalent are the terminal (xterm) palette and the
+ * generateAlphaPalette primitives — kept verbatim as leaves.
  *
  * THE ONLY sanctioned accessor is theme() / paletteFor() — dark-first
  * (RULES.md Rule 5: dark is the default). Never hardcode hex elsewhere.
- * global.css must mirror these values for the HeroUI/uniwind layer.
+ * global.css stays var()-based: HeroUI's own variables.css resolves there.
  */
 
 import { Platform } from 'react-native';
@@ -36,7 +53,10 @@ export function resolveScheme(scheme: string | null | undefined): SchemeName {
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 1. PRIMITIVES — uno.config.ts BASE_COLORS verbatim (hex case normalized)
+ * 1. PRIMITIVES — generic UI scales (kept verbatim; not theme-owned) plus
+ *    the brand accent scale RE-ANCHORED to HeroUI's --accent (#0485F7):
+ *    steps are oklab mixes of #0485F7 with white/black (tints 92/84/68/52/30%
+ *    white for 50–400, shades 12/28/45/62/78% black for 600–950).
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const primitives = {
@@ -54,19 +74,19 @@ export const primitives = {
     900: '#171717',
     950: '#0A0A0A',
   },
-  /** THE brand accent — variables.scss `--primary`, uno accent.500. */
+  /** HeroUI --accent anchored scale — oklch(0.6204 0.195 253.83) = #0485F7. */
   accent: {
-    50: '#EBF8FF',
-    100: '#D6F0FF',
-    200: '#ADE4FF',
-    300: '#7AD4FF',
-    400: '#3DBFFF',
-    500: '#0D9FFF',
-    600: '#0088E6',
-    700: '#006BBF',
-    800: '#004D8A',
-    900: '#003566',
-    950: '#001F3D',
+    50: '#EEF6FF',
+    100: '#DDEDFF',
+    200: '#BBDAFF',
+    300: '#99C7FF',
+    400: '#69ACFD',
+    500: '#0485F7',
+    600: '#036FD0',
+    700: '#01539F',
+    800: '#01386E',
+    900: '#001E40',
+    950: '#000819',
   },
   green: {
     50: '#F0FDF4',
@@ -109,9 +129,9 @@ export const primitives = {
 } as const;
 
 /**
- * Alpha palettes — uno.config.ts generateAlphaPalette() ported verbatim
- * (same step list, same hex-alpha suffix math). Example consumers:
- * rgba(13,159,255,0.1) → alpha.accent[10] = '#0D9FFF1A'.
+ * Alpha palettes — generateAlphaPalette() ported verbatim (same step list,
+ * same hex-alpha suffix math). Example consumers:
+ * rgba(4,133,247,0.1) → alpha.accent[10] = '#0485F71A'.
  */
 export function generateAlphaPalette(hex: string): Record<number, string> {
   return [1, 2, 3, 4, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].reduce(
@@ -134,136 +154,132 @@ export const alpha = {
 };
 
 /* ══════════════════════════════════════════════════════════════════════
- * 2. SEMANTIC COLORS — variables.scss, 1:1, light + dark
+ * 2. SEMANTIC COLORS — HeroUI Native default theme (variables.css), light +
+ *    dark, converted to sRGB hex. Legacy Amplify/shadcn key names are kept
+ *    as documented aliases revalued to their HeroUI counterparts.
  * ══════════════════════════════════════════════════════════════════════ */
 
 const light = {
-  /* --- shadcn core (variables.scss :root) --- */
-  background: '#FFFFFF', // --background: oklch(1 0 0)
-  foreground: '#0A0A0A', // --foreground: oklch(0.145 0 0)
-  card: '#FFFFFF', // --card: oklch(1 0 0)
-  cardForeground: '#0A0A0A', // --card-foreground: oklch(0.145 0 0)
-  popover: '#FFFFFF', // --popover: oklch(1 0 0)
-  popoverForeground: '#0A0A0A', // --popover-foreground: oklch(0.145 0 0)
-  primary: '#0D9FFF', // --primary: #0d9fff
-  primaryForeground: '#FAFAFA', // --primary-foreground: oklch(0.985 0 0)
-  secondary: '#F5F5F5', // --secondary: oklch(0.97 0 0)
-  secondaryForeground: '#171717', // --secondary-foreground: oklch(0.205 0 0)
-  muted: '#F5F5F5', // --muted: oklch(0.97 0 0)
-  mutedForeground: '#737373', // --muted-foreground: oklch(0.556 0 0)
-  accent: '#F5F5F5', // --accent: oklch(0.97 0 0)   (shadcn hover-accent, NOT brand)
-  accentForeground: '#171717', // --accent-foreground: oklch(0.205 0 0)
-  destructive: '#E7000B', // --destructive: oklch(0.577 0.245 27.325)
-  destructiveForeground: '#E7000B', // --destructive-foreground (same oklch)
-  border: '#E5E5E5', // --border: oklch(0.922 0 0)
-  input: '#E5E5E5', // --input: oklch(0.922 0 0)
-  ring: '#A1A1A1', // --ring: oklch(0.708 0 0)
-  sidebar: '#FAFAFA', // --sidebar: oklch(0.985 0 0)
-  sidebarForeground: '#0A0A0A', // --sidebar-foreground: oklch(0.145 0 0)
-  sidebarPrimary: '#0D9FFF', // --sidebar-primary: #0d9fff
-  sidebarPrimaryForeground: '#FAFAFA', // --sidebar-primary-foreground: oklch(0.985 0 0)
-  sidebarAccent: '#F3F5F8', // --sidebar-accent: oklch(0.97 0.005 250)
-  sidebarAccentForeground: '#171717', // --sidebar-accent-foreground: oklch(0.205 0 0)
-  sidebarBorder: '#E5E5E5', // --sidebar-border: oklch(0.922 0 0)
-  sidebarRing: '#0D9FFF', // --sidebar-ring: #0d9fff
-
-  /* --- charts (variables.scss --chart-1..5) --- */
-  chart1: '#F54900', // oklch(0.646 0.222 41.116)
-  chart2: '#009689', // oklch(0.6 0.118 184.704)
-  chart3: '#104E64', // oklch(0.398 0.07 227.392)
-  chart4: '#FFB900', // oklch(0.828 0.189 84.429)
-  chart5: '#FE9A00', // oklch(0.769 0.188 70.08)
-
-  /* --- status (variables.scss icon-success + warning via chart-5) --- */
-  success: '#04A52D', // oklch(0.627 0.196 145.03)
-  warning: '#FE9A00', // oklch(0.769 0.188 70.08)
-
-  /* --- HeroUI semantic layer (heroui-native theme.css consumers) --- */
-  surface: '#FFFFFF', // heroui --surface  → Amplify card
-  surfaceForeground: '#0A0A0A',
-  surfaceSecondary: '#F5F5F5', // → Amplify secondary
-  surfaceSecondaryForeground: '#0A0A0A',
-  surfaceTertiary: '#F5F5F5', // → Amplify secondary
-  surfaceTertiaryForeground: '#0A0A0A',
-  overlay: '#FFFFFF', // heroui --overlay → Amplify popover
-  overlayForeground: '#0A0A0A',
-  default: '#F5F5F5', // heroui --default → Amplify secondary
-  defaultForeground: '#0A0A0A',
-  segment: '#F5F5F5', // heroui --segment → Amplify secondary
-  segmentForeground: '#0A0A0A',
-  /** Brand accent for HeroUI components = Amplify --primary. */
-  brandAccent: '#0D9FFF',
-  brandAccentForeground: '#FAFAFA',
-  danger: '#E7000B', // heroui --danger → Amplify destructive
-  dangerForeground: '#E7000B',
-  focus: '#0D9FFF', // --amplify-elements-focus: #0d9fff
-  link: '#0D9FFF', // --amplify-elements-messages-linkColor → --primary
-  /** heroui scrim — no Amplify counterpart (kept from HeroUI form). */
+  /* --- HeroUI core (variables.css @variant light) --- */
+  background: '#F5F5F5', // oklch(0.9702 0 0)
+  foreground: '#18181B', // --eclipse
+  surface: '#FFFFFF', // --surface: var(--white)
+  surfaceForeground: '#18181B',
+  surfaceSecondary: '#EFEFF0', // oklch(0.9524 0.0013 286.37)
+  surfaceSecondaryForeground: '#18181B',
+  surfaceTertiary: '#EAEAEB', // oklch(0.9373 0.0013 286.37)
+  surfaceTertiaryForeground: '#18181B',
+  overlay: '#FFFFFF', // --overlay: var(--white)
+  overlayForeground: '#18181B',
   backdrop: '#00000033', // oklch(0% 0 0 / 20%)
+  /** HeroUI --muted is a muted TEXT color (oklch 0.5517). */
+  muted: '#71717A',
+  default: '#EBEBEC', // oklch(94% 0.001 286.375)
+  defaultForeground: '#18181B',
+  accent: '#0485F7', // oklch(0.6204 0.195 253.83) — HeroUI brand tone
+  accentForeground: '#FCFCFC', // --snow
+  segment: '#FFFFFF',
+  segmentForeground: '#18181B',
+  border: '#DEDEE0', // oklch(90% 0.004 286.32)
+  separator: '#AAAAAD', // oklch(74% 0.004 286.32)
+  focus: '#0485F7', // --focus: var(--accent)
+  link: '#18181B', // --link: var(--foreground)
 
-  /* --- amplify-elements resolution layer (variables.scss var graph) --- */
+  /* --- form fields (HeroUI borderless default) --- */
+  fieldBackground: '#FFFFFF',
+  fieldForeground: '#18181B',
+  fieldPlaceholder: '#71717A', // --field-placeholder: var(--muted)
+  fieldBorder: 'transparent' as const,
+
+  /* --- status --- */
+  success: '#17C964', // oklch(0.7329 0.1935 150.81)
+  successForeground: '#18181B',
+  warning: '#F5A524', // oklch(0.7819 0.1585 72.33)
+  warningForeground: '#18181B',
+  danger: '#FF383C', // oklch(0.6532 0.2328 25.74)
+  dangerForeground: '#FCFCFC',
+
+  /* --- legacy alias keys (Amplify/shadcn names → HeroUI values) --- */
+  card: '#FFFFFF', // → surface
+  cardForeground: '#18181B',
+  popover: '#FFFFFF', // → overlay
+  popoverForeground: '#18181B',
+  primary: '#0485F7', // → accent (HeroUI brand)
+  primaryForeground: '#FCFCFC',
+  secondary: '#EBEBEC', // → default
+  secondaryForeground: '#18181B',
+  mutedForeground: '#71717A', // → HeroUI --muted (the muted text color)
+  destructive: '#FF383C', // → danger
+  destructiveForeground: '#FCFCFC',
+  input: '#DEDEE0', // → border
+  ring: '#0485F7', // → focus
+
+  /* --- amplify-elements compat layer resolved to HeroUI tokens
+         (mirrors global.css @layer theme one-to-one) --- */
   elements: {
-    background: 'transparent' as const, // --amplify-elements-background
-    bgDepth1: '#FFFFFF', // → --background
-    bgDepth2: '#FFFFFF', // → --card
-    bgDepth3: '#F5F5F5', // → --muted
-    bgDepth4: '#FFFFFF', // → --popover
-    textPrimary: '#0A0A0A',
-    textSecondary: '#737373',
-    textTertiary: '#737373',
-    codeBackground: '#F5F5F5',
-    codeText: '#0A0A0A',
-    buttonPrimaryBackground: '#0D9FFF',
-    buttonPrimaryBackgroundHover: '#0C8FE6', // color-mix(primary, black 10%)
-    buttonPrimaryText: '#FAFAFA',
-    buttonSecondaryBackground: '#F5F5F5',
-    buttonSecondaryBackgroundHover: '#DDDDDD', // color-mix(secondary, black 10%)
-    buttonSecondaryText: '#171717',
-    buttonDangerBackground: '#E7000B',
-    buttonDangerBackgroundHover: '#D0000A', // color-mix(destructive, black 10%)
-    buttonDangerText: '#E7000B',
-    itemContentDefault: '#737373',
-    itemContentActive: '#0A0A0A',
-    itemContentAccent: '#0D9FFF',
-    itemContentDanger: '#E7000B',
+    background: 'transparent' as const, // leaf — kept (no HeroUI equivalent)
+    bgDepth1: '#F5F5F5', // → --background
+    bgDepth2: '#FFFFFF', // → --surface
+    bgDepth3: '#EFEFF0', // → --surface-secondary
+    bgDepth4: '#FFFFFF', // → --overlay
+    textPrimary: '#18181B',
+    textSecondary: '#71717A',
+    textTertiary: '#71717A',
+    codeBackground: '#EFEFF0',
+    codeText: '#18181B',
+    buttonPrimaryBackground: '#0485F7', // → --accent
+    buttonPrimaryBackgroundHover: '#3592F9', // accent-hover mix
+    buttonPrimaryText: '#FCFCFC',
+    buttonSecondaryBackground: '#EBEBEC', // → --default
+    buttonSecondaryBackgroundHover: '#E1E1E2', // default-hover mix
+    buttonSecondaryText: '#18181B',
+    buttonDangerBackground: '#FF383C', // → --danger
+    buttonDangerBackgroundHover: '#FF5551', // danger-hover mix
+    buttonDangerText: '#FCFCFC',
+    itemContentDefault: '#71717A',
+    itemContentActive: '#18181B',
+    itemContentAccent: '#0485F7',
+    itemContentDanger: '#FF383C',
     itemBackgroundDefault: 'transparent' as const,
-    itemBackgroundActive: '#F5F5F5',
-    itemBackgroundAccent: '#F5F5F5',
-    itemBackgroundDanger: '#E7000B33', // color-mix(destructive, transparent 80%)
-    iconSuccess: '#04A52D',
-    iconError: '#E7000B',
-    iconPrimary: '#0A0A0A',
-    iconSecondary: '#737373',
-    iconTertiary: '#737373',
-    dividerColor: '#E5E5E5',
-    promptBackground: '#FFFFFF', // → --popover
-    loaderBackground: '#F5F5F5',
-    loaderProgress: '#0D9FFF',
-    focus: '#0D9FFF',
-    focusHover: '#0C8FE6', // color-mix(#0d9fff, black 10%)
-    focusForeground: '#FAFAFA',
-    messagesBackground: '#F5F5F5',
-    messagesLinkColor: '#0D9FFF',
+    itemBackgroundActive: '#EBEBEC', // → --default
+    itemBackgroundAccent: '#0485F726', // accent-soft (15%)
+    itemBackgroundDanger: '#FF383C26', // danger-soft (15%)
+    iconSuccess: '#17C964',
+    iconError: '#FF383C',
+    iconPrimary: '#18181B',
+    iconSecondary: '#71717A',
+    iconTertiary: '#71717A',
+    dividerColor: '#DEDEE0',
+    promptBackground: '#FFFFFF', // → --overlay
+    loaderBackground: '#EFEFF0',
+    loaderProgress: '#0485F7',
+    focus: '#0485F7',
+    focusHover: '#3592F9',
+    focusForeground: '#FCFCFC',
+    messagesBackground: '#EFEFF0',
+    messagesLinkColor: '#0485F7',
     messagesCodeBackground: '#FFFFFF',
-    messagesInlineCodeBackground: '#F5F5F5',
-    messagesInlineCodeText: '#0A0A0A',
+    messagesInlineCodeBackground: '#EFEFF0',
+    messagesInlineCodeText: '#18181B',
     artifactsBackground: '#FFFFFF',
-    artifactsBackgroundHover: '#F5F5F5',
-    artifactsBorderColor: '#E5E5E5',
-    artifactsInlineCodeBackground: '#F5F5F5',
-    artifactsInlineCodeText: '#0A0A0A',
+    artifactsBackgroundHover: '#EBEBEC',
+    artifactsBorderColor: '#DEDEE0',
+    artifactsInlineCodeBackground: '#EFEFF0',
+    artifactsInlineCodeText: '#18181B',
     actionsBackground: '#FFFFFF',
-    actionsCodeBackground: '#F5F5F5',
-    ctaBackground: '#F5F5F5',
-    ctaText: '#0A0A0A',
+    actionsCodeBackground: '#EFEFF0',
+    ctaBackground: '#EFEFF0',
+    ctaText: '#18181B',
   },
 
-  /* --- shadows: Amplify's ONLY shadow token (dropdown, color-mix 10%) --- */
-  dropdownShadow: 'rgba(0, 0, 0, 0.1)', // color-mix(black, transparent 90%)
+  /* --- shadow color (HeroUI light --overlay-shadow peak alpha ≈ 0.06) --- */
+  dropdownShadow: 'rgba(0, 0, 0, 0.06)',
 
-  /* --- terminal palette (variables.scss --amplify-terminal-*) --- */
+  /* --- terminal palette — verbatim leaf (xterm colors; the ONLY Amplify
+         survivor: HeroUI defines no terminal colors). background follows
+         --background per --amplify-terminal-background. --- */
   terminal: {
-    background: '#FFFFFF', // → --amplify-elements-terminals-background
+    background: '#F5F5F5',
     foreground: '#333333',
     selectionBackground: '#00000040',
     black: '#000000',
@@ -283,137 +299,127 @@ const light = {
     brightCyan: '#0598BC',
     brightWhite: '#A5A5A5',
   },
-
-  /* --- scrollbar (variables.scss --modern-scrollbar-*) --- */
-  scrollbarThumb: 'rgba(100, 100, 100, 0.3)',
-  scrollbarThumbHover: 'rgba(74, 74, 74, 0.8)',
 };
 
 const dark = {
-  /* --- shadcn core (variables.scss :root[data-theme='dark']) --- */
-  background: '#0A0A0A', // --background: oklch(0.145 0 0)
-  foreground: '#FAFAFA', // --foreground: oklch(0.985 0 0)
-  card: '#1C1D1E', // --card: oklch(0.2301 0.0025 247.93)
-  cardForeground: '#FAFAFA', // --card-foreground: oklch(0.985 0 0)
-  popover: '#0A0A0A', // --popover: oklch(0.145 0 0)
-  popoverForeground: '#FAFAFA', // --popover-foreground: oklch(0.985 0 0)
-  primary: '#0D9FFF', // --primary: #0d9fff
-  primaryForeground: '#171717', // --primary-foreground: oklch(0.205 0 0)
-  secondary: '#262626', // --secondary: oklch(0.269 0 0)
-  secondaryForeground: '#FAFAFA', // --secondary-foreground: oklch(0.985 0 0)
-  muted: '#262626', // --muted: oklch(0.269 0 0)
-  mutedForeground: '#A1A1A1', // --muted-foreground: oklch(0.708 0 0)
-  accent: '#262626', // --accent: oklch(0.269 0 0)   (shadcn hover-accent, NOT brand)
-  accentForeground: '#FAFAFA', // --accent-foreground: oklch(0.985 0 0)
-  destructive: '#82181A', // --destructive: oklch(0.396 0.141 25.723)
-  destructiveForeground: '#FB2C36', // --destructive-foreground: oklch(0.637 0.237 25.331)
-  border: '#262626', // --border: oklch(0.269 0 0)
-  input: '#262626', // --input: oklch(0.269 0 0)
-  ring: '#525252', // --ring: oklch(0.439 0 0)
-  sidebar: '#131415', // --sidebar: oklch(0.1906 0.0026 247.96)
-  sidebarForeground: '#FAFAFA', // --sidebar-foreground: oklch(0.985 0 0)
-  sidebarPrimary: '#0D9FFF', // --sidebar-primary: #0d9fff
-  sidebarPrimaryForeground: '#FAFAFA', // --sidebar-primary-foreground: oklch(0.985 0 0)
-  sidebarAccent: '#242629', // --sidebar-accent: oklch(0.269 0.005 250)
-  sidebarAccentForeground: '#FAFAFA', // --sidebar-accent-foreground: oklch(0.985 0 0)
-  sidebarBorder: '#262626', // --sidebar-border: oklch(0.269 0 0)
-  sidebarRing: '#0D9FFF', // --sidebar-ring: #0d9fff
+  /* --- HeroUI core (variables.css @variant dark) --- */
+  background: '#060607', // oklch(12% 0.005 285.823)
+  foreground: '#FCFCFC', // --snow
+  surface: '#18181B', // --eclipse
+  surfaceForeground: '#FCFCFC',
+  surfaceSecondary: '#232325', // oklch(0.257 0.0037 286.14)
+  surfaceSecondaryForeground: '#FCFCFC',
+  surfaceTertiary: '#262728', // oklch(0.2721 0.0024 247.91)
+  surfaceTertiaryForeground: '#FCFCFC',
+  overlay: '#18181B',
+  overlayForeground: '#FCFCFC',
+  backdrop: '#00000033', // oklch(0% 0 0 / 20%)
+  /** HeroUI --muted is a muted TEXT color (oklch 0.705). */
+  muted: '#9F9FA9',
+  default: '#27272A', // oklch(27.4% 0.006 286.033)
+  defaultForeground: '#FCFCFC',
+  accent: '#0485F7', // oklch(0.6204 0.195 253.83)
+  accentForeground: '#FCFCFC',
+  segment: '#46464C', // oklch(0.3964 0.01 285.93)
+  segmentForeground: '#FCFCFC',
+  border: '#28282C', // oklch(28% 0.006 286.033)
+  separator: '#47474B', // oklch(40% 0.006 286.033)
+  focus: '#0485F7',
+  link: '#FCFCFC',
 
-  /* --- charts (variables.scss --chart-1..5) --- */
-  chart1: '#1447E6', // oklch(0.488 0.243 264.376)
-  chart2: '#00BC7D', // oklch(0.696 0.17 162.48)
-  chart3: '#FE9A00', // oklch(0.769 0.188 70.08)
-  chart4: '#AD46FF', // oklch(0.627 0.265 303.9)
-  chart5: '#FF2056', // oklch(0.645 0.246 16.439)
+  /* --- form fields --- */
+  fieldBackground: '#18181B',
+  fieldForeground: '#FCFCFC',
+  fieldPlaceholder: '#9F9FA9',
+  fieldBorder: 'transparent' as const,
 
   /* --- status --- */
-  success: '#04A52D', // oklch(0.627 0.196 145.03) (same both modes)
-  warning: '#FE9A00', // oklch(0.769 0.188 70.08) (same both modes)
+  success: '#17C964',
+  successForeground: '#18181B',
+  warning: '#F7B750', // oklch(0.8203 0.1388 76.34)
+  warningForeground: '#18181B',
+  danger: '#DB3B3E', // oklch(0.594 0.1967 24.63)
+  dangerForeground: '#FCFCFC',
 
-  /* --- HeroUI semantic layer --- */
-  surface: '#1C1D1E',
-  surfaceForeground: '#FAFAFA',
-  surfaceSecondary: '#262626',
-  surfaceSecondaryForeground: '#FAFAFA',
-  surfaceTertiary: '#262626',
-  surfaceTertiaryForeground: '#FAFAFA',
-  overlay: '#0A0A0A',
-  overlayForeground: '#FAFAFA',
-  default: '#262626',
-  defaultForeground: '#FAFAFA',
-  segment: '#262626',
-  segmentForeground: '#FAFAFA',
-  brandAccent: '#0D9FFF',
-  brandAccentForeground: '#171717', // dark --primary-foreground (exact)
-  danger: '#82181A',
-  dangerForeground: '#FB2C36',
-  focus: '#0D9FFF',
-  link: '#0D9FFF',
-  backdrop: '#00000099', // oklch(0% 0 0 / 60%)
+  /* --- legacy alias keys (Amplify/shadcn names → HeroUI values) --- */
+  card: '#18181B',
+  cardForeground: '#FCFCFC',
+  popover: '#18181B',
+  popoverForeground: '#FCFCFC',
+  primary: '#0485F7',
+  primaryForeground: '#FCFCFC',
+  secondary: '#27272A',
+  secondaryForeground: '#FCFCFC',
+  mutedForeground: '#9F9FA9',
+  destructive: '#DB3B3E',
+  destructiveForeground: '#FCFCFC',
+  input: '#28282C',
+  ring: '#0485F7',
 
-  /* --- amplify-elements resolution layer --- */
+  /* --- amplify-elements compat layer resolved to HeroUI tokens --- */
   elements: {
     background: 'transparent' as const,
-    bgDepth1: '#0A0A0A',
-    bgDepth2: '#1C1D1E',
-    bgDepth3: '#262626',
-    bgDepth4: '#0A0A0A',
-    textPrimary: '#FAFAFA',
-    textSecondary: '#A1A1A1',
-    textTertiary: '#A1A1A1',
-    codeBackground: '#262626',
-    codeText: '#FAFAFA',
-    buttonPrimaryBackground: '#0D9FFF',
-    buttonPrimaryBackgroundHover: '#25A9FF', // color-mix(primary, white 10%)
-    buttonPrimaryText: '#171717',
-    buttonSecondaryBackground: '#262626',
-    buttonSecondaryBackgroundHover: '#3C3C3C', // color-mix(secondary, white 10%)
-    buttonSecondaryText: '#FAFAFA',
-    buttonDangerBackground: '#82181A',
-    buttonDangerBackgroundHover: '#8F2F31', // color-mix(destructive, white 10%)
-    buttonDangerText: '#FB2C36',
-    itemContentDefault: '#A1A1A1',
-    itemContentActive: '#FAFAFA',
-    itemContentAccent: '#0D9FFF',
-    itemContentDanger: '#82181A',
+    bgDepth1: '#060607',
+    bgDepth2: '#18181B',
+    bgDepth3: '#232325',
+    bgDepth4: '#18181B',
+    textPrimary: '#FCFCFC',
+    textSecondary: '#9F9FA9',
+    textTertiary: '#9F9FA9',
+    codeBackground: '#232325',
+    codeText: '#FCFCFC',
+    buttonPrimaryBackground: '#0485F7',
+    buttonPrimaryBackgroundHover: '#3592F9',
+    buttonPrimaryText: '#FCFCFC',
+    buttonSecondaryBackground: '#27272A',
+    buttonSecondaryBackgroundHover: '#2E2E31', // default-hover mix
+    buttonSecondaryText: '#FCFCFC',
+    buttonDangerBackground: '#DB3B3E',
+    buttonDangerBackgroundHover: '#E15451', // danger-hover mix
+    buttonDangerText: '#FCFCFC',
+    itemContentDefault: '#9F9FA9',
+    itemContentActive: '#FCFCFC',
+    itemContentAccent: '#0485F7',
+    itemContentDanger: '#DB3B3E',
     itemBackgroundDefault: 'transparent' as const,
-    itemBackgroundActive: '#262626',
-    itemBackgroundAccent: '#262626',
-    itemBackgroundDanger: '#82181A33',
-    iconSuccess: '#04A52D',
-    iconError: '#82181A',
-    iconPrimary: '#FAFAFA',
-    iconSecondary: '#A1A1A1',
-    iconTertiary: '#A1A1A1',
-    dividerColor: '#262626',
-    promptBackground: '#0A0A0A',
-    loaderBackground: '#262626',
-    loaderProgress: '#0D9FFF',
-    focus: '#0D9FFF',
-    focusHover: '#25A9FF', // color-mix(#0d9fff, white 10%)
-    focusForeground: '#FAFAFA',
-    messagesBackground: '#262626',
-    messagesLinkColor: '#0D9FFF',
-    messagesCodeBackground: '#1C1D1E',
-    messagesInlineCodeBackground: '#262626',
-    messagesInlineCodeText: '#FAFAFA',
-    artifactsBackground: '#1C1D1E',
-    artifactsBackgroundHover: '#262626',
-    artifactsBorderColor: '#262626',
-    artifactsInlineCodeBackground: '#262626',
-    artifactsInlineCodeText: '#FAFAFA',
-    actionsBackground: '#1C1D1E',
-    actionsCodeBackground: '#262626',
-    ctaBackground: '#262626',
-    ctaText: '#FAFAFA',
+    itemBackgroundActive: '#27272A',
+    itemBackgroundAccent: '#0485F726',
+    itemBackgroundDanger: '#DB3B3E26',
+    iconSuccess: '#17C964',
+    iconError: '#DB3B3E',
+    iconPrimary: '#FCFCFC',
+    iconSecondary: '#9F9FA9',
+    iconTertiary: '#9F9FA9',
+    dividerColor: '#28282C',
+    promptBackground: '#18181B',
+    loaderBackground: '#232325',
+    loaderProgress: '#0485F7',
+    focus: '#0485F7',
+    focusHover: '#3592F9',
+    focusForeground: '#FCFCFC',
+    messagesBackground: '#232325',
+    messagesLinkColor: '#0485F7',
+    messagesCodeBackground: '#18181B',
+    messagesInlineCodeBackground: '#232325',
+    messagesInlineCodeText: '#FCFCFC',
+    artifactsBackground: '#18181B',
+    artifactsBackgroundHover: '#27272A',
+    artifactsBorderColor: '#28282C',
+    artifactsInlineCodeBackground: '#232325',
+    artifactsInlineCodeText: '#FCFCFC',
+    actionsBackground: '#18181B',
+    actionsCodeBackground: '#232325',
+    ctaBackground: '#232325',
+    ctaText: '#FCFCFC',
   },
 
-  /* --- shadows --- */
-  dropdownShadow: 'rgba(255, 255, 255, 0.1)', // color-mix(white, transparent 90%)
+  /* --- shadow color: HeroUI dark has NO drop shadow (inset hairline only);
+         RN still needs a real shadow for elevation, so a dim black is used. --- */
+  dropdownShadow: 'rgba(0, 0, 0, 0.3)',
 
-  /* --- terminal palette (dark) --- */
+  /* --- terminal palette (dark, verbatim leaf) --- */
   terminal: {
-    background: '#0A0A0A',
+    background: '#060607',
     foreground: '#EFF0EB',
     selectionBackground: '#97979B33',
     black: '#000000',
@@ -433,10 +439,6 @@ const dark = {
     brightCyan: '#9AEDFE',
     brightWhite: '#F1F1F0',
   },
-
-  /* --- scrollbar --- */
-  scrollbarThumb: 'rgba(100, 100, 100, 0.3)',
-  scrollbarThumbHover: 'rgba(10, 10, 10, 0.8)',
 };
 
 export const colors = { light, dark } as const;
@@ -445,9 +447,7 @@ export type ColorPalette = typeof dark;
 
 /* Compile-time guarantee: light exposes the identical token set as dark
  * (bidirectional KEY parity — values include nested elements/terminal
- * objects, so only keys are compared).
- * Round-7 fix: the previous assertion mapped keys to `keyof typeof light`
- * (key NAMES as value types), which no palette could ever satisfy. */
+ * objects, so only keys are compared). */
 type _PaletteParityCheck = Record<keyof ColorPalette, unknown>;
 const _parity: _PaletteParityCheck = light;
 void _parity;
@@ -455,27 +455,36 @@ const _parityReverse: Record<keyof typeof light, unknown> = dark;
 void _parityReverse;
 
 /* ══════════════════════════════════════════════════════════════════════
- * 3. RADIUS — variables.scss `--radius: 0.625rem` (corrects the app's 0.5rem)
+ * 3. RADIUS — HeroUI-owned scale (global.css must never override --radius /
+ *    --field-radius). px conversions of variables.css:
+ *    --radius: 0.5rem (8px) · --field-radius: calc(--radius * 1.75) (14px)
+ *    --radius-xs..3xl: calc(--radius * 0.25|0.5|0.75|1|1.5|2|3)
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const radius = {
-  /** --radius: 0.625rem — Amplify's single base radius (10px). */
-  base: 10,
-  /** --field-radius: calc(var(--radius) * 1.5) — HeroUI form (15px). */
-  field: 15,
-  /** UnoCSS preset defaults used throughout Amplify components. */
-  sm: 2,
+  xs: 2,
+  /** --radius-sm: calc(var(--radius) * 0.5) */
+  sm: 4,
+  /** --radius-md: calc(var(--radius) * 0.75) */
   md: 6,
+  /** --radius (base): 0.5rem = 8px */
+  base: 8,
+  /** --radius-lg: calc(var(--radius) * 1) */
   lg: 8,
+  /** --radius-xl: calc(var(--radius) * 1.5) */
   xl: 12,
+  /** --field-radius: calc(var(--radius) * 1.75) = 14px */
+  field: 14,
+  /** --radius-2xl: calc(var(--radius) * 2) */
   '2xl': 16,
+  /** --radius-3xl: calc(var(--radius) * 3) */
   '3xl': 24,
   full: 9999,
 } as const;
 
 /* ══════════════════════════════════════════════════════════════════════
  * 4. SPACING — Amplify defines no custom spacing (uno 4pt grid); the app's
- * ratified 4pt scale (constants/theme.ts Spacing) is kept 1:1 for drop-in.
+ *    ratified 4pt scale (constants/theme.ts Spacing) is kept 1:1 for drop-in.
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const spacing = {
@@ -489,25 +498,15 @@ export const spacing = {
 } as const;
 
 /* ══════════════════════════════════════════════════════════════════════
- * 5. TYPOGRAPHY — Markdown.module.scss + variables.scss @font-face
+ * 5. TYPOGRAPHY — Markdown scale kept from the port; fonts stay SYSTEM
+ *    (no Inter/Almarai/Geist web fonts are bundled — BrandLogo note and
+ *    global.css stacks fall through to system faces).
  * ══════════════════════════════════════════════════════════════════════ */
 
 /**
- * Amplify-exact family names. NOT yet loadable in this app: _layout.tsx only
- * loads MaterialCommunityIcons/MaterialIcons via useFonts today.
- * INTEGRATION NOTE (next round — do NOT edit _layout from tokens work):
- *   1. Copy from Amplify/public/fonts into z.ai-mobile/assets/fonts/:
- *      Almarai-Regular.ttf, Almarai-Bold.ttf (UI),
- *      GeistMono-Regular.ttf, GeistMono-Bold.ttf (code). Optional: Outfit.
- *   2. In app/_layout.tsx extend the existing useFonts map:
- *        Almarai: require('@/assets/fonts/Almarai-Regular.ttf'),
- *        AlmaraiBold: require('@/assets/fonts/Almarai-Bold.ttf'),
- *        GeistMono: require('@/assets/fonts/GeistMono-Regular.ttf'),
- *        GeistMonoBold: require('@/assets/fonts/GeistMono-Bold.ttf'),
- *   3. Then switch fonts.sans → 'Almarai' and fonts.mono → 'GeistMono'.
- * (Amplify's web truth: body = 'Almarai' via index.scss; code/pre =
- *  'Geist Mono'; root.tsx additionally loads Inter + Roboto Mono from
- *  Google Fonts — there is NO plain 'Geist' sans face in Amplify.)
+ * Legacy family names from the Amplify port. NOT loadable in this app:
+ * _layout.tsx only loads MaterialCommunityIcons/MaterialIcons today, and
+ * the HeroUI-default directive keeps fonts system — do not add font deps.
  */
 export const brandFonts = {
   sans: 'Almarai',
@@ -517,7 +516,8 @@ export const brandFonts = {
   display: 'Outfit',
 } as const;
 
-/** RN-safe families to use TODAY (until the useFonts note above lands). */
+/** RN-safe families to use TODAY (system faces; the HeroUI example app's
+ *  'Inter-*' faces were deliberately NOT adopted — no new font deps). */
 export const fonts = Platform.select({
   ios: { sans: 'system-ui', mono: 'ui-monospace' },
   default: { sans: 'normal', mono: 'monospace' },
@@ -533,7 +533,7 @@ export const typography = {
   code: { fontSize: 13 },
   /** Paragraph gap: > *:not(:last-child) margin-block-end 16px */
   paragraphSpacing: 16,
-  /** Headings: weight 650 (no 650 face in Almarai → renders bold), h1 1.5em / h2 1.3em / h3 1.15em / h4 1em */
+  /** Headings: h1 1.5em / h2 1.3em / h3 1.15em / h4 1em of the 17px body */
   headings: {
     weight: '700' as const,
     h1: 26, // 17 * 1.5 ≈ 25.5
@@ -541,66 +541,33 @@ export const typography = {
     h3: 20, // 17 * 1.15 ≈ 19.6
     h4: 17,
   },
-  /** Uno text scale (text-xs..text-xl, the sizes Amplify classes use). */
+  /** Uno text scale (text-xs..text-xl). */
   sizes: { xs: 12, sm: 14, base: 16, lg: 18, xl: 20 } as const,
-  /** Weights available as Almarai faces: 300/400/700/800. */
   weights: { light: '300', regular: '400', medium: '500', semibold: '600', bold: '700', extrabold: '800' } as const,
 } as const;
 
 /* ══════════════════════════════════════════════════════════════════════
- * 6. SHADOWS — Amplify defines exactly ONE shadow token
- * (--amplify-elements-sidebar-dropdownShadow = color-mix 10%). Its color is
- * exact; the RN geometry below (radius 8 / elevation 3) is the mobile
- * rendering of a soft dropdown and is the ONLY non-Amplify-literal here.
+ * 6. SHADOWS — HeroUI light shadows: --overlay-shadow peaks at
+ *    rgba(0,0,0,0.06); dark mode uses no drop shadow (inset hairline).
+ *    The RN geometry (radius 8 / elevation 3) is unchanged from the port.
  * ══════════════════════════════════════════════════════════════════════ */
 
 export function dropdownShadowStyle(scheme: SchemeName) {
   return scheme === 'dark'
-    ? { shadowColor: '#FFFFFF', shadowOpacity: 0.1, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 3 }
-    : { shadowColor: '#000000', shadowOpacity: 0.1, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 3 };
+    ? { shadowColor: '#000000', shadowOpacity: 0.3, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 3 }
+    : { shadowColor: '#000000', shadowOpacity: 0.06, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 3 };
 }
 
 /* ══════════════════════════════════════════════════════════════════════
- * 7. LAYOUT — variables.scss lengths + BaseChat.module.scss
- * ══════════════════════════════════════════════════════════════════════ */
-
-export const layout = {
-  /** --header-height: 44px (light) / 48px (dark) */
-  headerHeight: { light: 44, dark: 48 } as const,
-  /** --chat-max-width: 700px */
-  chatMaxWidth: 700,
-  /** BaseChat --chat-min-width: 32rem (web split layout reference) */
-  chatMinWidthWeb: 512,
-  /** App constant kept for compatibility (constants/theme.ts). */
-  maxContentWidth: 800,
-} as const;
-
-/* ══════════════════════════════════════════════════════════════════════
- * 8. BRAND MARK — Amplify/app/components/sidebar/amplify.jsx, exact colors
- * ══════════════════════════════════════════════════════════════════════ */
-
-export const brand = {
-  /** Dark tile bg — coincides exactly with dark --sidebar (#131415). */
-  markBackground: '#131415',
-  /** Light-mask portal tile (Amplify hover variant). */
-  markBackgroundHover: '#EAEAEA',
-  /** Glyph fill on the dark tile. */
-  markGlyph: '#FFFFFF',
-  /** Glyph fill on the hover/light portal tile — rgb(255, 97, 73). */
-  markGlyphHover: '#FF6149',
-  /** Wordmark (Amplify sidebar: name + "AI agent platform" subtitle). */
-  name: 'Zai',
-  tagline: 'AI agent platform',
-} as const;
-
-/* ══════════════════════════════════════════════════════════════════════
- * 9. AGENT SCENE COLORS — z.ai SUBSTANCE (R5 §7 via FEATURES.md), NOT part
- * of the Amplify palette. Exempt from the visual-identity charter on
- * purpose: these identify z.ai platform agent scenes.
+ * 7. AGENT SCENE COLORS — z.ai SUBSTANCE (R5 §7 via FEATURES.md), NOT part
+ * of the theme palette. Exempt from the HeroUI-default directive on
+ * purpose: these identify z.ai platform agent scenes. general_agent is
+ * revalued to HeroUI --accent (#0485F7); the other scene hues are z.ai
+ * platform identity and stay verbatim.
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const agentScenes = {
-  general_agent: '#0D9FFF',
+  general_agent: '#0485F7', // HeroUI --accent
   web_dev: '#8945E9',
   write: '#F59E0B',
   analysis: '#9C27B0',
@@ -608,7 +575,7 @@ export const agentScenes = {
 } as const;
 
 /* ══════════════════════════════════════════════════════════════════════
- * 10. THE tokens OBJECT + theme() helper (dark-first, app default)
+ * 8. THE tokens OBJECT + theme() helper (dark-first, app default)
  * ══════════════════════════════════════════════════════════════════════ */
 
 export const tokens = {
@@ -620,8 +587,6 @@ export const tokens = {
   typography,
   fonts,
   brandFonts,
-  layout,
-  brand,
   agentScenes,
 } as const;
 

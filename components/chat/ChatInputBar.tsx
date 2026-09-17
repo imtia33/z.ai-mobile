@@ -323,6 +323,7 @@ export function ChatInputBar({
               modelName={modelName}
               locked={modelLocked || isStreaming}
               onSelect={onModelSelect}
+              isAgentMode={isAgentMode}
             />
 
             {/* ChatModeToggle port — agent-active vs chat-inactive visual states */}

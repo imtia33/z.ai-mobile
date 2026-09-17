@@ -59,7 +59,9 @@ export interface Message {
   done?: boolean;
   // R3 §2.6 wire contract: error is an OBJECT (or absent), never a boolean —
   // a boolean here 500s the Go unmarshaler on updateChat (review 4-a A1).
-  error?: { code?: string | number; content?: string } | null;
+  // R3 §2.6 types the error object as { code?: string | number; content: string }
+  // — content is REQUIRED (set on failed assistant messages).
+  error?: { code?: string | number; content: string } | null;
   info?: unknown;
   sources?: MessageSource[];
   statusHistory?: MessageStatusHistory[];
@@ -156,13 +158,26 @@ export interface ChatCompletionRequest {
     content: string;
   }>;
   signature_prompt: string;
+  // R2 §2 params: settings.params spread (temperature/top_p/top_k numbers) +
+  // format string, keep_alive NUMBER (seconds — R2 §2 recommended interface
+  // `keep_alive?: number`; R3 §2.3 `keep_alive?: number | null` "keep-alive
+  // seconds"; R7 §7.1), stop string[]. Go unmarshals keep_alive as a number —
+  // a string here would 400 "Mismatch type number with value string", the
+  // same class of bug as the Task-5 preview_mode string/bool rejection.
   params: {
     format?: string;
-    keep_alive?: string;
+    keep_alive?: number;
     stop?: string[];
+    temperature?: number;
+    top_p?: number;
+    top_k?: number;
+    [key: string]: unknown; // R2 §2: settings.params passthrough
   };
-  extra?: unknown;
-  files?: unknown;
+  // R2 §2: `extra: <string[]>` — MCP server names + "advanced-search" flag.
+  extra?: string[];
+  // R2 §2: uploaded file refs (id, type, name, …) — same MessageFile shape
+  // as ChatData.files (R3 §2.2 enforces []MessageFile server-side).
+  files?: MessageFile[];
   mcp_servers?: string[];
   features: ChatCompletionFeatures;
   variables: Record<string, string>;
@@ -175,6 +190,11 @@ export interface ChatCompletionRequest {
     title_generation: boolean;
     tags_generation: boolean;
   };
+  // R2 §2 conditional fields (documented, not currently sent by the app):
+  // stream_options only when stream AND model.capabilities.usage;
+  // captcha_verify_param only when settings.features.enable_captcha.
+  stream_options?: { include_usage: boolean };
+  captcha_verify_param?: string;
 }
 
 // ─── SSE event types (from R2 §3.7) ─────────────────────────────────────
