@@ -23,19 +23,30 @@ let _highlighter: HighlighterCore | null = null;
 // Default theme: dark-plus (same as Amplify)
 const DEFAULT_THEME = 'dark-plus';
 
-// Common languages to preload (per Amplify's CodeBlock usage)
-const COMMON_LANGS = [
-  'typescript',
-  'javascript',
-  'jsx',
-  'tsx',
-  'json',
-  'html',
-  'css',
-  'python',
-  'bash',
-  'markdown',
-];
+// Static imports for common languages (Metro doesn't support dynamic imports)
+import langTypescript from '@shikijs/langs/typesscript';
+import langJavascript from '@shikijs/langs/javascript';
+import langJsx from '@shikijs/langs/jsx';
+import langTsx from '@shikijs/langs/tsx';
+import langJson from '@shikijs/langs/json';
+import langHtml from '@shikijs/langs/html';
+import langCss from '@shikijs/langs/css';
+import langPython from '@shikijs/langs/python';
+import langBash from '@shikijs/langs/bash';
+import langMarkdown from '@shikijs/langs/markdown';
+
+const LANG_MODULES: Record<string, any> = {
+  typescript: langTypescript,
+  javascript: langJavascript,
+  jsx: langJsx,
+  tsx: langTsx,
+  json: langJson,
+  html: langHtml,
+  css: langCss,
+  python: langPython,
+  bash: langBash,
+  markdown: langMarkdown,
+};
 
 /**
  * Initialize the Shiki highlighter singleton.
@@ -46,7 +57,7 @@ async function getHighlighter(): Promise<HighlighterCore> {
 
   _highlighter = await createHighlighterCore({
     themes: [import('@shikijs/themes/dark-plus')],
-    langs: COMMON_LANGS.map((lang) => import(`@shikijs/langs/${lang}`)),
+    langs: Object.values(LANG_MODULES),
     engine: createOnigurumaEngine(import('shiki/wasm')),
   });
 
