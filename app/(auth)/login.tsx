@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput } from 'react-native';
+import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { Button, ControlField, Label } from 'heroui-native';
+import { Button } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
@@ -30,21 +30,38 @@ export default function LoginScreen() {
   const [error, setError] = useState<string | null>(null);
   const [captchaVisible, setCaptchaVisible] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  // Track when the captcha was solved — tokens expire (~60s)
+  const [captchaTime, setCaptchaTime] = useState<number | null>(null);
 
-  // Captcha solved → store the token (don't submit yet)
+  // Captcha solved → store the token + timestamp
   const handleCaptcha = (token: string | null) => {
     setCaptchaVisible(false);
     if (token) {
       setCaptchaToken(token);
+      setCaptchaTime(Date.now());
       setError(null);
     } else {
       setCaptchaToken(null);
+      setCaptchaTime(null);
     }
   };
 
-  // Submit — only fires when captcha is already verified
+  // Check if captcha is still fresh (< 50 seconds old)
+  const isCaptchaFresh = () => {
+    if (!captchaToken || !captchaTime) return false;
+    return Date.now() - captchaTime < 50000;
+  };
+
+  // Submit — re-opens captcha if expired, otherwise sends the request
   const handleSignIn = async () => {
     if (!captchaToken) return;
+    // If token is stale, re-open captcha instead of wasting an API call
+    if (!isCaptchaFresh()) {
+      setCaptchaToken(null);
+      setCaptchaTime(null);
+      setCaptchaVisible(true);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -57,10 +74,10 @@ export default function LoginScreen() {
       router.replace('/');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Sign in failed';
-      // If the captcha token was rejected, clear it so the user re-verifies
       if (msg.toLowerCase().includes('captcha')) {
         setCaptchaToken(null);
-        setError('Captcha expired. Please verify again.');
+        setCaptchaTime(null);
+        setCaptchaVisible(true);
       } else {
         setError(msg);
       }
@@ -95,11 +112,26 @@ export default function LoginScreen() {
 
   const canSubmit = email.trim() && password.trim() && captchaToken && !loading;
 
+  // Custom checkbox: [✓] text  (checkbox first, then label)
+  const renderCheckbox = (checked: boolean, onPress: () => void, label: string, linkColor?: string) => (
+    <Pressable onPress={onPress} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+      <View style={{
+        width: 22, height: 22, borderRadius: 6,
+        backgroundColor: checked ? '#0d9fff' : 'transparent',
+        borderWidth: 1.5, borderColor: checked ? '#0d9fff' : mutedColor,
+        alignItems: 'center', justifyContent: 'center',
+      }}>
+        {checked && <Icon name="check" size={14} color="#fff" />}
+      </View>
+      <Text style={{ fontSize: 14, color: textColor, flexShrink: 1 }}>{label}</Text>
+    </Pressable>
+  );
+
   return (
     <ScreenContainer>
-      <View style={{ flex: 1, paddingHorizontal: 24, justifyContent: 'center' }}>
+      <ScrollView contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 24, justifyContent: 'center' }} keyboardShouldPersistTaps="handled">
         {/* Logo */}
-        <View style={{ alignItems: 'center', marginBottom: 40 }}>
+        <View style={{ alignItems: 'center', marginBottom: 40, marginTop: 60 }}>
           <View style={{
             width: 64, height: 64, borderRadius: 16,
             backgroundColor: '#0d9fff', alignItems: 'center', justifyContent: 'center',
@@ -112,7 +144,7 @@ export default function LoginScreen() {
         </View>
 
         {/* Form */}
-        <View style={{ gap: 16 }}>
+        <View style={{ gap: 16, marginBottom: 32 }}>
           {/* Email */}
           <View>
             <Text style={{ fontSize: 14, fontWeight: '500', color: textColor, marginBottom: 6 }}>Email</Text>
@@ -165,14 +197,9 @@ export default function LoginScreen() {
             </View>
           </View>
 
-          {/* Remember + Forgot */}
+          {/* Remember me [✓] text + Forgot password */}
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <ControlField isSelected={remember} onSelectedChange={setRemember} style={{ flex: 1 }}>
-              <Label style={{ flex: 1 }}>
-                <Text style={{ fontSize: 14, color: textColor }}>Remember me</Text>
-              </Label>
-              <ControlField.Indicator variant="checkbox" />
-            </ControlField>
+            {renderCheckbox(remember, () => setRemember(!remember), 'Remember me')}
             <Pressable>
               <Text style={{ fontSize: 14, color: '#0d9fff' }}>Forgot password?</Text>
             </Pressable>
@@ -180,7 +207,7 @@ export default function LoginScreen() {
 
           {/* CAPTCHA verification — separate from submit */}
           <Pressable
-            onPress={() => { setCaptchaToken(null); setCaptchaVisible(true); }}
+            onPress={() => { setCaptchaToken(null); setCaptchaTime(null); setCaptchaVisible(true); }}
             style={{
               flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
               height: 52, borderRadius: 12,
@@ -241,13 +268,13 @@ export default function LoginScreen() {
         </View>
 
         {/* Footer */}
-        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 32 }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'center', marginBottom: 40 }}>
           <Text style={{ fontSize: 14, color: mutedColor }}>New to Zai? </Text>
           <Pressable onPress={() => router.push('/(auth)/signup')}>
             <Text style={{ fontSize: 14, color: '#0d9fff', fontWeight: '500' }}>Create account</Text>
           </Pressable>
         </View>
-      </View>
+      </ScrollView>
 
       <CaptchaWebView visible={captchaVisible} onClose={handleCaptcha} />
     </ScreenContainer>

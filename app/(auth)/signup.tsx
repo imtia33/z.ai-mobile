@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput } from 'react-native';
+import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { Button, Checkbox, ControlField, Label } from 'heroui-native';
+import { Button } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
@@ -20,6 +20,7 @@ export default function SignupScreen() {
   const mutedColor = isDark ? '#9aa' : '#666';
   const inputBg = isDark ? '#1a1a1f' : '#f4f4f5';
   const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
+  const successColor = '#22c55e';
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -30,21 +31,33 @@ export default function SignupScreen() {
   const [error, setError] = useState<string | null>(null);
   const [captchaVisible, setCaptchaVisible] = useState(false);
   const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaTime, setCaptchaTime] = useState<number | null>(null);
 
-  // Captcha solved → store the token (don't submit yet)
   const handleCaptcha = (token: string | null) => {
     setCaptchaVisible(false);
     if (token) {
       setCaptchaToken(token);
+      setCaptchaTime(Date.now());
       setError(null);
     } else {
       setCaptchaToken(null);
+      setCaptchaTime(null);
     }
   };
 
-  // Submit — only fires when captcha is already verified
+  const isCaptchaFresh = () => {
+    if (!captchaToken || !captchaTime) return false;
+    return Date.now() - captchaTime < 50000;
+  };
+
   const handleSignUp = async () => {
     if (!captchaToken) return;
+    if (!isCaptchaFresh()) {
+      setCaptchaToken(null);
+      setCaptchaTime(null);
+      setCaptchaVisible(true);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -58,7 +71,8 @@ export default function SignupScreen() {
       const msg = err instanceof Error ? err.message : 'Sign up failed';
       if (msg.toLowerCase().includes('captcha')) {
         setCaptchaToken(null);
-        setError('Captcha expired. Please verify again.');
+        setCaptchaTime(null);
+        setCaptchaVisible(true);
       } else {
         setError(msg);
       }
@@ -66,9 +80,6 @@ export default function SignupScreen() {
       setLoading(false);
     }
   };
-
-  const successColor = '#22c55e';
-  const canSubmit = name.trim() && email.trim() && password.trim() && agreeTerms && captchaToken && !loading;
 
   const handleOAuth = async (provider: 'google' | 'github') => {
     setLoading(true);
@@ -82,7 +93,24 @@ export default function SignupScreen() {
     } finally { setLoading(false); }
   };
 
-  // Reusable input field renderer — fixed-width icon containers, no cutoff
+  const canSubmit = name.trim() && email.trim() && password.trim() && agreeTerms && captchaToken && !loading;
+
+  // Custom checkbox: [✓] text  (checkbox first, then label)
+  const renderCheckbox = (checked: boolean, onPress: () => void, label: React.ReactNode) => (
+    <Pressable onPress={onPress} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
+      <View style={{
+        width: 22, height: 22, borderRadius: 6,
+        backgroundColor: checked ? '#0d9fff' : 'transparent',
+        borderWidth: 1.5, borderColor: checked ? '#0d9fff' : mutedColor,
+        alignItems: 'center', justifyContent: 'center',
+        marginTop: 2,
+      }}>
+        {checked && <Icon name="check" size={14} color="#fff" />}
+      </View>
+      <Text style={{ fontSize: 14, color: mutedColor, flexShrink: 1, flex: 1 }}>{label}</Text>
+    </Pressable>
+  );
+
   const renderField = (
     label: string, icon: string, value: string, onChange: (v: string) => void,
     placeholder: string, opts?: { secure?: boolean; keyboardType?: 'default' | 'email-address'; autoComplete?: string; trailing?: React.ReactNode }
@@ -119,14 +147,14 @@ export default function SignupScreen() {
 
   return (
     <ScreenContainer>
-      <View style={{ flex: 1, paddingHorizontal: 24, justifyContent: 'center' }}>
+      <ScrollView contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 24, justifyContent: 'center' }} keyboardShouldPersistTaps="handled">
         {/* Back */}
-        <Pressable onPress={() => router.back()} style={{ position: 'absolute', top: 16, left: 24 }}>
+        <Pressable onPress={() => router.back()} style={{ position: 'absolute', top: 16, left: 24, zIndex: 10 }}>
           <Icon name="arrow-left" size={24} color={textColor} />
         </Pressable>
 
         {/* Logo */}
-        <View style={{ alignItems: 'center', marginBottom: 32 }}>
+        <View style={{ alignItems: 'center', marginBottom: 32, marginTop: 60 }}>
           <View style={{
             width: 64, height: 64, borderRadius: 16,
             backgroundColor: '#0d9fff', alignItems: 'center', justifyContent: 'center',
@@ -139,26 +167,25 @@ export default function SignupScreen() {
         </View>
 
         {/* Form */}
-        <View style={{ gap: 16 }}>
+        <View style={{ gap: 16, marginBottom: 32 }}>
           {renderField('Name', 'account-outline', name, setName, 'Your name', { autoComplete: 'name' })}
           {renderField('Email', 'email-outline', email, setEmail, 'you@example.com', { keyboardType: 'email-address', autoComplete: 'email' })}
           {renderField('Password', 'lock-outline', password, setPassword, '••••••••', { secure: !showPassword, autoComplete: 'password-new', trailing: eyeTrailing })}
 
-          {/* Terms — ControlField wraps checkbox + label in a pressable area */}
-          <ControlField isSelected={agreeTerms} onSelectedChange={setAgreeTerms}>
-            <Label style={{ flex: 1 }}>
-              <Text style={{ fontSize: 14, color: mutedColor }}>
-                I agree to the{' '}
-                <Text style={{ color: '#0d9fff' }}>Terms of Service</Text> and{' '}
-                <Text style={{ color: '#0d9fff' }}>Privacy Policy</Text>
-              </Text>
-            </Label>
-            <ControlField.Indicator variant="checkbox" />
-          </ControlField>
+          {/* Terms: [✓] I agree to the Terms of Service and Privacy Policy */}
+          {renderCheckbox(
+            agreeTerms,
+            () => setAgreeTerms(!agreeTerms),
+            <>
+              I agree to the{' '}
+              <Text style={{ color: '#0d9fff' }}>Terms of Service</Text> and{' '}
+              <Text style={{ color: '#0d9fff' }}>Privacy Policy</Text>
+            </>
+          )}
 
           {/* CAPTCHA verification — separate from submit */}
           <Pressable
-            onPress={() => { setCaptchaToken(null); setCaptchaVisible(true); }}
+            onPress={() => { setCaptchaToken(null); setCaptchaTime(null); setCaptchaVisible(true); }}
             style={{
               flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
               height: 52, borderRadius: 12,
@@ -211,13 +238,14 @@ export default function SignupScreen() {
           </View>
         </View>
 
-        <View style={{ flexDirection: 'row', justifyContent: 'center', marginTop: 32 }}>
+        {/* Footer */}
+        <View style={{ flexDirection: 'row', justifyContent: 'center', marginBottom: 40 }}>
           <Text style={{ fontSize: 14, color: mutedColor }}>Already have an account? </Text>
           <Pressable onPress={() => router.push('/(auth)/login')}>
             <Text style={{ fontSize: 14, color: '#0d9fff', fontWeight: '500' }}>Sign in</Text>
           </Pressable>
         </View>
-      </View>
+      </ScrollView>
 
       <CaptchaWebView visible={captchaVisible} onClose={handleCaptcha} />
     </ScreenContainer>
