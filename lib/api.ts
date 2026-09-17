@@ -206,54 +206,52 @@ export const api = {
   getToken,
 };
 
-// ─── SSO (OAuth) — per R1 + R-Dev1 research ─────────────────────────────
+// ─── SSO (OAuth) — per R1 research ──────────────────────────────────────
 //
-// z.ai OAuth Flow B (verified live in R1):
-//   1. App opens https://chat.z.ai/oauth/{provider}/login?redirect_uri=zcode://oauth-callback
-//   2. z.ai redirects to Google/GitHub/MaaS
-//   3. User authenticates at the provider
-//   4. Provider redirects back to z.ai's /oauth/{provider}/callback
-//   5. z.ai mints a session JWT and redirects to zcode://oauth-callback#token=<jwt>
+// z.ai's OAuth flow (verified live in R1):
+//   1. Open https://chat.z.ai/oauth/{provider}/login
+//   2. z.ai redirects to Google/GitHub → user authenticates
+//   3. Provider redirects back to z.ai's /oauth/{provider}/callback
+//   4. z.ai mints a JWT, sets a `token` cookie, redirects to the web app
 //
-// The `zcode://` scheme is in z.ai's server-side redirect_uri whitelist
-// (R1 §13.2 — confirmed via bundle grep + live probe).
-// In a dev build (not Expo Go), the custom scheme is registered at prebuild
-// time so the OS opens our app when zcode:// is hit.
-
-const OAUTH_REDIRECT_URI = 'zcode://oauth-callback';
+// z.ai IGNORES the redirect_uri param — the callback always goes to z.ai's
+// web app. So we can't use a custom scheme redirect. Instead:
+//   - openAuthSessionAsync opens z.ai's login page
+//   - After auth, z.ai sets a `token` cookie + redirects to chat.z.ai/
+//   - We detect the redirect to chat.z.ai and extract the session
+//   - We call GET /api/v1/auths/ with the cookie to get the JWT
 
 export const oauth = {
-  /**
-   * Open the z.ai OAuth flow for the given provider.
-   * Uses expo-web-browser's openAuthSessionAsync with the zcode:// scheme.
-   * Returns the session token from the redirect URL hash (#token=<jwt>),
-   * or null if the user cancelled / it failed.
-   */
   signInWithProvider: async (
     provider: 'google' | 'github' | 'maas',
   ): Promise<string | null> => {
     const WebBrowser = await import('expo-web-browser');
     WebBrowser.maybeCompleteAuthSession();
 
-    // Build the z.ai OAuth login URL with our redirect_uri
-    const loginUrl = `${BASE_URL}/oauth/${provider}/login?redirect_uri=${encodeURIComponent(OAUTH_REDIRECT_URI)}`;
+    const loginUrl = `${BASE_URL}/oauth/${provider}/login`;
 
-    // openAuthSessionAsync waits for the redirect to our scheme
+    // Open z.ai's OAuth login page. After auth, z.ai redirects to
+    // chat.z.ai/ (the web app). We detect that redirect.
     const result = await WebBrowser.openAuthSessionAsync(
       loginUrl,
-      OAUTH_REDIRECT_URI,
+      BASE_URL + '/',
     );
 
     if (result.type !== 'success') return null;
 
-    // z.ai redirects with #token=<jwt> in the URL hash
-    const url = result.url;
+    // After OAuth, z.ai sets a token cookie. We call /api/v1/auths/
+    // which reads the cookie and returns the session (including the JWT).
+    try {
+      const session = await api.getSession();
+      if (session && session.token) {
+        return session.token;
+      }
+    } catch {}
+
+    // Fallback: try to parse token from the redirect URL
+    const url = result.url || '';
     const hashMatch = url.match(/[#&]token=([^&]+)/);
     if (hashMatch) return decodeURIComponent(hashMatch[1]);
-
-    // Some flows use ?token= in the query string
-    const queryMatch = url.match(/[?&]token=([^&]+)/);
-    if (queryMatch) return decodeURIComponent(queryMatch[1]);
 
     return null;
   },

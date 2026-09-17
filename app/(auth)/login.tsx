@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { Button } from 'heroui-native';
+import { Button, Checkbox, ControlField, Label } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
@@ -93,21 +93,6 @@ export default function LoginScreen() {
 
   const canSubmit = email.trim() && password.trim() && !loading;
 
-  // Custom checkbox: [✓] text  (checkbox first, then label)
-  const renderCheckbox = (checked: boolean, onPress: () => void, label: string, linkColor?: string) => (
-    <Pressable onPress={onPress} style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-      <View style={{
-        width: 22, height: 22, borderRadius: 6,
-        backgroundColor: checked ? '#0d9fff' : 'transparent',
-        borderWidth: 1.5, borderColor: checked ? '#0d9fff' : mutedColor,
-        alignItems: 'center', justifyContent: 'center',
-      }}>
-        {checked && <Icon name="check" size={14} color="#fff" />}
-      </View>
-      <Text style={{ fontSize: 14, color: textColor, flexShrink: 1 }}>{label}</Text>
-    </Pressable>
-  );
-
   return (
     <ScreenContainer>
       <ScrollView contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 24, justifyContent: 'center' }} keyboardShouldPersistTaps="handled">
@@ -178,9 +163,14 @@ export default function LoginScreen() {
             </View>
           </View>
 
-          {/* Remember me [✓] text + Forgot password */}
+          {/* Remember me [✓] text + Forgot password — HeroUI ControlField */}
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            {renderCheckbox(remember, () => setRemember(!remember), 'Remember me')}
+            <ControlField isSelected={remember} onSelectedChange={setRemember} style={{ flex: 1 }}>
+              <ControlField.Indicator variant="checkbox" />
+              <Label style={{ flex: 1 }}>
+                <Text style={{ fontSize: 14, color: textColor }}>Remember me</Text>
+              </Label>
+            </ControlField>
             <Pressable>
               <Text style={{ fontSize: 14, color: '#0d9fff' }}>Forgot password?</Text>
             </Pressable>

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { View, Text, Pressable, ActivityIndicator, useColorScheme, TextInput, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { Button } from 'heroui-native';
+import { Button, Checkbox, ControlField, Label } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { api, oauth } from '@/lib/api';
@@ -79,22 +79,6 @@ export default function SignupScreen() {
 
   const canSubmit = name.trim() && email.trim() && password.trim() && agreeTerms && !loading;
 
-  // Custom checkbox: [✓] text  (checkbox first, then label)
-  const renderCheckbox = (checked: boolean, onPress: () => void, label: React.ReactNode) => (
-    <Pressable onPress={onPress} style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 10 }}>
-      <View style={{
-        width: 22, height: 22, borderRadius: 6,
-        backgroundColor: checked ? '#0d9fff' : 'transparent',
-        borderWidth: 1.5, borderColor: checked ? '#0d9fff' : mutedColor,
-        alignItems: 'center', justifyContent: 'center',
-        marginTop: 2,
-      }}>
-        {checked && <Icon name="check" size={14} color="#fff" />}
-      </View>
-      <Text style={{ fontSize: 14, color: mutedColor, flexShrink: 1, flex: 1 }}>{label}</Text>
-    </Pressable>
-  );
-
   const renderField = (
     label: string, icon: string, value: string, onChange: (v: string) => void,
     placeholder: string, opts?: { secure?: boolean; keyboardType?: 'default' | 'email-address'; autoComplete?: string; trailing?: React.ReactNode }
@@ -156,16 +140,17 @@ export default function SignupScreen() {
           {renderField('Email', 'email-outline', email, setEmail, 'you@example.com', { keyboardType: 'email-address', autoComplete: 'email' })}
           {renderField('Password', 'lock-outline', password, setPassword, '••••••••', { secure: !showPassword, autoComplete: 'password-new', trailing: eyeTrailing })}
 
-          {/* Terms: [✓] I agree to the Terms of Service and Privacy Policy */}
-          {renderCheckbox(
-            agreeTerms,
-            () => setAgreeTerms(!agreeTerms),
-            <>
-              I agree to the{' '}
-              <Text style={{ color: '#0d9fff' }}>Terms of Service</Text> and{' '}
-              <Text style={{ color: '#0d9fff' }}>Privacy Policy</Text>
-            </>
-          )}
+          {/* Terms: [✓] I agree to the Terms — HeroUI ControlField */}
+          <ControlField isSelected={agreeTerms} onSelectedChange={setAgreeTerms}>
+            <ControlField.Indicator variant="checkbox" />
+            <Label style={{ flex: 1 }}>
+              <Text style={{ fontSize: 14, color: mutedColor }}>
+                I agree to the{' '}
+                <Text style={{ color: '#0d9fff' }}>Terms of Service</Text> and{' '}
+                <Text style={{ color: '#0d9fff' }}>Privacy Policy</Text>
+              </Text>
+            </Label>
+          </ControlField>
 
           {error && <Text style={{ fontSize: 14, color: '#ef4444' }}>{error}</Text>}
 
