@@ -163,65 +163,83 @@ export function ModelPicker({
     [curatedModels, onSelect],
   );
 
-  const chip = (
+  // Shared pill look — the composer trigger visual (unchanged from the
+  // previous build). Raw-RN pill: its 8px radius is the pre-existing chip
+  // shape (HeroUI radius tokens own every HeroUI component; this is not one).
+  const pillStyle = {
+    flexDirection: 'row' as const,
+    alignItems: 'center' as const,
+    gap: 7,
+    height: 32,
+    paddingHorizontal: 10,
+    backgroundColor: chipBg,
+    borderRadius: 8, // pre-existing chip shape (raw RN view, not HeroUI)
+    borderWidth: 1,
+    borderColor: borderColor,
+    opacity: locked ? 0.7 : 1,
+  };
+
+  const zTile = (
     <View
-      accessibilityLabel={locked ? 'Model locked for this conversation' : 'Select model'}
       style={{
-        flexDirection: 'row',
+        width: 16,
+        height: 16,
+        borderRadius: 8,
+        backgroundColor: accentColor,
         alignItems: 'center',
-        gap: 7,
-        height: 32,
-        paddingHorizontal: 10,
-        backgroundColor: chipBg,
-        borderRadius: 8, // pre-existing chip shape (raw RN view, not HeroUI)
-        borderWidth: 1,
-        borderColor: borderColor,
-        opacity: locked ? 0.7 : 1,
+        justifyContent: 'center',
       }}
     >
-      {/* Z.ai provider icon */}
-      <View
-        style={{
-          width: 16,
-          height: 16,
-          borderRadius: 8,
-          backgroundColor: accentColor,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <Icon name="alpha-z" size={12} color="#fff" />
-      </View>
-      {/* Model name — Select.Value (auto-renders the selected option label) */}
-      <Select.Value
-        placeholder="Model"
-        className="text-xs font-semibold"
-        style={{ maxWidth: 100 }}
-        numberOfLines={1}
-      />
-      {locked ? (
-        <Icon name="lock-outline" size={12} color={mutedColor} />
-      ) : (
-        // Animated chevron (rotates on open/close) — Select part
-        <Select.TriggerIndicator iconProps={{ size: 12, color: mutedColor }} />
-      )}
+      <Icon name="alpha-z" size={12} color="#fff" />
     </View>
   );
 
-  // Locked mid-conversation — read-only chip, nothing to open (unchanged
-  // contract; lock icon + dimmed = the existing lock UI hint).
-  if (locked) return chip;
+  // Locked mid-conversation — read-only chip with ZERO Select compound
+  // parts. Select.Value / Select.TriggerIndicator read Select's React
+  // context and THROW "Select compound components cannot be rendered
+  // outside the Select component" when rendered standalone — the device
+  // crash that fired the moment a turn completed and the model locked.
+  // The locked chip is inert (nothing to open), so plain Text + lock icon
+  // render the same visual without touching Select's context.
+  if (locked) {
+    return (
+      <View
+        style={pillStyle}
+        accessibilityLabel="Model locked for this conversation"
+      >
+        {zTile}
+        <Text
+          numberOfLines={1}
+          style={{ fontSize: 12, fontWeight: '600', color: textColor, maxWidth: 100 }}
+        >
+          {modelName || 'Model'}
+        </Text>
+        <Icon name="lock-outline" size={12} color={mutedColor} />
+      </View>
+    );
+  }
 
   return (
     <Select
       value={selectedOption}
       onValueChange={handleValueChange}
       onOpenChange={handleOpenChange}
-      isDisabled={locked}
     >
       {/* variant="unstyled" — no stock trigger chrome; our pill IS the trigger */}
-      <Select.Trigger variant="unstyled" isDisabled={locked}>
-        {chip}
+      <Select.Trigger variant="unstyled">
+        <View style={pillStyle} accessibilityLabel="Select model">
+          {zTile}
+          {/* Model name — Select.Value (auto-renders the selected option label);
+              legal here because it sits INSIDE the Select tree. */}
+          <Select.Value
+            placeholder="Model"
+            className="text-xs font-semibold"
+            style={{ maxWidth: 100 }}
+            numberOfLines={1}
+          />
+          {/* Animated chevron (rotates on open/close) — Select part, inside tree */}
+          <Select.TriggerIndicator iconProps={{ size: 12, color: mutedColor }} />
+        </View>
       </Select.Trigger>
       <Select.Portal>
         <Select.Overlay />
