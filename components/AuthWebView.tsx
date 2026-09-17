@@ -146,24 +146,57 @@ export const AuthBottomSheet = forwardRef<
         }
 
         if (msg.type === 'token' && msg.data) {
-          const token = msg.data;
-          debugLog('TOKEN RECEIVED! Length: ' + token.length);
-          debugLog('Token preview: ' + token.substring(0, 50) + '...');
+          const hashToken = msg.data;
+          debugLog('HASH TOKEN RECEIVED! Length: ' + hashToken.length);
 
-          // Store the token
-          await SecureStore.setItemAsync('token', token, {
-            keychainAccessible: SecureStore.WHEN_UNLOCKED,
-          });
-          await SecureStore.setItemAsync('auth_method', 'email');
-          debugLog('Token stored in SecureStore');
+          // The hash token is SHORT-LIVED (expires in ~1 hour).
+          // We need to exchange it for the REAL long-lived token via
+          // GET /api/v1/auths/ with the hash token as Bearer.
+          debugLog('Exchanging hash token for long-lived session token...');
+          try {
+            const res = await fetch('https://chat.z.ai/api/v1/auths/', {
+              headers: { 'Authorization': `Bearer ${hashToken}` },
+            });
+            if (!res.ok) {
+              debugLog('Token exchange FAILED: HTTP ' + res.status);
+              throw new Error('HTTP ' + res.status);
+            }
+            const session = await res.json();
+            if (session && session.token) {
+              debugLog('Got long-lived token! Length: ' + session.token.length);
+              debugLog('User: ' + session.name + ' (' + session.email + ') role: ' + session.role);
 
-          // Close the sheet (only once)
-          if (!hasClosed.current) {
-            hasClosed.current = true;
-            debugLog('Closing bottom sheet...');
-            sheetRef.current?.close();
-            onClose(true);
-            debugLog('onClose(true) called');
+              // Store the REAL long-lived token (not the short-lived hash token)
+              await SecureStore.setItemAsync('token', session.token, {
+                keychainAccessible: SecureStore.WHEN_UNLOCKED,
+              });
+              await SecureStore.setItemAsync('auth_method', 'email');
+              debugLog('Long-lived token stored in SecureStore');
+
+              // Close the sheet (only once)
+              if (!hasClosed.current) {
+                hasClosed.current = true;
+                debugLog('Closing bottom sheet...');
+                sheetRef.current?.close();
+                onClose(true);
+                debugLog('onClose(true) called');
+              }
+            } else {
+              debugLog('Session response had no token! Response: ' + JSON.stringify(session).substring(0, 200));
+            }
+          } catch (exchangeErr) {
+            debugLog('Token exchange error: ' + (exchangeErr instanceof Error ? exchangeErr.message : String(exchangeErr)));
+            // Fallback: store the hash token (better than nothing)
+            await SecureStore.setItemAsync('token', hashToken, {
+              keychainAccessible: SecureStore.WHEN_UNLOCKED,
+            });
+            await SecureStore.setItemAsync('auth_method', 'email');
+            debugLog('Fallback: stored hash token (may expire)');
+            if (!hasClosed.current) {
+              hasClosed.current = true;
+              sheetRef.current?.close();
+              onClose(true);
+            }
           }
         }
       } catch (err) {
