@@ -206,20 +206,56 @@ export const AuthBottomSheet = forwardRef<
     [onClose],
   );
 
-  // Log all navigation events
+  // Log all navigation events + intercept token from URL natively
   const handleNavigation = useCallback(
     (e: WebViewNavigation) => {
-      debugLog('Navigation: ' + e.url + ' (navType: ' + e.navigationType + ')');
+      debugLog('Navigation: ' + e.url);
 
-      // If we landed on chat.z.ai/ (not /auth), login likely succeeded
-      if (e.url.startsWith('https://chat.z.ai/') && !e.url.includes('/auth') && e.url !== 'https://chat.z.ai/auth') {
-        debugLog('Detected post-login navigation to: ' + e.url);
-        // The injected JS should catch the token — but let's also try a direct fetch
-        // Inject a one-shot script to grab localStorage.token right now
+      // NATIVE token extraction — don't wait for injected JS
+      // If the URL has #token=<jwt>, extract it right here
+      const tokenMatch = e.url.match(/[#&]token=([^&]+)/);
+      if (tokenMatch && !hasClosed.current) {
+        const hashToken = decodeURIComponent(tokenMatch[1]);
+        debugLog('NATIVE: caught token from URL! Length: ' + hashToken.length);
+
+        // Exchange for long-lived token
+        (async () => {
+          try {
+            debugLog('Exchanging hash token for long-lived session token...');
+            const res = await fetch('https://chat.z.ai/api/v1/auths/', {
+              headers: { 'Authorization': `Bearer ${hashToken}` },
+            });
+            if (!res.ok) {
+              debugLog('Token exchange FAILED: HTTP ' + res.status);
+              throw new Error('HTTP ' + res.status);
+            }
+            const session = await res.json();
+            if (session && session.token) {
+              debugLog('Got long-lived token! Length: ' + session.token.length);
+              debugLog('User: ' + session.name + ' (' + session.email + ') role: ' + session.role);
+
+              await SecureStore.setItemAsync('token', session.token, {
+                keychainAccessible: SecureStore.WHEN_UNLOCKED,
+              });
+              await SecureStore.setItemAsync('auth_method', 'email');
+              debugLog('Long-lived token stored in SecureStore');
+
+              if (!hasClosed.current) {
+                hasClosed.current = true;
+                debugLog('Closing bottom sheet...');
+                sheetRef.current?.close();
+                onClose(true);
+              }
+            }
+          } catch (err) {
+            debugLog('Native token exchange error: ' + (err instanceof Error ? err.message : String(err)));
+          }
+        })();
       }
+
       return true;
     },
-    [],
+    [onClose],
   );
 
   return (
