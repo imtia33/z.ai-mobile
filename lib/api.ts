@@ -204,4 +204,7 @@ export const api = {
   /** The z.ai developer API base URL (for API key mode) */
   apiBaseUrl: API_BASE,
   chatBaseUrl: CHAT_BASE,
+
+  /** Generic request method (for chat-api.ts to use) */
+  request,
 };

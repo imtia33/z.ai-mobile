@@ -1,0 +1,245 @@
+/**
+ * z.ai chat types — exact shapes from R2/R3 research.
+ * No assumptions, all verified against the live API + bundle.
+ */
+
+// ─── Chat record (from GET /api/v1/chats/{id}) ──────────────────────────
+
+export interface ChatMeta {
+  auto_web_search: boolean;
+  flags: string[];
+  mcp_servers: string[];
+  models: string[];
+  workspace_id: string;
+  tags?: string[];
+}
+
+export interface ChatParams {
+  temperature?: number;
+  top_p?: number;
+  max_tokens?: number;
+  [key: string]: unknown;
+}
+
+export interface MessageFile {
+  type: string;
+  url: string;
+  name?: string;
+  [key: string]: unknown;
+}
+
+export interface MessageSource {
+  id: string;
+  type: string;
+  url: string;
+  title: string;
+  text?: string;
+  favicon?: string;
+  refId?: string;
+  [key: string]: unknown;
+}
+
+export interface MessageStatusHistory {
+  action: string;
+  [key: string]: unknown;
+}
+
+export interface Message {
+  id: string;
+  parentId: string | null;
+  childrenIds: string[];
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  timestamp: number;
+  files?: MessageFile[];
+  models?: string[];
+  model?: string;
+  modelName?: string;
+  modelIdx?: number;
+  done?: boolean;
+  error?: boolean;
+  info?: unknown;
+  sources?: MessageSource[];
+  statusHistory?: MessageStatusHistory[];
+  code_executions?: MessageSource[];
+  content_blocks?: unknown[];
+  extra?: {
+    im_context?: unknown;
+    interrupt_resume?: unknown;
+  };
+  originalContent?: string;
+}
+
+export interface ChatData {
+  id: string;
+  title?: string;
+  models: string[];
+  params: ChatParams;
+  messages: Message[];
+  currentId: string | null;
+  history: {
+    currentId: string | null;
+    messages: Record<string, Message>;
+  };
+  files: MessageFile[];
+  originalChatId?: string;
+  branchPointMessageId?: string;
+}
+
+export interface Chat {
+  id: string;
+  user_id: string;
+  title: string;
+  chat: ChatData;
+  updated_at: number;
+  created_at: number;
+  share_id: string | null;
+  archived: boolean;
+  pinned: boolean;
+  meta: ChatMeta;
+  folder_id: string | null;
+  message_version: number;
+  type: 'default' | 'intern' | 'general_agent';
+  im_context: unknown | null;
+}
+
+// ─── Chat summary (from GET /api/v1/chats/?page=1) ──────────────────────
+
+export interface ChatSummary {
+  id: string;
+  title: string;
+  updated_at: number;
+  created_at: number;
+  type: string;
+  im_context: unknown | null;
+  time_range?: string; // client-added for UI grouping
+}
+
+// ─── Chat completions request body (from R2 §2) ─────────────────────────
+
+export interface ChatCompletionFeatures {
+  image_generation: boolean;
+  web_search: boolean;
+  auto_web_search: boolean;
+  preview_mode: string;
+  flags: string[];
+  enable_thinking: boolean;
+  reasoning_effort?: 'low' | 'high' | 'max';
+  vlm_tools_enable?: boolean;
+  vlm_web_search_enable?: boolean;
+  vlm_website_mode?: boolean;
+}
+
+export interface ChatCompletionRequest {
+  stream: true;
+  model: string;
+  messages: Array<{
+    role: 'user' | 'assistant' | 'system';
+    content: string;
+  }>;
+  signature_prompt: string;
+  params: {
+    format?: string;
+    keep_alive?: string;
+    stop?: string[];
+  };
+  extra?: unknown;
+  files?: unknown;
+  mcp_servers?: string[];
+  features: ChatCompletionFeatures;
+  variables: Record<string, string>;
+  session_id: string;
+  chat_id: string;
+  id: string;
+  current_user_message_id?: string;
+  current_user_message_parent_id?: string | null;
+  background_tasks?: {
+    title_generation: boolean;
+    tags_generation: boolean;
+  };
+}
+
+// ─── SSE event types (from R2 §3.7) ─────────────────────────────────────
+
+export type SSEEventType =
+  | 'status'
+  | 'source'
+  | 'citation'
+  | 'chat:completion'
+  | 'chat:title'
+  | 'chat:tags'
+  | 'chat:message:delta'
+  | 'message'
+  | 'chat:message'
+  | 'replace'
+  | 'notification'
+  | 'conn:heartbeat'
+  | 'ppt:control'
+  | 'writing:stage'
+  | 'subagent:record';
+
+export interface SSEEvent {
+  type: SSEEventType;
+  data: unknown;
+}
+
+// chat:completion data payload
+export interface ChatCompletionData {
+  delta_content?: string;
+  delta_name?: string;
+  delta_arguments?: string;
+  phase: 'answer' | 'thinking' | 'tool_call' | 'tool_response' | 'done';
+  chatPhase?: string;
+  metadata?: {
+    tool_call_id?: string;
+    [key: string]: unknown;
+  };
+  message?: { id: string };
+  content_blocks?: unknown[];
+  content?: string;
+  agent_id?: string;
+  subagent_type?: string;
+  task_id?: string;
+  tool_name?: string;
+  status?: string;
+}
+
+// ─── Model (from R4 research) ────────────────────────────────────────────
+
+export interface ModelCapabilities {
+  agent_mode?: boolean | null;
+  vision?: boolean | null;
+  think?: boolean | null;
+  web_search?: boolean | null;
+  reasoning_effort?: boolean | null;
+  preview_mode?: boolean | null;
+  file_qa?: boolean | null;
+  [key: string]: unknown;
+}
+
+export interface Model {
+  id: string;
+  name: string;
+  object: string;
+  created: number;
+  owned_by: string;
+  urlIdx: number;
+  info: {
+    id: string;
+    user_id: string;
+    base_model_id: string | null;
+    name: string;
+    params: {
+      max_tokens?: number;
+      temperature?: number;
+      top_p?: number;
+    };
+    meta: {
+      capabilities: ModelCapabilities;
+      description: string;
+      mcpServerIds: string[] | null;
+      profile_image_url: string;
+      [key: string]: unknown;
+    };
+  };
+}
