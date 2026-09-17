@@ -35,12 +35,13 @@ import Svg, { Defs, Rect, Stop, LinearGradient as SvgLinearGradient } from 'reac
 import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatInputBar } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
+import { CaptchaModal } from '@/components/chat/CaptchaModal';
 import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/history/ChatHistoryDrawer';
 import { SettingsSheet, type SettingsSheetRef } from '@/components/settings/SettingsScreen';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
 import { createChat, streamChatCompletion, updateChat, fetchChat } from '@/lib/chat-api';
-import { showErrorToast } from '@/lib/toast';
+import { showErrorToast, showToast } from '@/lib/toast';
 import { uuidv4 } from '@/lib/uuid';
 import { DEFAULT_CONFIG, type ChatConfig } from '@/components/chat/ConfigSheet';
 import type { AttachSource } from '@/components/chat/AttachSheet';
@@ -109,6 +110,13 @@ export default function ChatScreen() {
   const listRef = useRef<FlatList>(null);
   const historyDrawerRef = useRef<ChatHistoryDrawerRef>(null);
   const settingsSheetRef = useRef<SettingsSheetRef>(null);
+
+  // ── Captcha challenge state (R1 §14 / R2 §6.3) ────────────────────────
+  // When the stream demands FRONTEND_CAPTCHA_REQUIRED the turn is parked,
+  // the Aliyun challenge opens, and the solve-token retries the SAME turn.
+  const [captchaVisible, setCaptchaVisible] = useState(false);
+  const captchaTurnRef = useRef<TurnSpec | null>(null);
+  const captchaAttemptsRef = useRef(0);
 
   // Latest-value refs so post-stream persistence always sees the final state
   // regardless of closure staleness (review 3-f: double data-loss fix).
@@ -232,6 +240,209 @@ export default function ChatScreen() {
     await persistChainRef.current;
   }, []);
 
+  /** Everything needed to re-run a turn's stream (captcha retry path). */
+  interface TurnSpec {
+    activeChatId: string;
+    activeSessionId: string;
+    activeModel: string;
+    text: string;
+    userMsgId: string;
+    userMsgParentId: string | null;
+    assistantId: string;
+    agentMode: boolean;
+    cfg: ChatConfig;
+  }
+
+  /**
+   * Stream one completion turn. Fully self-contained (optimistic messages
+   * are already on screen): runs the SSE request, routes tokens/status/title
+   * into the assistant bubble, handles terminal errors, demands-captcha
+   * (opens the challenge modal — the CALLER retries via handleCaptchaSolved),
+   * and persists the turn server-side on every terminal outcome.
+   */
+  const runStream = useCallback(async (
+    spec: TurnSpec,
+    controller: AbortController,
+    captchaVerifyParam?: string,
+  ) => {
+    // R2 §2 (api-body-audit N1): full linearized history — recomputed per
+    // attempt so a captcha retry carries the same context as the first try.
+    const historyMessages = messagesRef.current
+      .filter(m => m.id !== spec.assistantId && m.id !== spec.userMsgId && m.content.trim().length > 0)
+      .map(m => ({ role: m.role, content: m.content }));
+
+    try {
+      await streamChatCompletion({
+        stream: true,
+        model: spec.activeModel,
+        messages: [...historyMessages, { role: 'user', content: spec.text }],
+        signature_prompt: spec.text,
+        params: {},
+        features: {
+          image_generation: false,
+          web_search: false,
+          auto_web_search: spec.cfg.webSearch,
+          preview_mode: false,
+          flags: spec.agentMode ? [spec.cfg.agentScene] : [],
+          enable_thinking: spec.cfg.thinkingEnabled,
+          ...(spec.cfg.thinkingEnabled ? { reasoning_effort: spec.cfg.reasoningEffort } : {}),
+        },
+        variables: {},
+        session_id: spec.activeSessionId,
+        chat_id: spec.activeChatId,
+        id: spec.assistantId,
+        current_user_message_id: spec.userMsgId,
+        current_user_message_parent_id: spec.userMsgParentId,
+        background_tasks: {
+          title_generation: true,
+          tags_generation: false,
+        },
+      }, {
+        onToken: (delta, phase) => {
+          if (phase === 'answer') {
+            applyMessages(prev => prev.map(m =>
+              m.id === spec.assistantId
+                ? { ...m, content: m.content + delta }
+                : m
+            ));
+          }
+        },
+        onStatus: (status) => {
+          applyMessages(prev => prev.map(m =>
+            m.id === spec.assistantId
+              ? { ...m, statusHistory: [...(m.statusHistory || []), status] }
+              : m
+          ));
+        },
+        onSource: (source) => {
+          applyMessages(prev => prev.map(m =>
+            m.id === spec.assistantId
+              ? { ...m, sources: [...(m.sources || []), source] }
+              : m
+          ));
+        },
+        onTitle: (title) => {
+          titleRef.current = title;
+          setChatTitle(title);
+        },
+        onNotification: (type, content) => {
+          console.log('[chat] notification:', type, content);
+        },
+        onDone: () => {
+          applyMessages(prev => prev.map(m =>
+            m.id === spec.assistantId ? { ...m, done: true } : m
+          ));
+          setIsStreaming(false);
+        },
+        // R2 §6.3: FRONTEND_CAPTCHA_REQUIRED (also CAPTCHA_VERIFICATION_FAILED
+        // / CAPTCHA_UNAVAILABLE on a rejected token) → park the turn, open the
+        // Aliyun challenge, retry with the solved captcha_verify_param.
+        onCaptchaRequired: (code, message) => {
+          console.warn('[chat] captcha required:', code, message);
+          captchaAttemptsRef.current += 1;
+          // The demand is terminal for THIS attempt — stop the transport so
+          // the trailing onDone (stream end) cannot double-handle the bubble.
+          abortControllerRef.current?.abort();
+          setIsStreaming(false);
+
+          if (captchaAttemptsRef.current > 3) {
+            captchaTurnRef.current = null;
+            showErrorToast(new Error(`${code}: ${message}`), 'Verification failed');
+            applyMessages(prev => prev.map(m =>
+              m.id === spec.assistantId
+                ? { ...m, done: true, error: { content: message } }
+                : m
+            ));
+            void persistTurn();
+            return;
+          }
+
+          captchaTurnRef.current = spec;
+          showToast({
+            variant: 'warning',
+            label: 'Security verification required',
+            description: 'Complete the check to send your message.',
+          });
+          setCaptchaVisible(true);
+        },
+        onError: (error) => {
+          console.error('[chat] stream error:', error);
+          showErrorToast(error, 'Stream error');
+          applyMessages(prev => prev.map(m => {
+            if (m.id !== spec.assistantId) return m;
+            // R3 §2.6: error is an OBJECT. Never persist an empty assistant
+            // message — always leave visible feedback content (review 4-a B1).
+            const marker = `[Error: ${error.message}]`;
+            return {
+              ...m,
+              content: m.content ? m.content + `\n\n${marker}` : marker,
+              done: true,
+              error: { content: error.message },
+            };
+          }));
+          setIsStreaming(false);
+        },
+      }, controller.signal, captchaVerifyParam);
+
+      // Persist the completed turn to the server (also covers abort: the
+      // SSE reader surfaces AbortError as onDone).
+      await persistTurn();
+
+    } catch (err) {
+      console.error('[chat] stream failed:', err);
+      showErrorToast(err, 'Failed to send message');
+      const marker = `[Error: ${err instanceof Error ? err.message : String(err)}]`;
+      applyMessages(prev => prev.map(m =>
+        m.id === spec.assistantId
+          ? {
+              ...m,
+              content: m.content ? m.content + `\n\n${marker}` : marker,
+              done: true,
+              error: { content: err instanceof Error ? err.message : String(err) },
+            }
+          : m
+      ));
+      setIsStreaming(false);
+      // Persist whatever we have — a failed turn must still survive a reload.
+      await persistTurn();
+    }
+  }, [applyMessages, persistTurn]);
+
+  /** Captcha solved → reset the parked bubble and retry the SAME turn. */
+  const handleCaptchaSolved = useCallback(async (captchaVerifyParam: string) => {
+    setCaptchaVisible(false);
+    const spec = captchaTurnRef.current;
+    captchaTurnRef.current = null;
+    if (!spec) return;
+
+    console.log('[chat] captcha solved — retrying turn with verify token');
+    // Clear any error state from the challenged attempt; the same assistant
+    // bubble keeps collecting the retried stream's tokens.
+    applyMessages(prev => prev.map(m =>
+      m.id === spec.assistantId ? { ...m, done: false, error: null } : m
+    ));
+    setIsStreaming(true);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    await runStream(spec, controller, captchaVerifyParam);
+  }, [applyMessages, runStream]);
+
+  /** User closed the challenge without solving → fail the parked turn. */
+  const handleCaptchaDismissed = useCallback(() => {
+    setCaptchaVisible(false);
+    const spec = captchaTurnRef.current;
+    captchaTurnRef.current = null;
+    if (!spec) return;
+    console.log('[chat] captcha dismissed — failing parked turn');
+    const message = 'Security verification cancelled.';
+    applyMessages(prev => prev.map(m =>
+      m.id === spec.assistantId
+        ? { ...m, done: true, error: { content: message } }
+        : m
+    ));
+    void persistTurn();
+  }, [applyMessages, persistTurn]);
+
   const handleSend = useCallback(async (text: string) => {
     console.log('[chat] send:', text.substring(0, 50));
 
@@ -304,108 +515,24 @@ export default function ChatScreen() {
         console.log('[chat] chat created:', activeChatId);
       }
 
-      // Stream the completion — features per R2 §2 contract; agent scene
-      // rides features.flags[0] per R5 §7.1.
+      // Stream the completion (features per R2 §2; agent scene per R5 §7.1).
+      // runStream owns the SSE lifecycle, error routing, the captcha
+      // challenge flow (R1 §14 / R2 §6.3) and turn persistence.
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      captchaAttemptsRef.current = 0;
 
-      // R2 §2 (api-body-audit N1): the web maps the FULL linearized history
-      // via tf() — send the whole visible chain as {role, content} pairs so
-      // multi-turn context survives; the just-typed message is appended last
-      // exactly once (userMsg is excluded from the chain to avoid doubling).
-      const historyMessages = messagesRef.current
-        .filter(m => m.id !== assistantMsg.id && m.id !== userMsg.id && m.content.trim().length > 0)
-        .map(m => ({ role: m.role, content: m.content }));
-
-      await streamChatCompletion({
-        stream: true,
-        model: activeModel,
-        messages: [...historyMessages, { role: 'user', content: text }],
-        signature_prompt: text,
-        params: {},
-        features: {
-          image_generation: false,
-          // R2 §2 (api-body-audit N2): web_search is HARDCODED false in the
-          // completions body — auto_web_search carries the user's toggle.
-          web_search: false,
-          auto_web_search: cfg.webSearch,
-          // R10 §4: boolean per-model capability switch, NOT a string mode.
-          // Artifacts are not wired on mobile yet → always false.
-          preview_mode: false,
-          flags: isAgentMode ? [cfg.agentScene] : [],
-          enable_thinking: cfg.thinkingEnabled,
-          ...(cfg.thinkingEnabled ? { reasoning_effort: cfg.reasoningEffort } : {}),
-        },
-        variables: {},
-        session_id: activeSessionId!,
-        chat_id: activeChatId!,
-        id: assistantId,
-        // v2 contract (R2 §2): the id-tree position of the message just sent.
-        current_user_message_id: userMsg.id,
-        current_user_message_parent_id: userMsg.parentId,
-        background_tasks: {
-          title_generation: true,
-          tags_generation: false,
-        },
-      }, {
-        onToken: (delta, phase) => {
-          if (phase === 'answer') {
-            applyMessages(prev => prev.map(m =>
-              m.id === assistantId
-                ? { ...m, content: m.content + delta }
-                : m
-            ));
-          }
-        },
-        onStatus: (status) => {
-          applyMessages(prev => prev.map(m =>
-            m.id === assistantId
-              ? { ...m, statusHistory: [...(m.statusHistory || []), status] }
-              : m
-          ));
-        },
-        onSource: (source) => {
-          applyMessages(prev => prev.map(m =>
-            m.id === assistantId
-              ? { ...m, sources: [...(m.sources || []), source] }
-              : m
-          ));
-        },
-        onTitle: (title) => {
-          titleRef.current = title;
-          setChatTitle(title);
-        },
-        onNotification: (type, content) => {
-          console.log('[chat] notification:', type, content);
-        },
-        onDone: () => {
-          applyMessages(prev => prev.map(m =>
-            m.id === assistantId ? { ...m, done: true } : m
-          ));
-          setIsStreaming(false);
-        },
-        onError: (error) => {
-          console.error('[chat] stream error:', error);
-          showErrorToast(error, 'Stream error');
-          applyMessages(prev => prev.map(m => {
-            if (m.id !== assistantId) return m;
-            // R3 §2.6: error is an OBJECT. Never persist an empty assistant
-            // message — always leave visible feedback content (review 4-a B1).
-            const marker = `[Error: ${error.message}]`;
-            return {
-              ...m,
-              content: m.content ? m.content + `\n\n${marker}` : marker,
-              done: true,
-              error: { content: error.message },
-            };
-          }));
-          setIsStreaming(false);
-        },
-      }, controller.signal);
-
-      // Persist the completed turn to the server (also covers abort: the
-      // SSE reader surfaces AbortError as onDone).
-      await persistTurn();
+      await runStream({
+        activeChatId,
+        activeSessionId: activeSessionId!,
+        activeModel,
+        text,
+        userMsgId: userMsg.id,
+        userMsgParentId: userMsg.parentId,
+        assistantId,
+        agentMode: isAgentMode,
+        cfg,
+      }, controller);
 
     } catch (err) {
       console.error('[chat] send error:', err);
@@ -425,7 +552,7 @@ export default function ChatScreen() {
       // Persist whatever we have — a failed turn must still survive a reload.
       await persistTurn();
     }
-  }, [chatId, sessionId, selectedModel, selectedModelName, messages, isAgentMode, applyMessages, persistTurn]);
+  }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream]);
 
   const handleStop = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -538,6 +665,15 @@ export default function ChatScreen() {
       {/* Settings — 70% bottom sheet (user directive: the /settings route is
           gone; opened from the header user popup's Settings item). */}
       <SettingsSheet ref={settingsSheetRef} />
+
+      {/* Aliyun CAPTCHA challenge (R1 §14 / R2 §6.3) — opened when the
+          completions stream demands FRONTEND_CAPTCHA_REQUIRED; the solved
+          token retries the parked turn with captcha_verify_param. */}
+      <CaptchaModal
+        visible={captchaVisible}
+        onVerified={handleCaptchaSolved}
+        onDismiss={handleCaptchaDismissed}
+      />
     </ScreenContainer>
   );
 }

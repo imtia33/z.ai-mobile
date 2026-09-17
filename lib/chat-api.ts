@@ -6,6 +6,7 @@
 import { api, getServerTimeMs } from './api';
 import { uuidv4 } from './uuid';
 import { buildCompletionsQuery } from './fingerprint';
+import { getDeviceId } from './device-id';
 import {
   buildSortedPayload,
   computeXSignature,
@@ -106,12 +107,24 @@ export interface SSECallbacks {
   onNotification: (type: string, content: string) => void;
   onDone: () => void;
   onError: (error: Error) => void;
+  /**
+   * R2 §6.3 + R1 §14.1: the server can demand an Aliyun CAPTCHA challenge
+   * INSIDE the stream (in-stream error object, code FRONTEND_CAPTCHA_REQUIRED
+   * — also CAPTCHA_VERIFICATION_FAILED / CAPTCHA_UNAVAILABLE when a solved
+   * token is rejected). The web routes these to the captcha flow and RETRIES
+   * the completion with `captcha_verify_param` in the body (R1 §19.16:
+   * `const c = oc ? { ...payload, captcha_verify_param: oc } : payload`).
+   * When provided, captcha errors route here INSTEAD of onError so the screen
+   * can open the challenge modal and retry instead of surfacing a dead error.
+   */
+  onCaptchaRequired?: (code: string, message: string) => void;
 }
 
 export async function streamChatCompletion(
   body: ChatCompletionRequest,
   callbacks: SSECallbacks,
   signal?: AbortSignal,
+  captchaVerifyParam?: string,
 ): Promise<void> {
   const token = await api.getToken();
   if (!token) throw new Error('No auth token');
@@ -129,6 +142,12 @@ export async function streamChatCompletion(
   // (R2 §2: signature_prompt == Qt.trim()).
   const prompt = (body.signature_prompt ?? '').trim();
   const signedBody: ChatCompletionRequest = { ...body, signature_prompt: prompt };
+
+  // R1 §19.16: captcha-verified retry merges the Aliyun token into the body
+  // exactly as the bundle does (`{ ...payload, captcha_verify_param: oc }`).
+  const finalBody: ChatCompletionRequest = captchaVerifyParam
+    ? { ...body, captcha_verify_param: captchaVerifyParam }
+    : body;
 
   const sortedPayload = buildSortedPayload(ts, requestId, userId);
   const signature = computeXSignature(sortedPayload, prompt, ts);
@@ -187,6 +206,9 @@ export async function streamChatCompletion(
   xhr.setRequestHeader('X-FE-Version', ZAI_FE_VERSION);
   xhr.setRequestHeader('X-Signature', signature);
   xhr.setRequestHeader('Accept', 'text/event-stream');
+  // R1 §15: X-Device-ID rides every chat-completions request (bundle's wy()
+  // injector). Its absence is a risk signal — send a stable format-correct id.
+  xhr.setRequestHeader('X-Device-ID', await getDeviceId());
 
   let processedOffset = 0;
   xhr.onprogress = () => {
@@ -236,7 +258,7 @@ export async function streamChatCompletion(
   };
   signal?.addEventListener?.('abort', onAbort);
 
-  xhr.send(JSON.stringify(signedBody));
+  xhr.send(JSON.stringify(finalBody));
 }
 
 function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: () => void) {
@@ -266,6 +288,18 @@ function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: () => 
       if (errObj) {
         const code = errObj.code ?? 'unknown';
         const msg = errObj.detail ?? errObj.message ?? errObj.content ?? 'in-stream error';
+        // R2 §6.3 error routing: CAPTCHA codes go to the captcha flow (open
+        // challenge → retry with captcha_verify_param), everything else is a
+        // terminal error. Falls back to onError when no handler is wired.
+        if (
+          callbacks.onCaptchaRequired &&
+          (code === 'FRONTEND_CAPTCHA_REQUIRED' ||
+            code === 'CAPTCHA_VERIFICATION_FAILED' ||
+            code === 'CAPTCHA_UNAVAILABLE')
+        ) {
+          callbacks.onCaptchaRequired(code, msg);
+          return;
+        }
         callbacks.onError(new Error(`[${code}] ${msg}`));
         return;
       }
