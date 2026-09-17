@@ -114,8 +114,9 @@ import {
   useColorScheme,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Path } from 'react-native-svg';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+
+import { BrandLogo } from '@/components/BrandLogo';
 
 import { fetchChats, fetchPinnedChats, deleteChat, pinChat } from '@/lib/chat-api';
 import type { Chat, ChatSummary } from '@/lib/types';
@@ -538,48 +539,26 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                 paddingBottom: safeBottom,
               }}
             >
-              {/* Brand block — ProjectSidebar.tsx:688–716 with the amplify.jsx
-                  logo tile (dark layer #131415 + white path; light layer #eaeaea
-                  + orange path). Wordmark ported to "Zai". Brand click = new
-                  chat (guarded, ProjectSidebar.tsx:697–703). */}
+              {/* Brand block — ProjectSidebar.tsx:688–716 STRUCTURE (brand
+                  tile + wordmark; brand click = guarded new chat, 697–703).
+                  The mark itself is the Z.ai BrandLogo (accent #0d9fff tile,
+                  white "Z", "Z.ai" wordmark) — Task 5-b replaced the Amplify
+                  logo tile that was previously ported here verbatim. */}
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                 <Pressable
                   onPress={handleNewChatPress}
                   accessibilityRole="button"
-                  accessibilityLabel="Zai — start new chat"
+                  accessibilityLabel="Z.ai — start new chat"
                   style={({ pressed }) => ({
                     flex: 1,
                     flexDirection: 'row',
                     alignItems: 'center',
-                    gap: 10,
                     padding: 8,
                     borderRadius: 10,
                     opacity: pressed ? 0.7 : 1,
                   })}
                 >
-                  <View
-                    style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: 10,
-                      backgroundColor: isDark ? '#131415' : '#eaeaea',
-                      borderWidth: 1,
-                      borderColor,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    <Svg width={30} height={30} viewBox="0 0 1080 1080">
-                      <Path
-                        d="M883.298 822H643.396V468.006L500.374 581.424L197 820.746V549.975L332.349 443.244H646.476L882.619 257L883.298 449.095L883.298 822Z"
-                        fill={isDark ? '#ffffff' : 'rgb(255, 97, 73)'}
-                      />
-                    </Svg>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 15, fontWeight: '600', color: textColor }}>Zai</Text>
-                    <Text style={{ fontSize: 12, color: mutedColor }}>AI agent platform</Text>
-                  </View>
+                  <BrandLogo sizeVariant="md" />
                 </Pressable>
 
                 {/* Mode chip (user directive: history reflects the selected

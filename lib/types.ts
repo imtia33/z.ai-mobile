@@ -132,7 +132,12 @@ export interface ChatCompletionFeatures {
   image_generation: boolean;
   web_search: boolean;
   auto_web_search: boolean;
-  preview_mode: string;
+  // R10 §4 (server-verified 400 fix): preview_mode is a BOOLEAN per-model
+  // capability switch ("true when model supports it AND user enabled it"),
+  // NOT a string mode name — R2 §2's "default"|"web"|... comment was a
+  // bundle misreading. The Go server rejects a string here with 400
+  // "Mismatch type bool with value string".
+  preview_mode: boolean;
   flags: string[];
   enable_thinking: boolean;
   // R2 §2: "max" | "low" | "medium" | "high" (only when model supports it
@@ -203,8 +208,9 @@ export interface ChatCompletionData {
   delta_arguments?: string;
   phase: 'answer' | 'thinking' | 'tool_call' | 'tool_response' | 'done';
   chatPhase?: string;
-  // R2 §9.2: in-stream error object (HTTP 200 + error inside SSE payload)
-  error?: { code?: string | number; message?: string; content?: string } | null;
+  // R2 §9.2: in-stream error object (HTTP 200 + error inside SSE payload).
+  // Wire field for the human-readable reason is `detail` (R2 §9.2 shape).
+  error?: { code?: string | number; message?: string; content?: string; detail?: string } | null;
   metadata?: {
     tool_call_id?: string;
     [key: string]: unknown;

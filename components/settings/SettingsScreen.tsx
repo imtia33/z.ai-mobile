@@ -12,6 +12,12 @@
  *   - tabs/profile/ProfileTab.tsx   → identity card (avatar + name + email) → ProfilePane.
  *   - styles/variables.scss         → #0d9fff primary, #E5E5E5/#333333 borders, depth surfaces.
  *
+ * MOUNTING (user directive, round 8): the /settings route is gone — this
+ * screen now mounts inside SettingsSheet, a 70% HeroUI/@expo/ui bottom sheet
+ * presented from the chat screen (opened via the header user popup's
+ * Settings item). Pass `onClose` to re-target the header's back button at
+ * sheet dismissal; without it the screen behaves as before (router.back()).
+ *
  * SUBSTANCE (z.ai documented APIs only — zai-docs R1–R12):
  *   Profile   → GET /api/v1/auths/ session shape (R1 §4.1–4.3) via useSession.
  *   Appearance→ R12 §5.2 theme vocabulary (light/dark/oled-dark/system), stored in SecureStore
@@ -22,7 +28,21 @@
  *   Data      → R3 §5.1 export shape: GET /api/v1/chats/all/archived → Chat[] → JSON file.
  *   About     → app version, charter statement, R1–R12 research refs.
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  forwardRef,
+  type ReactNode,
+} from 'react';
+import {
+  BottomSheetModal,
+  BottomSheetView,
+  type BottomSheetMethods,
+} from '@expo/ui/community/bottom-sheet';
 import {
   ActivityIndicator,
   Alert,
@@ -193,7 +213,7 @@ async function openExternal(url: string): Promise<void> {
 function Avatar({ uri, name, size, t }: { uri?: string; name: string; size: number; t: Palette }) {
   const isHttp = !!uri && /^https?:\/\//.test(uri);
   if (isHttp) {
-    return <Image source={{ uri }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
+    return <Image source={{ uri }} alt={`${name} avatar`} style={{ width: size, height: size, borderRadius: size / 2 }} />;
   }
   // profile_image_url is "/user.png" (relative) on the wire (R1 §4.1) — render an initial tile.
   const initial = (name || 'Z').charAt(0).toUpperCase();
@@ -760,7 +780,12 @@ function AboutPane({ t }: { t: Palette }) {
 
 // ─── Screen (ControlPanel anatomy: header + tabs list + content pane) ────────
 
-export function SettingsScreen() {
+interface SettingsScreenProps {
+  /** Sheet mode: closes the sheet instead of router.back(). */
+  onClose?: () => void;
+}
+
+export function SettingsScreen({ onClose }: SettingsScreenProps) {
   const router = useRouter();
   const { user, authMethod, isApiKey, signOut } = useSession();
   const colorScheme = useColorScheme();
@@ -806,7 +831,7 @@ export function SettingsScreen() {
         }}
       >
         <Pressable
-          onPress={() => router.back()}
+          onPress={onClose ?? (() => router.back())}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
           style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}
         >
@@ -920,3 +945,40 @@ export function SettingsScreen() {
     </View>
   );
 }
+
+// ─── Settings sheet (user directive: settings opens as a 70% bottom sheet) ──
+// Same mounting pattern as ConfigSheet/AttachSheet (Rule 4.5): @expo/ui
+// community BottomSheetModal at a 70% snap point, ref exposes the
+// BottomSheetMethods surface, themed background, pan-down to close.
+
+export type SettingsSheetRef = BottomSheetMethods;
+
+export const SettingsSheet = forwardRef<SettingsSheetRef>(function SettingsSheet(_props, ref) {
+  const sheetRef = useRef<BottomSheetMethods>(null);
+  const colorScheme = useColorScheme();
+  const isDark = colorScheme === 'dark';
+
+  useImperativeHandle(ref, () => ({
+    present: () => sheetRef.current?.present(),
+    close: () => sheetRef.current?.close(),
+    dismiss: () => sheetRef.current?.dismiss(),
+    expand: () => sheetRef.current?.expand(),
+    collapse: () => sheetRef.current?.collapse(),
+    snapToIndex: (i: number) => sheetRef.current?.snapToIndex(i),
+    snapToPosition: (p: string | number) => sheetRef.current?.snapToPosition(p),
+    forceClose: () => sheetRef.current?.forceClose(),
+  }));
+
+  return (
+    <BottomSheetModal
+      ref={sheetRef}
+      snapPoints={['70%']}
+      enablePanDownToClose={true}
+      backgroundStyle={{ backgroundColor: isDark ? '#0a0a0c' : '#fff' }}
+    >
+      <BottomSheetView style={{ flex: 1 }}>
+        <SettingsScreen onClose={() => sheetRef.current?.close()} />
+      </BottomSheetView>
+    </BottomSheetModal>
+  );
+});

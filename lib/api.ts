@@ -69,6 +69,33 @@ async function setAuthMethod(method: AuthMethod | null): Promise<void> {
   else await SecureStore.deleteItemAsync('auth_method').catch(() => {});
 }
 
+// ─── Server clock offset ────────────────────────────────────────────────
+// The completions signature is bucketed in 5-minute windows (R2 §3.1). A
+// device clock skewed by >5 min makes the server reject every request with
+// the in-stream 426 "client outdated" error. We capture the server's Date
+// header on every API response and sign with the SERVER-adjusted time.
+let serverClockOffsetMs = 0;
+
+/** Current time adjusted by the last observed server Date header. */
+export function getServerTimeMs(): number {
+  return Date.now() + serverClockOffsetMs;
+}
+
+function observeServerDate(res: { headers?: { get?: (k: string) => string | null } }): void {
+  try {
+    const raw = res.headers?.get?.('date');
+    if (!raw) return;
+    const serverMs = Date.parse(raw);
+    if (!Number.isNaN(serverMs)) {
+      // Smooth: clamp wild jumps (>1h) to ±1h so a bad header can't poison us.
+      const delta = Math.max(-3600000, Math.min(3600000, serverMs - Date.now()));
+      serverClockOffsetMs = delta;
+    }
+  } catch {
+    // header missing — keep previous offset
+  }
+}
+
 // ─── HTTP helper ────────────────────────────────────────────────────────
 
 async function request<T>(
@@ -107,6 +134,7 @@ async function request<T>(
       signal: controller.signal,
     });
 
+    observeServerDate(res);
     const text = await res.text();
     let data: unknown;
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }

@@ -16,7 +16,7 @@
  * redirects '/(chat)/workspace' → '/(chat)/workspace/files'.
  */
 
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -29,9 +29,13 @@ import { TerminalPane } from '@/components/workbench/TerminalPane';
 import { AgentOutput } from '@/components/workbench/AgentOutput';
 import { EmptyState, ErrorState, LoadingState, StatusDot, Veil } from '@/components/workbench/WorkspaceStates';
 import { useWorkspace } from '@/components/workbench/useWorkspace';
+import type { MessageFile } from '@/lib/types';
 
 export default function WorkbenchScreen() {
   const router = useRouter();
+  // Optional route params (?chatId=…&workspace_id=…). The chat screen pushes
+  // '/(chat)/workspace' without params today (index.tsx owner wires that), so the hook
+  // falls back: workspace-store.manualChatId → R3 discovery (agent list, then default).
   const params = useLocalSearchParams<{ chatId?: string; workspace_id?: string }>();
   const ws = useWorkspace(
     typeof params.chatId === 'string' ? params.chatId : undefined,
@@ -41,6 +45,23 @@ export default function WorkbenchScreen() {
   const [currentRoute, setCurrentRoute] = useState('/');
   const [selectedFile, setSelectedFile] = useState<string | undefined>(undefined);
   const [manualId, setManualId] = useState('');
+
+  // Chat-scoped PFS files (R6 §1 #7) rendered in the same artifact surface as
+  // chat.files — best-effort, deduped by id against the R3 record's own artifacts.
+  // url = R6 §2b canonical display URL `${kr}/files/{id}` → AgentOutput opens it
+  // externally (the /files/{id}/content fetch is cookie-auth, R6 §1 #3, not usable in RN).
+  const artifactFiles = useMemo<MessageFile[]>(() => {
+    const seen = new Set(artifactsIds(ws.artifacts));
+    const mapped = ws.pfsFiles
+      .filter((f) => !seen.has(f.id))
+      .map<MessageFile>((f) => ({
+        type: (f.meta?.content_type as string | undefined) ?? 'file',
+        url: `https://chat.z.ai/api/v1/files/${f.id}`,
+        name: f.filename,
+        id: f.id,
+      }));
+    return [...ws.artifacts, ...mapped];
+  }, [ws.artifacts, ws.pfsFiles]);
 
   const openFile = useCallback(
     (path: string) => {
@@ -99,7 +120,7 @@ export default function WorkbenchScreen() {
       if (ws.treeError) return <ErrorState message={ws.treeError} onRetry={ws.refresh} />;
       return (
         <View style={styles.codeBody}>
-          <AgentOutput files={ws.artifacts} onOpenWorkspaceFile={openFile} />
+          <AgentOutput files={artifactFiles} onOpenWorkspaceFile={openFile} />
           <FileTree
             paths={ws.paths}
             selectedFile={selectedFile}
@@ -171,6 +192,13 @@ export default function WorkbenchScreen() {
       </View>
     </ScreenContainer>
   );
+}
+
+/** Extract ids from R3 chat.files artifacts for PFS dedup (MessageFile carries no id). */
+function artifactsIds(files: MessageFile[]): string[] {
+  return files
+    .map((f) => (typeof f.id === 'string' ? f.id : ''))
+    .filter((id) => id.length > 0);
 }
 
 const styles = StyleSheet.create({

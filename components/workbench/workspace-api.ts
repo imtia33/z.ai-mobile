@@ -5,7 +5,7 @@
  * from zai-docs/R8-web-dev-workspace.md. No invented endpoints (PORT CHARTER rule 2).
  * Auth: plain Bearer — R8 §11 confirms these endpoints need NO X-Signature.
  *
- * Wire map (R8 §10 endpoint table):
+ * Wire map (R8 §10 endpoint table + R6 §1 #7):
  *   up            POST /api/v1/web-dev/workspaces/up               (SSE, data: <json>\n\n)
  *   status        POST /api/v1/web-dev/workspaces/status           {chat_id} → HTTP ok bool
  *   user-fc       GET  /api/v1/web-dev/workspaces/user-fc          → {workspaces:[...]}
@@ -15,17 +15,29 @@
  *   deployments   GET  /api/v1/web-dev/deployments?chatId=…        → {deployments:[...]}
  *   ls-tree       POST /api/v1/web-dev/workspaces/files/ls-tree    {chatId} → string[]
  *   content       POST /api/v1/web-dev/workspaces/files/content    {chatId,rev:"HEAD",filepath} → union
+ *   pfs-files     GET  /storage/pfs/chats/{id}/files               → JSON array (R6 §1 #7, best-effort)
  *
- * Terminal note (R8 §5.5/§6.1): there is NO standalone terminal endpoint. Bash tool_calls
- * stream through /api/v2/chat/completions and the client emits WORKSPACE_TERMINAL_UPDATE
- * ({messageId,id,input,output,done,active,desc}). TerminalPane consumes lifecycle SSE here
- * + persisted tool traces; the live completions relay is documented as a TODO there.
+ * Terminal note (R8 §5.5/§6.1): there is NO standalone terminal endpoint and NO WebSocket
+ * anywhere ("enable_websocket": false — R7/R1 config captures; zai_api_route_analysis §1.4).
+ * Bash tool_calls stream through /api/v2/chat/completions ({type:"tool_calls"} content_blocks
+ * per R2 §5.3) and the web client emits WORKSPACE_TERMINAL_UPDATE
+ * ({messageId,id,input,output,done,active,desc}, R8 §5.5). TerminalPane consumes lifecycle
+ * SSE here + the persisted tool traces from GET /api/v1/chats/{id} (R3 §1.2 C3).
+ * Full research: /home/z/my-project/reviews/research-terminal-data.md.
  */
 
 import { api } from '../../lib/api';
 
 const BASE = 'https://chat.z.ai';
-const WEB_DEV = `${BASE}/api/v1/web-dev`;
+
+/**
+ * R8 §1.2 `px` — the scene set that triggers workspace preparation, restricted to the
+ * regular-agent scenes the workbench can resolve (up/status/ls-tree run for all of them —
+ * R5 §8: the up call happens for general_agent/write/analysis/web_dev before the first
+ * completions call). web_dev is the full-IDE scene; the rest keep the workspace live in
+ * the background (R8 §1.2).
+ */
+export const WORKSPACE_SCENES: readonly string[] = ['web_dev', 'general_agent', 'write', 'analysis'];
 
 // ─── Types (R8 §2.5, §3.2, §4.1, §4.3) ────────────────────────────────────
 
@@ -331,6 +343,42 @@ export async function upWorkspace(
       handlers.onError?.(new Error('Workspace recovery canceled'));
       return;
     }
+  }
+}
+
+// ─── R6 §1 #7 — chat-scoped PFS files ────────────────────────────────────
+
+/** R6 §2a server file object (subset the workbench renders). */
+export interface PfsFile {
+  id: string;
+  filename?: string;
+  meta?: { collection_name?: string; size?: number; content_type?: string } & Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/**
+ * GET /storage/pfs/chats/{chatId}/files (R6 §1 #7) — JSON array of chat-scoped files.
+ * CAVEAT (R6 §6 open question 1): Bearer-only auth for /storage/pfs/* is likely but
+ * UNVERIFIED (guest probes fell through to the SPA HTML fallback). Strict guards: any
+ * non-JSON response, non-array payload, or network error resolves [] — never throws,
+ * never renders garbage. Supplements the R8 ls-tree (attachments, not sandbox files).
+ */
+export async function fetchChatPfsFiles(chatId: string): Promise<PfsFile[]> {
+  try {
+    const res = await authedFetch(
+      `/storage/pfs/chats/${encodeURIComponent(stripChatPrefix(chatId))}/files`,
+      { method: 'GET' },
+    );
+    if (!res.ok) return [];
+    const contentType = res.headers.get('Content-Type') || '';
+    if (!contentType.includes('application/json')) return []; // SPA fallback / HTML → skip (R6 §6.1)
+    const data: unknown = await res.json();
+    if (!Array.isArray(data)) return [];
+    return data.filter(
+      (f): f is PfsFile => !!f && typeof f === 'object' && typeof (f as PfsFile).id === 'string',
+    );
+  } catch {
+    return [];
   }
 }
 

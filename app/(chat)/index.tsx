@@ -14,7 +14,10 @@
  * bottom edge with reduced horizontal padding; the whole composer rides the
  * keyboard (KeyboardAvoidingView); model is locked once the conversation has
  * messages; messages sit in a HeroUI ScrollShadow; per-mode config (thinking,
- * reasoning, web search / agent scene cascade) lives in the sliders sheet.
+ * reasoning, web search / agent scene cascade) lives in the sliders sheet;
+ * settings moved out of the header into the user popup → 70% bottom sheet
+ * (SettingsSheet); workspace "</>" button only when agent mode AND a chat
+ * exists (showWorkspace).
  */
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
@@ -33,9 +36,11 @@ import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatInputBar } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
 import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/history/ChatHistoryDrawer';
+import { SettingsSheet, type SettingsSheetRef } from '@/components/settings/SettingsScreen';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
 import { createChat, streamChatCompletion, updateChat, fetchChat } from '@/lib/chat-api';
+import { showErrorToast } from '@/lib/toast';
 import { uuidv4 } from '@/lib/uuid';
 import { DEFAULT_CONFIG, type ChatConfig } from '@/components/chat/ConfigSheet';
 import type { AttachSource } from '@/components/chat/AttachSheet';
@@ -103,6 +108,7 @@ export default function ChatScreen() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const listRef = useRef<FlatList>(null);
   const historyDrawerRef = useRef<ChatHistoryDrawerRef>(null);
+  const settingsSheetRef = useRef<SettingsSheetRef>(null);
 
   // Latest-value refs so post-stream persistence always sees the final state
   // regardless of closure staleness (review 3-f: double data-loss fix).
@@ -171,6 +177,7 @@ export default function ChatScreen() {
       console.log('[chat] opened chat:', chat.id, 'messages:', list.length);
     } catch (e) {
       console.warn('[chat] open chat failed:', e);
+      showErrorToast(e, 'Could not open chat');
     }
   }, [isStreaming, applyMessages]);
 
@@ -218,6 +225,7 @@ export default function ChatScreen() {
       } catch (e) {
         // Non-fatal: turn stays on-device for this session; next turn retries.
         console.warn('[chat] updateChat failed:', e);
+        showErrorToast(e, 'Could not save chat history');
       }
     };
     persistChainRef.current = persistChainRef.current.then(run).catch(() => {});
@@ -311,7 +319,9 @@ export default function ChatScreen() {
           image_generation: false,
           web_search: cfg.webSearch,
           auto_web_search: cfg.webSearch,
-          preview_mode: 'default',
+          // R10 §4: boolean per-model capability switch, NOT a string mode.
+          // Artifacts are not wired on mobile yet → always false.
+          preview_mode: false,
           flags: isAgentMode ? [cfg.agentScene] : [],
           enable_thinking: cfg.thinkingEnabled,
           ...(cfg.thinkingEnabled ? { reasoning_effort: cfg.reasoningEffort } : {}),
@@ -320,6 +330,9 @@ export default function ChatScreen() {
         session_id: activeSessionId!,
         chat_id: activeChatId!,
         id: assistantId,
+        // v2 contract (R2 §2): the id-tree position of the message just sent.
+        current_user_message_id: userMsg.id,
+        current_user_message_parent_id: userMsg.parentId,
         background_tasks: {
           title_generation: true,
           tags_generation: false,
@@ -363,6 +376,7 @@ export default function ChatScreen() {
         },
         onError: (error) => {
           console.error('[chat] stream error:', error);
+          showErrorToast(error, 'Stream error');
           applyMessages(prev => prev.map(m => {
             if (m.id !== assistantId) return m;
             // R3 §2.6: error is an OBJECT. Never persist an empty assistant
@@ -385,6 +399,7 @@ export default function ChatScreen() {
 
     } catch (err) {
       console.error('[chat] send error:', err);
+      showErrorToast(err, 'Failed to send message');
       const marker = `[Error: ${err instanceof Error ? err.message : String(err)}]`;
       applyMessages(prev => prev.map(m =>
         m.id === assistantId
@@ -437,8 +452,9 @@ export default function ChatScreen() {
           historyDrawerRef.current?.refresh();
           historyDrawerRef.current?.present();
         }}
-        onSettingsPress={() => router.push('/(chat)/settings')}
+        showWorkspace={isAgentMode && !!chatId}
         onWorkspacePress={() => router.push('/(chat)/workspace')}
+        onOpenSettings={() => settingsSheetRef.current?.present()}
       />
 
       {/* Message list — wrapped in HeroUI ScrollShadow (user directive) */}
@@ -508,6 +524,10 @@ export default function ChatScreen() {
         activeChatId={chatId ?? undefined}
         mode={isAgentMode ? 'agent' : 'chat'}
       />
+
+      {/* Settings — 70% bottom sheet (user directive: the /settings route is
+          gone; opened from the header user popup's Settings item). */}
+      <SettingsSheet ref={settingsSheetRef} />
     </ScreenContainer>
   );
 }

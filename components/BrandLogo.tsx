@@ -1,40 +1,43 @@
 /**
- * BrandLogo — mobile port of Amplify's sidebar logo block:
- *   - Amplify/app/components/sidebar/amplify.jsx (the mark component)
- *   - Amplify/app/components/sidebar/ProjectSidebar.tsx:706-712 (tile +
- *     two-line wordmark: name / "AI agent platform")
+ * BrandLogo — the Z.ai brand mark (vector-free, asset-free, network-free).
  *
- * Structure and colors are ported faithfully; only the name changes to the
- * product's ("Zai" per the round-6 port of the sidebar block). The glyph is
- * Amplify's exact SVG mark (viewBox 0 0 1080 1080) on the exact tile colors:
- * dark tile #131415 + white glyph; the Amplify hover variant ("Hover" mask
- * state) becomes the light portal tile #EAEAEA + glyph rgb(255, 97, 73).
- * The web variant animates a radial-gradient mask via framer-motion — not
- * portable to RN — so the variant is a static prop here.
+ * Task 5-b: this component previously ported Amplify's sidebar logo block
+ * verbatim (amplify.jsx SVG glyph path on the #131415 / #EAEAEA tiles with
+ * the #FF6149 "hover" glyph) — i.e. it rendered the AMPLIFY logo. That is
+ * wrong for this app: the product is Z.ai, the accent is #0d9fff (--primary
+ * in global.css / tokens) and the wordmark is "Z.ai".
  *
- * Colors come from tokens.brand (never hardcoded elsewhere).
+ * New design (matches the brand block already shipped on the login screen):
+ *   - a rounded square tile filled with the z.ai brand accent (#0D9FFF,
+ *     = theme(scheme).primary in BOTH schemes, so the mark is identical on
+ *     dark #0a0a0c and light backgrounds);
+ *   - a bold white "Z" glyph rendered as plain <Text> (RULES.md: every
+ *     string inside <Text>; no SVG path, no image asset, no fetch);
+ *   - an optional wordmark: "Z.ai" + optional subtitle line.
+ *
+ * Radius: the tile uses the `rounded-lg` tailwind utility (uniwind) so the
+ * corner radius comes from the HeroUI radius scale (--radius-lg =
+ * calc(var(--radius) * 1), --radius: 0.5rem) instead of a hardcoded pixel
+ * value — HeroUI owns the rounding system, per the global.css directive.
+ *
+ * Sizes: `sizeVariant` sm(28) / md(40) / lg(56). md matches the history
+ * drawer's brand row (the login tile is the lg-class 64 box built inline
+ * there). Consumers are free to pass `children` to replace the wordmark.
  */
 import { View, Text, useColorScheme } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
 import type { ReactNode } from 'react';
-import { brand, radius, theme, resolveScheme, type SchemeName } from '@/constants/tokens';
+import { theme, resolveScheme, type SchemeName } from '@/constants/tokens';
 
-/** Amplify's exact glyph path (amplify.jsx, viewBox 0 0 1080 1080). */
-const GLYPH_PATH =
-  'M883.298 822H643.396V468.006L500.374 581.424L197 820.746V549.975L332.349 443.244H646.476L882.619 257L883.298 449.095L883.298 822Z';
-
-/** Tile sizes for the sidebar size-10 (40) reference and its scaled uses. */
+/** Tile sizes — md (40) is the sidebar/brand-row reference size. */
 const SIZE_VARIANTS = { sm: 28, md: 40, lg: 56 } as const;
 type SizeVariant = keyof typeof SIZE_VARIANTS;
 
 export type BrandLogoProps = {
-  /** Tile size variant — md matches Amplify's sidebar `size-10`. */
+  /** Tile size variant — md (40) fits the history drawer's brand row. */
   sizeVariant?: SizeVariant;
-  /** Amplify's two mask states: 'default' (dark tile) | 'hover' (light portal). */
-  variant?: 'default' | 'hover';
-  /** Render the two-line wordmark next to the mark (default true). */
+  /** Render the wordmark next to the tile (default true). */
   showWordmark?: boolean;
-  /** Override the subtitle line (default: brand.tagline). */
+  /** Optional second line under "Z.ai" (rendered only when provided). */
   subtitle?: string;
   /** Force a scheme (defaults to the device scheme, resolved dark-first). */
   scheme?: SchemeName;
@@ -44,7 +47,6 @@ export type BrandLogoProps = {
 
 export function BrandLogo({
   sizeVariant = 'md',
-  variant = 'default',
   showWordmark = true,
   subtitle,
   scheme: schemeProp,
@@ -55,59 +57,54 @@ export function BrandLogo({
   const c = theme(scheme);
 
   const size = SIZE_VARIANTS[sizeVariant];
-  // amplify.jsx: rounded-[23%] tile, glyph at 84% of the tile.
-  const tileRadius = Math.round(size * 0.23);
-  const glyphSize = Math.round(size * 0.84);
-
-  const tileBackground = variant === 'hover' ? brand.markBackgroundHover : brand.markBackground;
-  const glyphFill = variant === 'hover' ? brand.markGlyphHover : brand.markGlyph;
+  // Bold "Z" fills ~55% of the tile (login screen brand tile: 30/64 ≈ 47%
+  // visually — 0.55 reads slightly better at the smaller sidebar size).
+  const glyphSize = Math.round(size * 0.55);
 
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-      {/* amplify.jsx: p-[2%] container → rounded-[23%] bg tile → 84% glyph */}
-      <View style={{ padding: size * 0.02 }}>
-        <View
-          style={{
-            width: size,
-            height: size,
-            borderRadius: tileRadius,
-            backgroundColor: tileBackground,
-            alignItems: 'center',
-            justifyContent: 'center',
-            overflow: 'hidden',
-          }}
-        >
-          <Svg width={glyphSize} height={glyphSize} viewBox="0 0 1080 1080" fill="none">
-            <Path d={GLYPH_PATH} fill={glyphFill} />
-          </Svg>
-        </View>
+      {/* Tile — z.ai accent (#0D9FFF via --primary in both schemes) + white
+          "Z". Radius comes from the HeroUI scale via the rounded-lg utility
+          (uniwind), NOT a hardcoded borderRadius. */}
+      <View
+        className="rounded-lg"
+        style={{
+          width: size,
+          height: size,
+          backgroundColor: c.primary,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <Text style={{ fontSize: glyphSize, fontWeight: '700', color: '#FFFFFF' }}>Z</Text>
       </View>
 
       {showWordmark &&
         (children ?? (
-          /* ProjectSidebar.tsx:709-712 — text-sm font-medium name over text-xs tagline */
           <View style={{ flex: 1 }}>
             <Text
               numberOfLines={1}
               style={{
                 fontSize: 14,
                 lineHeight: 20,
-                fontWeight: '500',
+                fontWeight: '600',
                 color: c.foreground,
               }}
             >
-              {brand.name}
+              Z.ai
             </Text>
-            <Text
-              numberOfLines={1}
-              style={{
-                fontSize: 12,
-                lineHeight: 16,
-                color: c.mutedForeground,
-              }}
-            >
-              {subtitle ?? brand.tagline}
-            </Text>
+            {subtitle ? (
+              <Text
+                numberOfLines={1}
+                style={{
+                  fontSize: 12,
+                  lineHeight: 16,
+                  color: c.mutedForeground,
+                }}
+              >
+                {subtitle}
+              </Text>
+            ) : null}
           </View>
         ))}
     </View>

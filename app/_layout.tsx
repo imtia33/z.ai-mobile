@@ -16,6 +16,7 @@ import { HeroUINativeProvider } from 'heroui-native';
 import { BottomSheetModalProvider } from '@expo/ui/community/bottom-sheet';
 
 import { SessionProvider } from '@/lib/session';
+import { ToastHost } from '@/lib/toast';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -46,6 +47,7 @@ export default function RootLayout() {
       <SafeAreaProvider>
         <SessionProvider>
           <HeroUINativeProvider config={{ devInfo: { stylingPrinciples: false } }}>
+            <ToastHost />
             <BottomSheetModalProvider>
               <ThemeProvider value={isDark ? DarkTheme : DefaultTheme}>
                 <View style={{ flex: 1, width: '100%', backgroundColor: isDark ? '#0a0a0c' : '#fff' }}>

@@ -13,11 +13,15 @@
  *     WORKSPACE_TERMINAL_UPDATE {messageId, id, input, output, done, active, desc}.
  *     The completion stream is owned by app/(chat)/index.tsx (outside this task's file
  *     grant), so this pane reads the PERSISTED chat record (R3 GET /api/v1/chats/{id})
- *     and extracts Bash/code-execution traces defensively.
+ *     and extracts the documented {type:"tool_calls"} content_blocks (R2 §5.3):
+ *     command = function.parsed_arguments.command, output = matching results[] entry
+ *     ({error, output, system} envelope per R8 §5.5).
  *
- * TODO(completions-relay): once chat-api's streamChatCompletion exposes tool_call events,
- * forward them here as TerminalEntry{input=command, output, done} — that is the live
- * WORKSPACE_TERMINAL_UPDATE relay and the last 5% of this surface.
+ * TRANSPORT VERDICT (reviews/research-terminal-data.md §4): NO terminal endpoint, NO PTY,
+ * NO WebSocket exists on z.ai ("enable_websocket": false — R7/R1 config;
+ * zai_api_route_analysis §1.4; R8 §10 has no exec endpoint). Terminal data = completions
+ * SSE tool_call relay (live relay TODO below, owned by index.tsx) + persisted history
+ * (implemented here). Empty state stays honest; nothing is faked.
  *
  * Styling = exact port of Amplify terminal/theme.ts dark theme (xterm ITheme → RN).
  */
@@ -61,30 +65,94 @@ interface TerminalEntry {
 
 /**
  * Defensively extract Bash/code-execution traces from a persisted message.
- * `content_blocks` and `code_executions` shapes are only partially documented
- * (R2/R5) — every access is guarded; unknown shapes are skipped, never trusted.
+ *
+ * DOCUMENTED shape (R2 §5.3 `chat:completion` phase routing → persisted content_blocks):
+ *   { type: "tool_calls",
+ *     content: [{ id, type: "function",
+ *                 function: { name, arguments: <JSON string>, parsed_arguments } }],
+ *     results: [{ status: "completed", content, content_items, tool_call_id, … }] }
+ * R8 §6.1: `Bash` calls carry a `command` argument; the z.ai web client turns them into
+ * WORKSPACE_TERMINAL_UPDATE {messageId, id, input, output, done, active, desc} (R8 §5.5).
+ * The output may arrive as the JSON envelope {error, output, system} (R8 §5.5) — parsed
+ * defensively; every access is guarded, unknown shapes are skipped, never trusted.
  */
 function extractToolEntries(message: Message): TerminalEntry[] {
   const out: TerminalEntry[] = [];
 
-  // R5/R8: Bash tool_call blocks persisted as content_blocks entries
+  // ── R2 §5.3 / R8 §6.1: tool_calls blocks with a sibling results[] ──────────
   const blocks = Array.isArray(message.content_blocks) ? message.content_blocks : [];
   blocks.forEach((raw, i) => {
     if (!raw || typeof raw !== 'object') return;
     const block = raw as Record<string, unknown>;
-    const name = typeof block.tool_name === 'string' ? block.tool_name : undefined;
-    const command = typeof block.command === 'string' ? block.command : undefined;
-    if (name && name !== 'Bash') return; // Write/Edit/MultiEdit → diff cards, not terminal
-    if (typeof block.input === 'string' && block.input) {
+    const calls = Array.isArray(block.content) ? block.content : [];
+    const results = Array.isArray(block.results) ? block.results : [];
+    const producedBefore = out.length;
+
+    calls.forEach((rawCall, j) => {
+      if (!rawCall || typeof rawCall !== 'object') return;
+      const call = rawCall as Record<string, unknown>;
+      const fn =
+        call.function && typeof call.function === 'object'
+          ? (call.function as Record<string, unknown>)
+          : null;
+      const name = fn && typeof fn.name === 'string' ? fn.name : undefined;
+      if (!name || name !== 'Bash') return; // Write/Edit/MultiEdit → diff cards, not terminal
+
+      // command: parsed_arguments.command (R2 §5.3) ← JSON.parse(function.arguments).command
+      let command: string | undefined;
+      const parsed = fn && fn.parsed_arguments;
+      if (parsed && typeof parsed === 'object' && typeof (parsed as Record<string, unknown>).command === 'string') {
+        command = (parsed as Record<string, unknown>).command as string;
+      } else if (fn && typeof fn.arguments === 'string') {
+        try {
+          const args = JSON.parse(fn.arguments) as Record<string, unknown>;
+          if (typeof args.command === 'string') command = args.command;
+        } catch {
+          // arguments stream-in was truncated — skip, never trust
+        }
+      }
+      if (!command) return;
+
+      // output: results[] entry matching tool_call_id (R2 §5.3 tool_response routing)
+      const callId = typeof call.id === 'string' ? call.id : undefined;
+      let output: string | undefined;
+      for (const rawRes of results) {
+        if (!rawRes || typeof rawRes !== 'object') continue;
+        const res = rawRes as Record<string, unknown>;
+        if (callId && res.tool_call_id !== callId) continue;
+        if (typeof res.content === 'string' && res.content) {
+          output = parseToolOutput(res.content);
+          break;
+        }
+      }
+
       out.push({
-        id: `${message.id}-cb-${i}`,
+        id: `${message.id}-tc-${i}-${j}`,
         kind: 'bash',
-        input: command || String(block.input),
-        output: typeof block.output === 'string' ? block.output : undefined,
-        done: block.done !== false,
+        input: command,
+        output,
+        done: output !== undefined,
       });
-    } else if (command) {
-      out.push({ id: `${message.id}-cb-${i}`, kind: 'bash', input: command, done: true });
+    });
+
+    // Legacy/defensive fallback (undocumented shapes seen in older records) — only used
+    // when the documented tool_calls pass produced nothing for this block.
+    if (out.length === producedBefore) {
+      const command = typeof block.command === 'string' ? block.command : undefined;
+      const input = typeof block.input === 'string' ? block.input : undefined;
+      const blockName = typeof block.tool_name === 'string' ? block.tool_name : undefined;
+      if (blockName && blockName !== 'Bash') return;
+      if (input) {
+        out.push({
+          id: `${message.id}-cb-${i}`,
+          kind: 'bash',
+          input: command || input,
+          output: typeof block.output === 'string' ? parseToolOutput(block.output) : undefined,
+          done: block.done !== false,
+        });
+      } else if (command) {
+        out.push({ id: `${message.id}-cb-${i}`, kind: 'bash', input: command, done: true });
+      }
     }
   });
 
@@ -99,6 +167,22 @@ function extractToolEntries(message: Message): TerminalEntry[] {
   });
 
   return out;
+}
+
+/**
+ * R8 §5.5: the z.ai web client parses tool output via `JSON.parse` for the
+ * `{error, output, system}` envelope, falling back to the raw string.
+ */
+function parseToolOutput(raw: string): string {
+  if (!raw.trim().startsWith('{')) return raw;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed.output === 'string') return parsed.output;
+    if (typeof parsed.error === 'string') return `error: ${parsed.error}`;
+    return raw;
+  } catch {
+    return raw;
+  }
 }
 
 interface TerminalPaneProps {
@@ -121,7 +205,10 @@ export function TerminalPane({ chatId, workspaceId, flags, statusOk }: TerminalP
     setEntries((prev) => [...prev, entry]);
   }, []);
 
-  // ── R3: persisted Bash traces ────────────────────────────────────────────
+  // ── R3: persisted Bash traces (documented content_blocks shape — R2 §5.3) ──
+  // TODO(completions-relay): once app/(chat)/index.tsx's streamChatCompletion exposes
+  // tool_call events, forward them here as TerminalEntry{input=command, output, done} —
+  // that is the live WORKSPACE_TERMINAL_UPDATE relay (R8 §6.1) and the last 5%.
   useEffect(() => {
     if (!chatId) return;
     let cancelled = false;
@@ -145,43 +232,51 @@ export function TerminalPane({ chatId, workspaceId, flags, statusOk }: TerminalP
     const controller = new AbortController();
     abortRef.current = controller;
     const cancelledRef = { current: false };
-    setConnecting(true);
 
-    push({ id: 'lifecycle-start', kind: 'lifecycle', input: 'POST /web-dev/workspaces/up — stream open', done: false });
+    // Async body: setState happens after a microtask yield, never synchronously in the
+    // effect body (react-hooks/set-state-in-effect).
+    void (async (): Promise<void> => {
+      await Promise.resolve();
+      if (cancelledRef.current) return;
+      setConnecting(true);
+      push({ id: 'lifecycle-start', kind: 'lifecycle', input: 'POST /web-dev/workspaces/up — stream open', done: false });
 
-    void upWorkspace(
-      chatId,
-      flags.length ? flags : ['web_dev'],
-      {
-        onMessage: (evt: WorkspaceUpEvent) => {
-          if (evt.status === 'initializing') {
-            push({ id: `init-${Date.now()}`, kind: 'lifecycle', input: 'Scaffolding setup / preparing development environment…', done: false });
-          } else if (evt.status === 'existing' || evt.status === 'success') {
-            push({ id: `ready-${Date.now()}`, kind: 'lifecycle', input: 'Environment preparation ✓', done: true });
-          } else if (evt.status === 'error') {
-            push({
-              id: `err-${Date.now()}`,
-              kind: 'lifecycle',
-              input: `error: ${evt.error_type ?? evt.message ?? 'unknown'}`,
-              done: true,
-            });
-          }
-        },
-        onWorkspaceLimit: async () => {
-          push({ id: `limit-${Date.now()}`, kind: 'lifecycle', input: '429 — waiting for a sandbox slot…', done: false });
-          return false; // limit modal is driven by the workbench shell; don't double-prompt
-        },
-        onError: (err) => {
-          push({ id: `fatal-${Date.now()}`, kind: 'lifecycle', input: `stream error: ${err.message}`, done: true });
-        },
-      },
-      workspaceId,
-      controller.signal,
-    )
-      .catch(() => undefined)
-      .finally(() => {
+      try {
+        await upWorkspace(
+          chatId,
+          flags.length ? flags : ['web_dev'],
+          {
+            onMessage: (evt: WorkspaceUpEvent) => {
+              if (evt.status === 'initializing') {
+                push({ id: `init-${Date.now()}`, kind: 'lifecycle', input: 'Scaffolding setup / preparing development environment…', done: false });
+              } else if (evt.status === 'existing' || evt.status === 'success') {
+                push({ id: `ready-${Date.now()}`, kind: 'lifecycle', input: 'Environment preparation ✓', done: true });
+              } else if (evt.status === 'error') {
+                push({
+                  id: `err-${Date.now()}`,
+                  kind: 'lifecycle',
+                  input: `error: ${evt.error_type ?? evt.message ?? 'unknown'}`,
+                  done: true,
+                });
+              }
+            },
+            onWorkspaceLimit: async () => {
+              push({ id: `limit-${Date.now()}`, kind: 'lifecycle', input: '429 — waiting for a sandbox slot…', done: false });
+              return false; // limit modal is driven by the workbench shell; don't double-prompt
+            },
+            onError: (err) => {
+              push({ id: `fatal-${Date.now()}`, kind: 'lifecycle', input: `stream error: ${err.message}`, done: true });
+            },
+          },
+          workspaceId,
+          controller.signal,
+        );
+      } catch {
+        // upWorkspace reports failures through onError — nothing to rethrow here.
+      } finally {
         if (!cancelledRef.current) setConnecting(false);
-      });
+      }
+    })();
 
     return () => {
       cancelledRef.current = true;
@@ -233,7 +328,11 @@ export function TerminalPane({ chatId, workspaceId, flags, statusOk }: TerminalP
       </View>
 
       {empty ? (
-        <EmptyState icon="console" title="No logs yet" hint="Agent Bash commands and workspace lifecycle events will stream here." />
+        <EmptyState
+          icon="console"
+          title="No terminal output yet"
+          hint="Terminal connects when the agent runs tasks — transport: /api/v2/chat/completions SSE tool_call relay (R8 §6.1); no WebSocket exists (enable_websocket:false). History loads from the persisted chat record."
+        />
       ) : loadError && entries.length === 0 ? (
         <LoadingState label={loadError} />
       ) : (

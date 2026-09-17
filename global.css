@@ -31,15 +31,17 @@
   --border-width: 1px;
   --field-border-width: 1px;
 
-  /* Base radius — Amplify variables.scss --radius: 0.625rem */
-  --radius: 0.625rem;
-  --field-radius: calc(var(--radius) * 1.5);
-
   /* Opacity */
   --opacity-disabled: 0.5;
 
   /* Active library theme */
   --theme: default;
+
+  /* NOTE (user directive): we deliberately DO NOT override --radius /
+     --field-radius here. HeroUI Native owns them (--radius: 0.5rem,
+     --field-radius: calc(var(--radius) * 1.75)) and derives every
+     component radius from them. The user prefers HeroUI's stock rounding
+     on every element — never re-add a radius override in this file. */
 }
 
 @layer theme {

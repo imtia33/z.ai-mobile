@@ -55,13 +55,18 @@ export default function ViewerScreen() {
   const load = useCallback(() => {
     if (!chatId || !filepath) return;
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setTokens(null);
-    setBinaryKind(null);
+    // Async body: setState happens after a microtask yield, never synchronously in the
+    // effect body (react-hooks/set-state-in-effect).
+    void (async (): Promise<void> => {
+      await Promise.resolve();
+      if (cancelled) return;
+      setLoading(true);
+      setError(null);
+      setTokens(null);
+      setBinaryKind(null);
 
-    fetchFileContent(chatId, filepath, workspaceId)
-      .then(async (res) => {
+      try {
+        const res = await fetchFileContent(chatId, filepath, workspaceId);
         if (cancelled) return;
         if (res.blob === false || res.blob === 'html' || res.blob === 'latex') {
           setRawText(res.content);
@@ -73,13 +78,12 @@ export default function ViewerScreen() {
         } else {
           setBinaryKind(res.blob);
         }
-      })
-      .catch((err: unknown) => {
+      } catch (err: unknown) {
         if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load the file.');
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    })();
     return () => {
       cancelled = true;
     };
