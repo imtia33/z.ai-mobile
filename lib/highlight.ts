@@ -23,7 +23,7 @@ let _highlighter: HighlighterCore | null = null;
 const DEFAULT_THEME = 'dark-plus';
 
 // Static imports for common languages (Metro doesn't support dynamic imports)
-import langTypescript from '@shikijs/langs/typesscript';
+import langTypescript from '@shikijs/langs/typescript';
 import langJavascript from '@shikijs/langs/javascript';
 import langJsx from '@shikijs/langs/jsx';
 import langTsx from '@shikijs/langs/tsx';
