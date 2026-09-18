@@ -103,6 +103,67 @@ export const AMPLIFY_LIGHT: AmplifyTokens = {
   thoughtRail: 'rgba(13, 13, 13, 0.12)',
 };
 
+/**
+ * HeroUI v3 (@heroui/styles 3.2.6) default-theme tokens — the palette the
+ * user's diy-table.css replica sources. oklch → sRGB hex computed with the
+ * standard CSSCMS-4 conversion (script verified against the diy file):
+ *
+ *   eclipse oklch(0.2103 0.0059 285.89)      → #18181b
+ *   snow    oklch(0.9911 0 0)                → #fcfcfc
+ *   surface-secondary  light oklch(0.9524…)  → #efeff0 / dark oklch(0.257…)  → #232325
+ *   surface-tertiary    light oklch(0.9373…) → #eaeaeb / dark oklch(0.2721…) → #262728
+ *   muted               light oklch(0.5517…) → #71717a / dark oklch(70.5%…)   → #9f9fa9
+ *   default             light oklch(94%…)    → #ebebec / dark oklch(27.4%…)   → #27272a
+ *   separator           light oklch(92%…)    → #e4e4e7 / dark oklch(25%…)     → #212124
+ *   separator-tertiary  = color-mix(in oklab, surface 81%, surface-fg 19%)
+ *                                              → #cdcdce (light) / #3c3c3f (dark)
+ *   accent    oklch(0.6204 0.195 253.83)       → #0485f7
+ *   backdrop  rgba(0,0,0,.5) light / rgba(0,0,0,.6) dark
+ *   radius scale (× --radius 8px): sm 4 · md 6 · lg 8 · xl 12 · 2xl 16 · 3xl 24 · 4xl 32
+ */
+export interface HeroV3Tokens {
+  surface: string;
+  surfaceSecondary: string;
+  surfaceTertiary: string;
+  muted: string;
+  default: string;
+  separator: string;
+  separatorTertiary: string;
+  foreground: string;
+  accent: string;
+  backdrop: string;
+}
+
+export const HERO_V3_DARK: HeroV3Tokens = {
+  surface: '#18181b',
+  surfaceSecondary: '#232325',
+  surfaceTertiary: '#262728',
+  muted: '#9f9fa9',
+  default: '#27272a',
+  separator: '#212124',
+  separatorTertiary: '#3c3c3f',
+  foreground: '#fcfcfc',
+  accent: '#0485f7',
+  backdrop: 'rgba(0, 0, 0, 0.6)',
+};
+
+export const HERO_V3_LIGHT: HeroV3Tokens = {
+  surface: '#ffffff',
+  surfaceSecondary: '#efeff0',
+  surfaceTertiary: '#eaeaeb',
+  muted: '#71717a',
+  default: '#ebebec',
+  separator: '#e4e4e7',
+  separatorTertiary: '#cdcdce',
+  foreground: '#18181b',
+  accent: '#0485f7',
+  backdrop: 'rgba(0, 0, 0, 0.5)',
+};
+
+export function getHeroV3Tokens(isDark: boolean): HeroV3Tokens {
+  return isDark ? HERO_V3_DARK : HERO_V3_LIGHT;
+}
+
 export function getAmplifyTokens(isDark: boolean): AmplifyTokens {
   return isDark ? AMPLIFY_DARK : AMPLIFY_LIGHT;
 }

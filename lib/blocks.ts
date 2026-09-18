@@ -681,3 +681,114 @@ export function formatAskUserAnswerText(answers: AskUserAnswer[] | 'skipped'): s
 export function hasRenderableBlocks(m: Message): boolean {
   return !!m.content_blocks && m.content_blocks.length > 0;
 }
+
+// ─── Chain grouping (Task 32 — Amplify chain-segments.ts parity) ─────────
+//
+// Amplify's chain-segments.ts semantics, applied to z.ai content_blocks:
+// a run of CONSECUTIVE reasoning + tool_calls blocks forms ONE collapsible
+// chain; a non-empty text block BREAKS the run. The user's subagent rule:
+//
+//   "when in the middle of the conversation we get a thought block aka
+//    reasoning content followed by one or multiple tool calls/usage this
+//    is a subagent"
+//
+// → a chain with reasoning AND tools is a SUBAGENT chain (header "Subagent
+// N working", N = 1-based serial among the message's subagent chains); a
+// tools-only run renders the same chain visual with its live tool label;
+// a reasoning-only run stays the z.ai ThoughtProcess panel.
+
+export interface ChainGroup {
+  kind: 'chain';
+  parts: ContentBlock[];
+  hasReasoning: boolean;
+  hasTools: boolean;
+  /** 1-based serial among subagent chains of the message (null for the rest). */
+  subagentSerial: number | null;
+}
+
+export type RenderGroup =
+  | { kind: 'text'; block: ContentBlock; index: number }
+  | { kind: 'chain'; chain: ChainGroup; index: number }
+  | { kind: 'other'; block: ContentBlock; index: number };
+
+export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
+  const out: RenderGroup[] = [];
+  let run: ContentBlock[] = [];
+  let runStart = -1;
+
+  const isChainPart = (b: ContentBlock) =>
+    b.type === 'reasoning' || isToolCallsBlock(b);
+
+  const flushRun = () => {
+    if (run.length === 0) return;
+    const hasReasoning = run.some((b) => b.type === 'reasoning');
+    const hasTools = run.some((b) => isToolCallsBlock(b));
+    out.push({
+      kind: 'chain',
+      chain: { kind: 'chain', parts: run, hasReasoning, hasTools, subagentSerial: null },
+      index: runStart,
+    });
+    run = [];
+    runStart = -1;
+  };
+
+  blocks.forEach((b, i) => {
+    if (isChainPart(b)) {
+      if (run.length === 0) runStart = i;
+      run.push(b);
+      return;
+    }
+    flushRun();
+    if (b.type === 'text' && typeof b.content === 'string' && b.content) {
+      out.push({ kind: 'text', block: b, index: i });
+    } else {
+      out.push({ kind: 'other', block: b, index: i });
+    }
+  });
+  flushRun();
+
+  // Subagent serials: reasoning+tools chains numbered in message order.
+  let serial = 0;
+  for (const g of out) {
+    if (g.kind === 'chain' && g.chain.hasReasoning && g.chain.hasTools) {
+      g.chain.subagentSerial = ++serial;
+    }
+  }
+  return out;
+}
+
+// ─── TodoWrite snapshots (Task 32 todo UI) ───────────────────────────────
+//
+// The user: "the plan — I can't see the plan — or the plan old state at a
+// specific place of the message and the new state at another new specific
+// place". Each TodoWrite call carries its own todos snapshot in its
+// arguments, so every TodoWrite row renders ITS OWN list card at its own
+// position in the message (old snapshots stay where they happened; the new
+// state appears where the new call is).
+
+export type TodoStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface TodoItem {
+  content: string;
+  status: TodoStatus;
+  /** In-progress display form ("Running tests…"), z.ai/claude convention. */
+  activeForm?: string;
+}
+
+export function extractTodoSnapshot(args: Record<string, unknown>): TodoItem[] | null {
+  const raw = args.todos;
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const items: TodoItem[] = [];
+  for (const it of raw) {
+    if (!it || typeof it !== 'object') return null;
+    const rec = it as Record<string, unknown>;
+    if (typeof rec.content !== 'string' || !rec.content) return null;
+    const status = rec.status === 'completed' ? 'completed' : rec.status === 'in_progress' ? 'in_progress' : 'pending';
+    items.push({
+      content: rec.content,
+      status,
+      activeForm: typeof rec.activeForm === 'string' ? rec.activeForm : undefined,
+    });
+  }
+  return items;
+}

@@ -63,9 +63,10 @@ import type { Message, Model } from '@/lib/types';
 
 // Task 31 (incremental chat loading): the full server history lands in
 // `messages`, but the list renders only the LAST WINDOW at first — older
-// messages prepend when the reader reaches the top edge. The initial burst
-// commit therefore stays small even for thousand-message histories.
-const MESSAGE_WINDOW = 30;
+// messages prepend when the reader reaches the top edge. Task 32: the user
+// wants the initial burst at 10 messages ("try to load 10 messages, 5 mine
+// and 5 ais") — newest at the BOTTOM, older ones arrive on scroll-up.
+const MESSAGE_WINDOW = 10;
 /** Scroll distance from the top edge that triggers prepending older msgs. */
 const TOP_LOAD_THRESHOLD_PX = 120;
 /** Cooldown after any data swap before top-edge loading re-arms — guards
@@ -1368,7 +1369,15 @@ export default function ChatScreen() {
           // Task 31: keep the reader anchored when older messages prepend at
           // the top edge (RN 0.86 VirtualizedList tracks the first visible
           // item key and scrolls by the inserted height — no jump).
-          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+          // Task 32 CRITICAL FIX (user: "I am at the first message when
+          // loaded but I should be bottom of the list seeing the newest
+          // message"): MCP is only active while a prepend window exists.
+          // With MCP always on, VirtualizedList anchors the FIRST visible
+          // cell (the oldest rendered message) during the initial burst and
+          // every onContentSizeChange scrollToEnd was countered by the
+          // anchor restore — the list landed (and stayed) at the top. With
+          // windowStart === 0 nothing ever prepends, so MCP is pure harm.
+          maintainVisibleContentPosition={windowStart > 0 ? { minIndexForVisible: 0 } : undefined}
           ListHeaderComponent={
             loadingOlder ? (
               <View style={{ paddingVertical: 10, alignItems: 'center' }}>

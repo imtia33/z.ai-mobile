@@ -33,10 +33,14 @@
  * useDerivedValue → numeric `.value` → template literal of a REAL number
  * (the documented Reanimated pattern).
  *
- * Behavior (web h8 semantics, kept): forced open while streaming,
- * auto-collapsed when the message finishes, manual toggle wins and sticks.
- * Collapsed + done shows the first-line summary. Content unmounts when
- * collapsed (heroui Accordion Content pattern: FadeIn/Out 200).
+ * Behavior (Task 32 override of the old web h8 semantics): COLLAPSED while
+ * streaming — the user explicitly asked "while tokens are being streamed for
+ * reasoning tokens lets not keep it open... so that it does not take render
+ * cost, but when we open it should stream and render as well". Tapping open
+ * renders the live stream; a manual toggle sticks. Collapsed + done shows
+ * the header chrome only (no reasoning leak — Task 31). While collapsed,
+ * every flush runs remend+parse in the BACKGROUND (prewarm effect below)
+ * so the tap-open mounts pre-parsed blocks instantly — no 2-3s freeze.
  *
  * [CHAIN] `steps` renders multiple reasoning blocks as contiguous rail rows
  * inside ONE panel (web thinking_chain_container chain-grouping).
@@ -49,6 +53,7 @@
 import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
   Animated,
+  InteractionManager,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -66,7 +71,7 @@ import Reanimated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import { MarkdownRenderer } from './MarkdownRenderer';
+import { MarkdownRenderer, prewarmMarkdownPipeline } from './MarkdownRenderer';
 import { getAmplifyTokens } from './amplifyTokens';
 
 // ─── Shimmer (ai-elements/shimmer.tsx — pulse opacity loop) ──────────────
@@ -162,17 +167,33 @@ function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'rea
   const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
   const tokens = useMemo(() => getAmplifyTokens(isDark), [isDark]);
 
-  // Web h8 auto behavior as DERIVED state (no effects — the react-hooks
-  // compiler forbids setState directly inside effects): the panel is forced
-  // OPEN while streaming and CLOSED once done; a manual toggle wins and
-  // sticks (userOpen !== null).
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const isOpen = isStreaming ? userOpen !== false : userOpen === true;
+  // Task 32 (user: "while tokens are being streamed for reasoning tokens
+  // lets not keep it open... but when we open it should stream and render as
+  // well"): the panel is ALWAYS collapsed by default — during streaming
+  // (zero render cost) and when done. A manual toggle opens it; an open
+  // panel renders the live stream (streaming flows into the renderer).
+  const [userOpen, setUserOpen] = useState(false);
+  const isOpen = userOpen;
 
   const stepList = useMemo(() => {
     if (steps && steps.length > 0) return steps.filter((s) => typeof s === 'string' && s.length > 0);
     return typeof content === 'string' && content ? [content] : [];
   }, [steps, content]);
+
+  // FLASH-OPEN prewarm (Task 32: "when I open a thought block I need to
+  // wait like 2-3 seconds — make it like flash"): while the panel is
+  // collapsed, every content flush runs remend+parse in the BACKGROUND
+  // (after interactions settle) so the module parse cache already holds the
+  // current content when the user taps. The open then mounts parsed blocks
+  // directly — no parse, no remend, just element creation.
+  useEffect(() => {
+    if (isOpen || stepList.length === 0) return;
+    const joined = stepList.join('\n\n');
+    const handle = InteractionManager.runAfterInteractions(() => {
+      prewarmMarkdownPipeline(joined, isStreaming);
+    });
+    return () => handle.cancel();
+  }, [stepList, isStreaming, isOpen]);
 
   // CRASH-SAFE rotation: withTiming runs INSIDE useDerivedValue (numeric
   // target); the style worklet reads the numeric .value and only THEN

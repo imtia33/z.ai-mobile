@@ -1,0 +1,440 @@
+/**
+ * SubagentChain — the Amplify chain-of-thought block, ported 1:1 to RN
+ * (Task 32: "copy the exact visual of the chain of thought block from the
+ * amplify project exactly as it is — pixel perfect").
+ *
+ * SOURCES (Amplify repo, researched verbatim):
+ *   app/lib/chat/chain-segments.ts     — chain grouping semantics (a run of
+ *     consecutive reasoning+tool parts; the user's subagent rule: reasoning
+ *     followed by tool_calls IS a subagent).
+ *   app/components/chat/copilot/ThinkingBox.tsx — header: brain icon 20px +
+ *     shiny label 14px + caret (closed → rotate -90°, open → 0°, spring);
+ *     auto-expand while streaming, auto-collapse when done, manual toggle
+ *     sticks; curved elbow connector below the header (left 5, top 24,
+ *     8×16, 1px borders, 6px bottom-left radius).
+ *   app/components/chat/copilot/ThoughtsPanel.tsx — steps on a vertical
+ *     rail: 20px icons at left 2 / top 7; 1px line at left 11 with a mask
+ *     gap behind the icon (visible 0–7, hidden 7–25, visible 25–100%;
+ *     first step hidden 0–25, last step visible 0–7 only, only-child none).
+ *   app/components/chat/copilot/chat-copilot.module.scss — reasoning step
+ *     body 16px textSecondary lh 1.6 (padding 8/12/8/28); spinner row
+ *     "Working…" shimmer while active.
+ *
+ * z.ai ADAPTATIONS (explicit user directives):
+ *   - Subagent chains (reasoning + tools) header = "Subagent N working"
+ *     (shimmer while active) / "Subagent N" when done; N = 1-based serial.
+ *   - Tools-only chains link consecutive tools with the same visual; header
+ *     = the active tool's doing-label ("Searching the web") / "Used N tools".
+ *   - Every tool row is PRESSABLE → HeroUI v3 modal with the call contents.
+ *   - TodoWrite rows render their own TodoListCard snapshot in place.
+ *   - AskUserQuestion stays OUTSIDE the accordion (blocking questionnaire).
+ */
+import React, { memo, useMemo, useState } from 'react';
+import { Animated, Easing, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import Reanimated, { FadeIn, FadeOut, useAnimatedStyle, useDerivedValue, withTiming } from 'react-native-reanimated';
+
+import type { ContentBlock } from '@/lib/types';
+import {
+  describeToolCall,
+  extractAskUserAnswers,
+  extractAskUserQuestions,
+  extractTodoSnapshot,
+  getToolMeta,
+  isCallLoading,
+  isToolCallsBlock,
+  parseArgs,
+  resultAt,
+  type ToolCallsBlock,
+} from '@/lib/blocks';
+import { MarkdownRenderer } from '../markdown/MarkdownRenderer';
+import { getAmplifyTokens } from '../markdown/amplifyTokens';
+import { Shimmer } from '../markdown/ThinkingPanel';
+import { ToolStatusGlyph } from './ToolCallCard';
+import { AskUserQuestionCard } from './AskUserQuestionCard';
+import { TodoListCard } from './TodoListCard';
+import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
+
+// ─── Active-label map (Amplify TOOL_PENDING_LABELS semantics) ────────────
+
+const PENDING_LABELS: Array<[RegExp, string]> = [
+  [/search|msearch/i, 'Searching the web'],
+  [/visit|open|click|fetch/i, 'Reading web page'],
+  [/^(read|ls|glob|grep)$/i, 'Reading files'],
+  [/write|edit|apply_edits/i, 'Editing file'],
+  [/bash|python|exec|command/i, 'Running command'],
+  [/todo/i, 'Updating plan'],
+  [/task|agent/i, 'Running subagent'],
+  [/ask/i, 'Asking for input'],
+];
+
+function pendingLabel(name: string): string {
+  for (const [re, label] of PENDING_LABELS) if (re.test(name)) return label;
+  return 'Working…';
+}
+
+// ─── Steps (ThoughtsPanel flatten) ───────────────────────────────────────
+
+type Step =
+  | { kind: 'reasoning'; text: string; key: string }
+  | { kind: 'tool'; block: ToolCallsBlock; index: number; key: string };
+
+function flattenSteps(parts: ContentBlock[]): { steps: Step[]; askBlocks: ToolCallsBlock[] } {
+  const steps: Step[] = [];
+  const askBlocks: ToolCallsBlock[] = [];
+  parts.forEach((part, pi) => {
+    if (part.type === 'reasoning' && typeof part.content === 'string' && part.content) {
+      steps.push({ kind: 'reasoning', text: part.content, key: `r-${pi}` });
+      return;
+    }
+    if (isToolCallsBlock(part)) {
+      const calls = Array.isArray(part.content) ? part.content : [];
+      calls.forEach((call, ci) => {
+        if (call?.function?.name === 'AskUserQuestion') {
+          askBlocks.push(part);
+          return;
+        }
+        steps.push({ kind: 'tool', block: part, index: ci, key: call?.id ?? `t-${pi}-${ci}` });
+      });
+    }
+  });
+  return { steps, askBlocks };
+}
+
+// ─── Spinning icon (i-ph:spinner-gap — 1s linear infinite) ──────────────
+
+function SpinningIcon({ color }: { color: string }) {
+  const [spin] = useState(() => new Animated.Value(0));
+  React.useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(spin, { toValue: 1, duration: 1000, easing: Easing.linear, useNativeDriver: true }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [spin]);
+  const style = {
+    transform: [
+      {
+        rotate: spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }),
+      },
+    ],
+  };
+  return (
+    <Animated.View style={style}>
+      <MaterialCommunityIcons name="loading" size={20} color={color} />
+    </Animated.View>
+  );
+}
+
+// ─── Component ───────────────────────────────────────────────────────────
+
+export interface SubagentChainProps {
+  parts: ContentBlock[];
+  /** 1-based serial when this chain is a subagent (reasoning + tools). */
+  subagentSerial: number | null;
+  /** The chain is the message's LAST group and the message streams. */
+  active: boolean;
+  messageDone: boolean;
+  onAskSubmit?: (text: string) => void;
+}
+
+const CHEVRON_TIMING = { duration: 200, easing: Easing.out(Easing.cubic) };
+
+function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSubmit }: SubagentChainProps) {
+  const colorScheme = useColorScheme();
+  const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
+  const tokens = useMemo(() => getAmplifyTokens(isDark), [isDark]);
+
+  const [userOpen, setUserOpen] = useState<boolean | null>(null);
+  // ThinkingBox semantics: auto-EXPAND while streaming, auto-COLLAPSE when
+  // done, a manual toggle wins and sticks.
+  const isOpen = active ? userOpen !== false : userOpen === true;
+
+  const [detail, setDetail] = useState<ToolDetail | null>(null);
+
+  const { steps, askBlocks } = useMemo(() => flattenSteps(parts), [parts]);
+
+  const toolCount = useMemo(
+    () => steps.filter((s) => s.kind === 'tool').length,
+    [steps],
+  );
+
+  // First still-loading tool drives the active header label (Amplify
+  // getActiveChainLabel → TOOL_PENDING_LABELS).
+  const activeToolName = useMemo(() => {
+    if (!active) return undefined;
+    for (const s of steps) {
+      if (s.kind !== 'tool') continue;
+      if (isCallLoading(s.block, s.index, messageDone)) {
+        return s.block.content[s.index]?.function?.name ?? '';
+      }
+    }
+    return undefined;
+  }, [active, steps, messageDone]);
+
+  // ThinkingBox header label — 14px, shiny while active.
+  let labelText: string;
+  if (subagentSerial != null) {
+    labelText = active ? `Subagent ${subagentSerial} working` : `Subagent ${subagentSerial}`;
+  } else if (active) {
+    labelText = activeToolName ? pendingLabel(activeToolName) : 'Working…';
+  } else {
+    labelText = `Used ${toolCount} tool${toolCount === 1 ? '' : 's'}`;
+  }
+
+  // Crash-safe caret rotation (useDerivedValue numeric → stringified DEG).
+  const chevronRotation = useDerivedValue(() => withTiming(isOpen ? 0 : -90, CHEVRON_TIMING));
+  const chevronStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${chevronRotation.value}deg` }],
+  }));
+
+  if (steps.length === 0 && askBlocks.length === 0) return null;
+
+  const header = (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={isOpen ? 'Collapse tool activity' : 'Expand tool activity'}
+      onPress={() => setUserOpen(!isOpen)}
+      style={styles.headerButton}
+      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+    >
+      {/* i-ph:brain — 20px textSecondary */}
+      <MaterialCommunityIcons name="brain" size={20} color={tokens.textSecondary} />
+      {active ? (
+        <Shimmer duration={1}>
+          <Text style={[styles.headerLabel, { color: tokens.textSecondary }]}>{labelText}</Text>
+        </Shimmer>
+      ) : (
+        <Text style={[styles.headerLabel, { color: tokens.textSecondary }]}>{labelText}</Text>
+      )}
+      {/* i-ph:caret-down-bold — closed rotates -90° (Amplify chevron) */}
+      <Reanimated.View style={chevronStyle}>
+        <MaterialCommunityIcons name="chevron-down" size={16} color={tokens.textSecondary} />
+      </Reanimated.View>
+    </Pressable>
+  );
+
+  const lastStep = steps.length - 1;
+
+  return (
+    <View style={styles.root}>
+      {header}
+
+      {isOpen && (
+        <Reanimated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)}>
+          {/* the curved elbow connector (ThinkingBox ::after) */}
+          <View style={[styles.elbow, { borderColor: tokens.border }]} />
+
+          <View style={styles.list}>
+            {steps.map((step, i) => {
+              const isFirst = i === 0;
+              const isLast = i === lastStep;
+              if (step.kind === 'reasoning') {
+                return (
+                  <View key={step.key} style={styles.stepRow}>
+                    {/* rail line: mask gap behind the 20px icon */}
+                    {!isFirst && <View style={[styles.lineTop, { backgroundColor: tokens.border }]} />}
+                    {!isLast && <View style={[styles.lineBottom, { backgroundColor: tokens.border }]} />}
+                    <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
+                      <MaterialCommunityIcons name="book-open" size={20} color={tokens.textSecondary} />
+                    </View>
+                    <View style={styles.reasoningBody}>
+                      <MarkdownRenderer
+                        content={step.text}
+                        streaming={active && isLast}
+                        variant="reasoning"
+                      />
+                    </View>
+                  </View>
+                );
+              }
+              const call = step.block.content[step.index];
+              const name = call?.function?.name ?? '';
+              const args = parseArgs(call);
+              const result = resultAt(step.block, step.index);
+              const loading = isCallLoading(step.block, step.index, messageDone);
+              const isError = result?.status === 'error';
+              const label = name ? describeToolCall(name, args) : 'Working…';
+              const todos = name === 'TodoWrite' ? extractTodoSnapshot(args) : null;
+              return (
+                <Pressable
+                  key={step.key}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Tool details: ${label}`}
+                  onPress={() =>
+                    setDetail({
+                      name,
+                      label,
+                      args,
+                      result: result?.content_items ?? result?.content,
+                      isError: isError === true,
+                      meta: call?.id ? String(call.id) : undefined,
+                    })
+                  }
+                  style={styles.stepRow}
+                >
+                  {!isFirst && <View style={[styles.lineTop, { backgroundColor: tokens.border }]} />}
+                  {!isLast && <View style={[styles.lineBottom, { backgroundColor: tokens.border }]} />}
+                  <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
+                    <MaterialCommunityIcons
+                      name={name ? getToolMeta(name).icon : 'puzzle-outline'}
+                      size={20}
+                      color={isError ? tokens.iconError : tokens.textSecondary}
+                    />
+                  </View>
+                  <View style={styles.toolBody}>
+                    <Text style={[styles.toolLabel, { color: tokens.textSecondary }]} numberOfLines={1}>
+                      {label}
+                    </Text>
+                    {todos && <TodoListCard todos={todos} />}
+                  </View>
+                  <View style={styles.glyph}>
+                    <ToolStatusGlyph loading={loading} status={result?.status} />
+                  </View>
+                </Pressable>
+              );
+            })}
+
+            {/* i-ph:spinner-gap "Working…" row while the chain is active */}
+            {active && (
+              <View style={styles.stepRow}>
+                {steps.length > 0 && <View style={[styles.lineBottom, { backgroundColor: tokens.border }]} />}
+                <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
+                  <SpinningIcon color={tokens.textSecondary} />
+                </View>
+                <View style={styles.toolBody}>
+                  <Shimmer duration={1}>
+                    <Text style={[styles.workingLabel, { color: tokens.textSecondary }]}>Working…</Text>
+                  </Shimmer>
+                </View>
+              </View>
+            )}
+          </View>
+        </Reanimated.View>
+      )}
+
+      {/* AskUserQuestion cards stay outside the accordion */}
+      {askBlocks.map((b, i) => {
+        const answers = extractAskUserAnswers(resultAt(b, b.content.findIndex((c) => c?.function?.name === 'AskUserQuestion')));
+        return (
+          <View key={`ask-${i}`} style={styles.askWrap}>
+            <AskUserQuestionCard
+              questions={extractAskUserQuestions(parseArgs(b.content.find((c) => c?.function?.name === 'AskUserQuestion')))}
+              answers={answers}
+              pending={!messageDone && answers === undefined}
+              onSubmit={onAskSubmit}
+              onSkip={() => onAskSubmit?.('(skipped the questions — continue with your best judgment)')}
+            />
+          </View>
+        );
+      })}
+
+      <ToolDetailModal detail={detail} onClose={() => setDetail(null)} />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    marginBottom: 14, // .chatThinkingBox margin-bottom 14px
+  },
+  // headerButton: inline-flex align-center gap-6px, 14px label
+  headerButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 4,
+  },
+  headerLabel: {
+    fontSize: 14,
+    lineHeight: 20,
+    flexShrink: 1,
+  },
+  // ThinkingBox ::after — the curved elbow (left 5, 8×16, 1px bl+bb, r6)
+  elbow: {
+    width: 8,
+    height: 16,
+    marginLeft: 5,
+    borderLeftWidth: 1,
+    borderBottomWidth: 1,
+    borderBottomLeftRadius: 6,
+  },
+  list: {
+    marginLeft: 5,
+  },
+  stepRow: {
+    position: 'relative',
+    minHeight: 36,
+  },
+  // 1px rail at left 11 — visible 0–7 above the icon band
+  lineTop: {
+    position: 'absolute',
+    left: 11,
+    top: 0,
+    height: 7,
+    width: 1,
+  },
+  // visible 25–100 below the icon band
+  lineBottom: {
+    position: 'absolute',
+    left: 11,
+    top: 25,
+    bottom: 0,
+    width: 1,
+  },
+  // 20px icon at left 2 / top 7 (sits ON the rail)
+  stepIcon: {
+    position: 'absolute',
+    width: 20,
+    height: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 1,
+  },
+  // reasoning step: 8/12/8/28 padding, 16px textSecondary
+  reasoningBody: {
+    paddingLeft: 28,
+    paddingTop: 8,
+    paddingBottom: 8,
+    paddingRight: 12,
+  },
+  // tool step: 4px vertical padding, 28px left, status glyph right
+  toolBody: {
+    flex: 1,
+    paddingLeft: 28,
+    paddingTop: 8,
+    paddingBottom: 8,
+    paddingRight: 8,
+    gap: 6,
+  },
+  toolLabel: {
+    fontSize: 14,
+    lineHeight: 20,
+    flexShrink: 1,
+  },
+  workingLabel: {
+    fontSize: 14,
+    lineHeight: 20,
+    fontWeight: '600',
+  },
+  glyph: {
+    position: 'absolute',
+    right: 0,
+    top: 9,
+  },
+  askWrap: {
+    marginTop: 4,
+    marginBottom: 4,
+  },
+});
+
+export const SubagentChain = memo(
+  SubagentChainImpl,
+  (a, b) =>
+    a.parts === b.parts &&
+    a.subagentSerial === b.subagentSerial &&
+    a.active === b.active &&
+    a.messageDone === b.messageDone &&
+    a.onAskSubmit === b.onAskSubmit,
+);
+SubagentChain.displayName = 'SubagentChain';

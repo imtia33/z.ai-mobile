@@ -35,11 +35,12 @@
  *     code blocks keep Shiki tokens via CodeBlock's own memo, the thinking
  *     panel keeps its open state across deltas.
  */
-import React, { memo, useMemo } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import {
   Image,
   Linking,
   Pressable,
+  Share,
   StyleSheet,
   Text,
   View,
@@ -49,12 +50,18 @@ import {
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import type { ContentBlock, Message, MessageFile, MessageSource } from '@/lib/types';
-import { hasRenderableBlocks, isToolCallsBlock, parseLegacySegments, type ToolCallsBlock } from '@/lib/blocks';
+import {
+  groupChainSegments,
+  hasRenderableBlocks,
+  isToolCallsBlock,
+  parseLegacySegments,
+  type ToolCallsBlock,
+} from '@/lib/blocks';
 import { MarkdownRenderer } from './markdown/MarkdownRenderer';
 import { ThinkingPanel, Shimmer } from './markdown/ThinkingPanel';
 import { StatusHistoryGroup } from './markdown/StatusChips';
 import { ToolCallsGroup } from './blocks/ToolCallsGroup';
-import { ToolProcessGroup } from './blocks/ToolProcessGroup';
+import { SubagentChain } from './blocks/SubagentChain';
 import { GlmSegmentView } from './blocks/GlmBlockCards';
 import { getAmplifyTokens } from './markdown/amplifyTokens';
 
@@ -192,15 +199,16 @@ function TextSegments({
   );
 }
 
-/** content_blocks pipeline — server-ordered segments (bundle p4 dispatch:
- *  reasoning → ThinkingCard, tool_calls → trace/chain renderer, text →
- *  markdown body). Anything unknown is skipped forward-compatibly.
- *  Consecutive reasoning blocks are chain-grouped into ONE ThinkingPanel
- *  with rail steps (web thinking_chain_container grouping — one header,
- *  contiguous 1px-rail rows; avoids a stack of separate headers).
- *  Task 30-f: consecutive tool_calls blocks likewise collapse into ONE
- *  ToolProcessGroup accordion ("like thought process which can be opened
- *  for extraction") — a lone single-call run stays a flat row. */
+/** content_blocks pipeline — server-ordered segments. Task 32 chain
+ *  grouping (Amplify chain-segments parity + the user's subagent rule):
+ *  a run of CONSECUTIVE reasoning + tool_calls blocks forms ONE collapsible
+ *  chain rendered by SubagentChain (Amplify chain-of-thought visual):
+ *    - reasoning + tools  → subagent chain, header "Subagent N working"
+ *    - tools only (multi) → same chain visual, header = active tool label
+ *    - tools only (single non-ask call) → flat ToolCallsGroup row (press →
+ *      detail modal — an accordion around one action is friction)
+ *    - reasoning only → the z.ai ThoughtProcess panel (unchanged)
+ *  Non-empty text blocks break the run and render as markdown. */
 function BlocksPipeline({
   blocks,
   isStreaming,
@@ -212,69 +220,124 @@ function BlocksPipeline({
   messageDone: boolean;
   onAskSubmit?: (text: string) => void;
 }) {
-  const groups = useMemo(() => {
-    type Group =
-      | { kind: 'reasoning'; steps: string[] }
-      | { kind: 'tools'; blocks: ToolCallsBlock[]; index: number }
-      | { kind: 'block'; block: ContentBlock; index: number };
-    const out: Group[] = [];
-    blocks.forEach((b, i) => {
-      if (b.type === 'reasoning' && typeof b.content === 'string' && b.content) {
-        const last = out[out.length - 1];
-        if (last && last.kind === 'reasoning') last.steps.push(b.content);
-        else out.push({ kind: 'reasoning', steps: [b.content] });
-        return;
-      }
-      if (isToolCallsBlock(b)) {
-        const last = out[out.length - 1];
-        if (last && last.kind === 'tools') last.blocks.push(b);
-        else out.push({ kind: 'tools', blocks: [b], index: i });
-        return;
-      }
-      out.push({ kind: 'block', block: b, index: i });
-    });
-    return out;
-  }, [blocks]);
+  const groups = useMemo(() => groupChainSegments(blocks), [blocks]);
+  const lastGroup = groups.length - 1;
 
   return (
     <>
-      {groups.map((g) => {
-        if (g.kind === 'reasoning') {
-          return <ThinkingPanel key={`chain-${g.steps[0].slice(0, 16)}-${g.steps.length}`} steps={g.steps} isStreaming={isStreaming} />;
-        }
-        if (g.kind === 'tools') {
-          const only = g.blocks.length === 1 ? g.blocks[0] : null;
-          const onlyCalls = only && Array.isArray(only.content) ? only.content : [];
-          const isSingleFlat =
-            g.blocks.length === 1 &&
-            onlyCalls.length === 1 &&
-            onlyCalls[0]?.function?.name !== 'AskUserQuestion';
-          // A lone single-call run renders exactly as before (flat row) —
-          // an accordion around one action is pure friction.
-          if (isSingleFlat && only) {
-            return <ToolCallsGroup key={`blk-${g.index}`} block={only} messageDone={messageDone} onAskSubmit={onAskSubmit} />;
-          }
+      {groups.map((g, gi) => {
+        // Amplify: "intermediate chain segments get isStreaming=false — only
+        // the LAST segment respects the global isStreaming flag."
+        const active = isStreaming && gi === lastGroup;
+        if (g.kind === 'text') {
           return (
-            <ToolProcessGroup
-              key={`tools-${g.index}`}
-              blocks={g.blocks}
+            <TextSegments
+              key={`blk-${g.index}`}
+              content={String(g.block.content ?? '')}
+              isStreaming={active}
               messageDone={messageDone}
-              isStreaming={isStreaming}
-              onAskSubmit={onAskSubmit}
             />
           );
         }
-        const b = g.block;
-        const i = g.index;
-        if (isToolCallsBlock(b)) {
-          return <ToolCallsGroup key={`blk-${i}`} block={b} messageDone={messageDone} onAskSubmit={onAskSubmit} />;
-        }
-        if (b.type === 'text' && typeof b.content === 'string') {
-          return <TextSegments key={`blk-${i}`} content={b.content} isStreaming={isStreaming} messageDone={messageDone} />;
+        if (g.kind === 'chain') {
+          const { chain } = g;
+          if (chain.hasTools && chain.hasReasoning) {
+            // SUBAGENT — reasoning followed by tool usage (user rule).
+            return (
+              <SubagentChain
+                key={`chain-${g.index}`}
+                parts={chain.parts}
+                subagentSerial={chain.subagentSerial}
+                active={active}
+                messageDone={messageDone}
+                onAskSubmit={onAskSubmit}
+              />
+            );
+          }
+          if (chain.hasTools) {
+            // Tools-only run: a lone single-call run stays a flat row, a
+            // multi-tool run becomes the Amplify chain visual.
+            const only = chain.parts.length === 1 && isToolCallsBlock(chain.parts[0]) ? chain.parts[0] as ToolCallsBlock : null;
+            const onlyCalls = only && Array.isArray(only.content) ? only.content : [];
+            if (only && onlyCalls.length === 1) {
+              return (
+                <ToolCallsGroup
+                  key={`blk-${g.index}`}
+                  block={only}
+                  messageDone={messageDone}
+                  onAskSubmit={onAskSubmit}
+                />
+              );
+            }
+            return (
+              <SubagentChain
+                key={`chain-${g.index}`}
+                parts={chain.parts}
+                subagentSerial={null}
+                active={active}
+                messageDone={messageDone}
+                onAskSubmit={onAskSubmit}
+              />
+            );
+          }
+          // Reasoning-only run → z.ai ThoughtProcess panel (chain-grouped
+          // rail steps inside one header).
+          const steps = chain.parts
+            .filter((b) => b.type === 'reasoning' && typeof b.content === 'string' && b.content)
+            .map((b) => String(b.content));
+          return <ThinkingPanel key={`rp-${g.index}`} steps={steps} isStreaming={active} />;
         }
         return null;
       })}
     </>
+  );
+}
+
+// ─── Copy raw markdown (Task 32: "add an option to copy the whole message
+// in raw markdown using a copy button") ─────────────────────────────────
+
+function CopyRawButton({
+  raw,
+  tokens,
+  styles,
+}: {
+  raw: string;
+  tokens: ReturnType<typeof getAmplifyTokens>;
+  styles: Styles;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
+
+  if (!raw) return null;
+  const onPress = () => {
+    // Share API fallback (no clipboard package in the build — same pattern
+    // as CodeBlock): the OS sheet's first-class action is Copy.
+    Share.share({ title: 'Message', message: raw })
+      .then(() => {
+        setCopied(true);
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {});
+  };
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Copy message as markdown"
+      onPress={onPress}
+      style={styles.copyRow}
+      hitSlop={{ top: 8, bottom: 8, right: 8 }}
+    >
+      <MaterialCommunityIcons
+        name={copied ? 'check' : 'content-copy'}
+        size={14}
+        color={tokens.textTertiary}
+      />
+      <Text style={[styles.copyLabel, { color: tokens.textTertiary }]}>{copied ? 'Copied' : 'Copy'}</Text>
+    </Pressable>
   );
 }
 
@@ -297,6 +360,17 @@ function AssistantMessageView({
   const hasStatuses = !!message.statusHistory && message.statusHistory.length > 0;
   const hasBlocks = hasRenderableBlocks(message);
   const messageDone = message.done === true;
+  // Raw markdown of the whole message for the copy button (text blocks
+  // joined — the answer markdown; thinking/tools are not part of it).
+  const rawMarkdown = useMemo(() => {
+    if (hasBlocks) {
+      return (message.content_blocks ?? [])
+        .filter((b) => b.type === 'text' && typeof b.content === 'string')
+        .map((b) => String(b.content))
+        .join('\n\n');
+    }
+    return message.content;
+  }, [hasBlocks, message]);
   // (model identity header removed per user directive — the composer shows
   // the model; server records carry no modelName anyway — index.tsx resolves
   // the composer display name from the /api/models catalog).
@@ -330,6 +404,10 @@ function AssistantMessageView({
 
       {/* statusHistory → ToolInvocationGroup-style collapsible chips */}
       {hasStatuses && <StatusHistoryGroup statuses={message.statusHistory!} isStreaming={isStreaming} />}
+
+      {/* copy the whole message in raw markdown (Task 32) — hidden while
+          streaming (nothing settled to copy yet) */}
+      {messageDone && <CopyRawButton raw={rawMarkdown} tokens={tokens} styles={styles} />}
 
       {/* (error card removed — errors are toast-only per user directive) */}
 
@@ -456,6 +534,18 @@ function makeStyles(tokens: ReturnType<typeof getAmplifyTokens>) {
       // group relative overflow-hidden w-full (+ Messages.client py-3 rail)
       width: '100%',
       paddingVertical: 12,
+    },
+    // copy-raw-markdown action row (Amplify assistant actions position)
+    copyRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 5,
+      marginTop: 2,
+      minHeight: 32,
+      alignSelf: 'flex-start',
+    },
+    copyLabel: {
+      fontSize: 12,
     },
     pendingRow: {
       flexDirection: 'row',

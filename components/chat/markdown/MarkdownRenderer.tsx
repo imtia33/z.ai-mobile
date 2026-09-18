@@ -47,34 +47,66 @@ import remend from 'remend';
 import { CodeBlock } from './CodeBlock';
 import { MarkdownTable } from './MarkdownTable';
 import { RichContentWebView } from './RichContentWebView';
-import { getAmplifyTokens, MONO_FONT, CODE_FONT_SIZE, type AmplifyTokens } from './amplifyTokens';
+import { getAmplifyTokens, getHeroV3Tokens, MONO_FONT, CODE_FONT_SIZE, type AmplifyTokens } from './amplifyTokens';
 import { closeDisplayMath, parseBlocks, type Block, type Span, type ListItem, type TableAlign } from './parser';
 
 // ─── Parse memoization (module-level, bounded) ───────────────────────────
 // FlatList windowing unmounts rows on scroll and re-parses them on remount
-// (useMemo does not survive unmount). Completed messages parse ONCE per
-// content string here; streaming rows skip the cache — their content grows
-// every flush, so caching intermediate strings would bloat memory with no
-// reuse.
+// (useMemo does not survive unmount). The cache stores the FULL pipeline
+// result per content string — {repaired, blocks} — so a cache hit also
+// skips the streaming remend pass. Streaming strings are cached too (Task
+// 32: "are you sparing ram? I dont think we will be consuming much ram
+// anyway"): each flush adds an entry, the LRU bound trims it, and the
+// payoff is that closing/reopening a thought panel mid-stream re-parses
+// NOTHING (the collapsed-open-again cycle used to cost seconds).
 
-const parseCache = new Map<string, Block[]>();
-const PARSE_CACHE_MAX = 400;
+interface ParsedEntry {
+  repaired: string;
+  blocks: Block[];
+}
 
-function parseBlocksCached(content: string, allowCache: boolean): Block[] {
-  if (!allowCache) return parseBlocks(content);
+const parseCache = new Map<string, ParsedEntry>();
+const PARSE_CACHE_MAX = 800;
+
+function runPipeline(content: string, streaming: boolean): ParsedEntry {
+  let repaired = content;
+  if (streaming && content) {
+    try {
+      repaired = closeDisplayMath(remend(content, { linkMode: 'text-only' }));
+    } catch {
+      repaired = content;
+    }
+  }
+  return { repaired, blocks: parseBlocks(repaired) };
+}
+
+function parsePipelineCached(content: string, streaming: boolean): ParsedEntry {
   const hit = parseCache.get(content);
   if (hit) {
     parseCache.delete(content);
     parseCache.set(content, hit); // refresh recency
     return hit;
   }
-  const parsed = parseBlocks(content);
+  const parsed = runPipeline(content, streaming);
   parseCache.set(content, parsed);
   if (parseCache.size > PARSE_CACHE_MAX) {
     const oldest = parseCache.keys().next().value;
     if (oldest !== undefined) parseCache.delete(oldest);
   }
   return parsed;
+}
+
+/**
+ * Background pre-parse for COLLAPSED streaming thought panels (Task 32:
+ * "when I open a thought block I need to wait 2-3 seconds — make it like
+ * flash"). While the panel is closed its content is not rendered (zero
+ * render cost), but each flush runs remend+parse HERE, after interactions
+ * settle — so the moment the user taps, the parse cache already holds the
+ * current content and the open mounts parsed blocks instantly.
+ */
+export function prewarmMarkdownPipeline(content: string, streaming: boolean): void {
+  if (!content || parseCache.has(content)) return;
+  parsePipelineCached(content, streaming);
 }
 
 export type MarkdownVariant = 'answer' | 'reasoning' | 'thought';
@@ -179,7 +211,8 @@ const HEADING_SCALE_ANSWER = [26, 22, 20, 17, 15, 14]; // 1.5/1.3/1.15/1/0.9/0.8
 const HEADING_SCALE_REASONING = [22, 20, 18, 16, 14, 14]; // × 16px
 const HEADING_SCALE_THOUGHT = [18, 17, 15, 14, 13, 12]; // z.ai thought block — smaller, muted
 
-function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
+function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boolean) {
+  const hero = getHeroV3Tokens(isDark);
   const isAnswer = variant === 'answer';
   // 'thought' = z.ai web thinking-chain step content (thoughtblockidea.txt):
   // blockquote text-sm(14px) leading-6(24px) text-black/40 dark:text-white/40.
@@ -228,11 +261,18 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
     fontFamily: MONO_FONT,
     fontSize: codeFontSize,
     color: tokens.inlineCodeText,
+    // Keep the pill's inner line rhythm equal to the code line-height so a
+    // wrapped pill row matches the paragraph rhythm.
+    lineHeight: codeFontSize + 5,
   };
   const paraFlow: ViewStyle = {
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
+    // Task 32 (user: "inline `text` multi-row they overlap — add gap a bit
+    // so that the separation is visible"): a pill is taller than one text
+    // line; without an inter-row gap the wrapped rows visually fuse.
+    rowGap: 3,
   };
 
   const heading = (level: number, isFirst: boolean): TextStyle => ({
@@ -300,20 +340,19 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
       flex: 1,
     } as ViewStyle,
     tableWrap: { marginBottom: blockMargin } as ViewStyle,
-    // HeroUI table type scale (node_modules table tv()): th = text-tiny
-    // 12px font-semibold text-foreground-500; td = text-small 14px normal.
+    // HeroUI v3 table type scale (diy-table.css): th = text-xs 12/16
+    // font-medium muted; td = text-sm 14/20 normal foreground.
     // Absolute sizes (variant-independent) — the HeroUI look is constant.
     thText: {
       fontSize: 12,
       lineHeight: 16,
-      fontWeight: '600',
-      letterSpacing: 0.2,
-      color: tokens.textSecondary,
+      fontWeight: '500',
+      color: hero.muted,
     } as TextStyle,
     tdText: {
       fontSize: 14,
-      lineHeight: 19,
-      color: tokens.textPrimary,
+      lineHeight: 20,
+      color: hero.foreground,
     } as TextStyle,
     image: {
       width: '100%',
@@ -336,6 +375,11 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
 
 type Styles = ReturnType<typeof makeStyles>;
 
+/** Flow-paragraph text item: shrinks to the remaining line space and wraps
+ *  internally (inline behavior) — pills never shrink. Module-level constant
+ *  so the flow renderer stays usable from any context. */
+const FLOW_TEXT_STYLE: TextStyle = { flexShrink: 1 };
+
 // ─── Android paragraph flow (rounded inline-code pills) ─────────────────
 
 function spansContainCode(spans: Span[]): boolean {
@@ -350,8 +394,16 @@ function spansContainCode(spans: Span[]): boolean {
  * Paragraph/list-item renderer for content that contains inline code on
  * Android: a flexWrap row where each codespan becomes a REAL View pill
  * (borderRadius + background render perfectly on Views; nested-Text spans
- * paint square stock BackgroundColorSpans). Text segments keep the
- * paragraph's exact type style so line rhythm is unchanged.
+ * paint square stock BackgroundColorSpans).
+ *
+ * Task 32: ADJACENT NON-CODE SPANS ARE MERGED into one Text item. The old
+ * per-span split made every inline node a separate flex item, and flexWrap
+ * wraps at ITEM boundaries — "**Major Discovery** : …" pushed the whole
+ * " : …" item to the next line (user: "the : is in the next line instead of
+ * text continuing from the Major discovery part"). One merged Text wraps at
+ * word boundaries exactly like inline flow; only codespans stay standalone
+ * pill items. Text items carry flexShrink:1 so they wrap internally within
+ * the remaining line space (inline behavior) while pills never shrink.
  */
 function renderFlowParagraph(
   spans: Span[],
@@ -359,13 +411,26 @@ function renderFlowParagraph(
   textStyle: TextStyle,
   keyPrefix: string,
 ): React.ReactNode {
-  const segments: React.ReactNode[] = [];
+  const items: React.ReactNode[] = [];
+  let run: Span[] = [];
+  let runStart = -1;
+  const flushRun = () => {
+    if (run.length === 0) return;
+    const key = `${keyPrefix}-f-${runStart}`;
+    items.push(
+      <Text key={key} style={[textStyle, FLOW_TEXT_STYLE]} selectable={ctx.selectable}>
+        {renderSpans(run, ctx, key)}
+      </Text>,
+    );
+    run = [];
+    runStart = -1;
+  };
   spans.forEach((span, i) => {
-    const key = `${keyPrefix}-f-${i}`;
     if (span.type === 'codespan') {
+      flushRun();
       if (!span.text) return;
-      segments.push(
-        <View key={key} style={ctx.pillWrap}>
+      items.push(
+        <View key={`${keyPrefix}-f-${i}`} style={ctx.pillWrap}>
           <Text style={ctx.pillText} selectable={ctx.selectable}>
             {span.text}
           </Text>
@@ -374,14 +439,12 @@ function renderFlowParagraph(
       return;
     }
     if (span.type === 'text' && !span.text) return;
-    segments.push(
-      <Text key={key} style={textStyle} selectable={ctx.selectable}>
-        {renderSpans([span], ctx, key)}
-      </Text>,
-    );
+    if (runStart === -1) runStart = i;
+    run.push(span);
   });
-  if (segments.length === 0) return null;
-  return <View style={ctx.paraFlow}>{segments}</View>;
+  flushRun();
+  if (items.length === 0) return null;
+  return <View style={ctx.paraFlow}>{items}</View>;
 }
 
 // ─── Block renderer ──────────────────────────────────────────────────────
@@ -471,6 +534,21 @@ function renderTable(block: Extract<Block, { type: 'table' }>, s: Styles, ctx: I
     if (align === 'right') return { textAlign: 'right' };
     return null;
   };
+  // Android cells with inline code render through the flow pill renderer
+  // (Task 32: uniform rounded pills in every context a View can join).
+  // th cells are whitespace-nowrap (v3 .table__column) → numberOfLines 1.
+  const cellNode = (cell: Span[], style: TextStyle, keyBase: string, align: TableAlign, nowrap = false) => {
+    const alignStyle = textAlign(align);
+    if (Platform.OS === 'android' && spansContainCode(cell)) {
+      // Flex-row pills carry no textAlign — pass the cell style only.
+      return renderFlowParagraph(cell, ctx, style, keyBase);
+    }
+    return (
+      <Text style={alignStyle ? [style, alignStyle] : style} numberOfLines={nowrap ? 1 : undefined} selectable={ctx.selectable}>
+        {renderSpans(cell, ctx, keyBase)}
+      </Text>
+    );
+  };
   // HTML table-auto approximation: each column's natural width comes from
   // its longest cell's character count and its FLOOR from the longest word
   // (MarkdownTable water-fills both against the measured card width).
@@ -490,15 +568,11 @@ function renderTable(block: Extract<Block, { type: 'table' }>, s: Styles, ctx: I
         colWeights={colWeights}
         colWordWeights={colWordWeights}
         headerCells={block.header.map((cell, ci) => (
-          <Text key={ci} style={[s.thText, textAlign(block.aligns[ci] ?? 'left')]} numberOfLines={1}>
-            {renderSpans(cell, ctx, `${key}-h-${ci}`)}
-          </Text>
+          <React.Fragment key={ci}>{cellNode(cell, s.thText, `${key}-h-${ci}`, block.aligns[ci] ?? 'left', true)}</React.Fragment>
         ))}
         rows={block.rows.map((row, ri) =>
           row.map((cell, ci) => (
-            <Text key={ci} style={[s.tdText, textAlign(block.aligns[ci] ?? 'left')]} selectable={ctx.selectable}>
-              {renderSpans(cell, ctx, `${key}-r${ri}-${ci}`)}
-            </Text>
+            <React.Fragment key={ci}>{cellNode(cell, s.tdText, `${key}-r${ri}-${ci}`, block.aligns[ci] ?? 'left')}</React.Fragment>
           )),
         )}
       />
@@ -545,9 +619,15 @@ function renderQuote(
               );
             }
             return (
-              <Text key={i} style={[s.quoteText, !last && { marginBottom: s.blockMargin }]} selectable={ctx.selectable}>
-                {renderSpans(inner.spans, ctx, `${key}-q${i}`)}
-              </Text>
+              <View key={i} style={!last ? { marginBottom: s.blockMargin } : undefined}>
+                {Platform.OS === 'android' && spansContainCode(inner.spans)
+                  ? renderFlowParagraph(inner.spans, ctx, s.quoteText, `${key}-q${i}`)
+                  : (
+                    <Text key={i} style={[s.quoteText, !last && { marginBottom: s.blockMargin }]} selectable={ctx.selectable}>
+                      {renderSpans(inner.spans, ctx, `${key}-q${i}`)}
+                    </Text>
+                  )}
+              </View>
             );
           }
           case 'heading': {
@@ -596,7 +676,7 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
   const colorScheme = useColorScheme();
   const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
   const tokens = getAmplifyTokens(isDark);
-  const s = useMemo(() => makeStyles(tokens, variant), [tokens, variant]);
+  const s = useMemo(() => makeStyles(tokens, variant, isDark), [tokens, variant, isDark]);
 
   // Streaming repair — remend completes unclosed bold/italic/inline-code/
   // links with full code-fence context awareness (it will NOT "close" a
@@ -606,16 +686,13 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
   // code fences) means a display block is still open; appending the closer
   // lets partial math render live instead of swallowing the rest of the
   // stream into an unclosed math-display block.
-  const repaired = useMemo(() => {
-    if (!streaming || !content) return content;
-    try {
-      return closeDisplayMath(remend(content, { linkMode: 'text-only' }));
-    } catch {
-      return content;
-    }
-  }, [content, streaming]);
-
-  const blocks = useMemo(() => parseBlocksCached(repaired, !streaming), [repaired, streaming]);
+  // remend + parse run ONCE per content string (cache includes streaming —
+  // see the memoization note above); the rendered blocks then flow through
+  // the per-block memo below so unchanged blocks never re-render.
+  const { repaired, blocks } = useMemo(
+    () => parsePipelineCached(content, streaming),
+    [content, streaming],
+  );
 
   const ctx: InlineCtx = useMemo(
     () => ({
@@ -635,147 +712,276 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
 
   return (
     <View>
-      {blocks.map((block, i) => {
-        const isFirst = i === 0;
-        const isLast = i === blocks.length - 1;
-        const outerMargin = isLast ? 0 : s.blockMargin;
+      {blocks.map((block, i) => (
+        <BlockView
+          key={i}
+          block={block}
+          index={i}
+          isFirst={i === 0}
+          isLast={i === blocks.length - 1}
+          s={s}
+          ctx={ctx}
+          tokens={tokens}
+          isDark={isDark}
+          streaming={streaming}
+        />
+      ))}
+    </View>
+  );
+}
 
-        switch (block.type) {
-          case 'math-display':
-            // $$…$$ / \[…\] display math → KaTeX auto-render WebView
-            // (source keeps its delimiters; auto-render consumes them).
-            return (
-              <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
+// ─── Per-block memoization (Task 32, Amplify architecture) ───────────────
+// Amplify memoizes every segment boundary so a growing stream only ever
+// re-renders the LAST segment (AssistantMessage.tsx: "intermediate chain
+// segments get isStreaming=false... their memo bail-out holds"). The same
+// applies per markdown block: while tokens stream, every flush re-parses
+// and re-creates the block array, but all blocks except the growing tail
+// are value-equal — blockEq() proves it cheaply (type + field + string
+// equality) and the memo bails BEFORE creating any elements. This is the
+// anti-jank core: 200-block thought panels render one block per flush.
+// `s`/`ctx`/`tokens` are useMemo-stable identities in the parent, so they
+// gate the bail-out for free (theme/variant flips re-render everything).
+
+function spansEq(a: Span[], b: Span[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i] as unknown as Record<string, unknown>;
+    const y = b[i] as unknown as Record<string, unknown>;
+    if (x.type !== y.type) return false;
+    if (x.text !== y.text) return false;
+    if (x.href !== y.href) return false;
+    const xc = x.children as Span[] | undefined;
+    const yc = y.children as Span[] | undefined;
+    if (!!xc !== !!yc) return false;
+    if (xc && yc && !spansEq(xc, yc)) return false;
+  }
+  return true;
+}
+
+/** Cell-matrix equality (table header/rows are Span cell arrays). */
+function spanCellsEq(a: Span[][], b: Span[][]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (!spansEq(a[i], b[i])) return false;
+  return true;
+}
+
+function listItemsEq(a: ListItem[], b: ListItem[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].level !== b[i].level || a[i].task !== b[i].task || a[i].raw !== b[i].raw) return false;
+    if (!spansEq(a[i].spans, b[i].spans)) return false;
+  }
+  return true;
+}
+
+function blocksEq(a: Block[], b: Block[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (!blockEq(a[i], b[i])) return false;
+  return true;
+}
+
+function blockEq(a: Block, b: Block): boolean {
+  if (a.type !== b.type) return false;
+  switch (a.type) {
+    case 'math-display':
+      return a.raw === (b as typeof a).raw;
+    case 'heading':
+      return a.level === (b as typeof a).level && a.raw === (b as typeof a).raw && spansEq(a.spans, (b as typeof a).spans);
+    case 'paragraph':
+      return a.raw === (b as typeof a).raw && spansEq(a.spans, (b as typeof a).spans);
+    case 'code':
+      return a.code === (b as typeof a).code && a.lang === (b as typeof a).lang && a.closed === (b as typeof a).closed && a.special === (b as typeof a).special;
+    case 'list':
+      return a.ordered === (b as typeof a).ordered && a.start === (b as typeof a).start && listItemsEq(a.items, (b as typeof a).items);
+    case 'blockquote':
+      return blocksEq(a.blocks, (b as typeof a).blocks);
+    case 'table': {
+      if (a.aligns.length !== (b as typeof a).aligns.length) return false;
+      for (let i = 0; i < a.aligns.length; i++) if (a.aligns[i] !== (b as typeof a).aligns[i]) return false;
+      if (!spanCellsEq(a.header, (b as typeof a).header)) return false;
+      if (a.rows.length !== (b as typeof a).rows.length) return false;
+      for (let i = 0; i < a.rows.length; i++) if (!spanCellsEq(a.rows[i], (b as typeof a).rows[i])) return false;
+      return true;
+    }
+    case 'hr':
+      return true;
+    case 'image':
+      return a.url === (b as typeof a).url && a.alt === (b as typeof a).alt;
+    default:
+      return false;
+  }
+}
+
+interface BlockViewProps {
+  block: Block;
+  index: number;
+  isFirst: boolean;
+  isLast: boolean;
+  s: Styles;
+  ctx: InlineCtx;
+  tokens: AmplifyTokens;
+  isDark: boolean;
+  streaming: boolean;
+}
+
+const BlockView = memo(
+  function BlockView({ block, index, isFirst, isLast, s, ctx, tokens, isDark, streaming }: BlockViewProps) {
+    const outerMargin = isLast ? 0 : s.blockMargin;
+
+    switch (block.type) {
+      case 'math-display':
+        // $$…$$ / \[…\] display math → KaTeX auto-render WebView
+        // (source keeps its delimiters; auto-render consumes them).
+        return (
+          <View style={!isLast ? { marginBottom: outerMargin } : undefined}>
+            <RichContentWebView
+              kind="math"
+              source={block.raw}
+              isDark={isDark}
+              textColor={tokens.textPrimary}
+              mutedColor={tokens.textSecondary}
+            />
+          </View>
+        );
+      case 'heading': {
+        if (block.raw) {
+          // Heading containing inline math → math-inline WebView at the
+          // heading's own size (WebView cannot nest inside <Text>).
+          const headingStyle = s.heading(block.level, isFirst);
+          return (
+            <View style={!isLast ? { marginBottom: outerMargin } : undefined}>
+              <RichContentWebView
+                kind="math-inline"
+                source={block.raw}
+                isDark={isDark}
+                textColor={tokens.textPrimary}
+                mutedColor={tokens.textSecondary}
+                fontSize={
+                  typeof headingStyle.fontSize === 'number' ? headingStyle.fontSize : undefined
+                }
+              />
+            </View>
+          );
+        }
+        const style = s.heading(block.level, isFirst);
+        // Android: headings with inline code use the flow renderer too
+        // (Task 32: "some inline code rounded some are not" — one pill
+        // implementation everywhere a View can join the line box).
+        if (Platform.OS === 'android' && spansContainCode(block.spans)) {
+          return (
+            <View style={!isLast ? { marginBottom: outerMargin } : undefined}>
+              {renderFlowParagraph(block.spans, ctx, style, `h${index}`)}
+            </View>
+          );
+        }
+        return (
+          <Text style={[style, !isLast && { marginBottom: outerMargin }]} selectable={ctx.selectable}>
+            {renderSpans(block.spans, ctx, `h${index}`)}
+          </Text>
+        );
+      }
+      case 'paragraph':
+        // PRAGMATIC FALLBACK (29-b): a WebView cannot nest inside RN
+        // <Text>, so a paragraph that CONTAINS inline math is rendered
+        // whole through the math-inline WebView (KaTeX auto-render over
+        // the raw markdown; inline markup like **bold** shows literally
+        // there). Paragraphs without math render exactly as before.
+        if (block.raw) {
+          return (
+            <View style={!isLast ? { marginBottom: outerMargin } : undefined}>
+              <RichContentWebView
+                kind="math-inline"
+                source={block.raw}
+                isDark={isDark}
+                textColor={tokens.textPrimary}
+                mutedColor={tokens.textSecondary}
+                fontSize={typeof s.base.fontSize === 'number' ? s.base.fontSize : undefined}
+              />
+            </View>
+          );
+        }
+        // Android: paragraphs carrying inline code render through the
+        // flow renderer so codespans become REAL rounded View pills
+        // (nested-Text backgrounds are square stock spans there).
+        if (Platform.OS === 'android' && spansContainCode(block.spans)) {
+          return (
+            <View style={!isLast ? { marginBottom: outerMargin } : undefined}>
+              {renderFlowParagraph(block.spans, ctx, s.base, `p${index}`)}
+            </View>
+          );
+        }
+        return (
+          <Text style={[s.paragraph, !isLast && { marginBottom: outerMargin }]} selectable={ctx.selectable}>
+            {renderSpans(block.spans, ctx, `p${index}`)}
+          </Text>
+        );
+      case 'code':
+        // 29-b: mermaid/chart fences bypass CodeBlock → RichWebView.
+        // While the fence is still open during streaming, keep the
+        // height-stable CodeBlock fallback (reloading the WebView per
+        // flush would thrash CDN scripts on every token).
+        if (block.special === 'mermaid' || block.special === 'chart') {
+          return (
+            <View style={!isLast ? { marginBottom: outerMargin } : undefined}>
+              {block.closed || !streaming ? (
                 <RichContentWebView
-                  kind="math"
-                  source={block.raw}
+                  kind={block.special}
+                  source={block.code}
                   isDark={isDark}
                   textColor={tokens.textPrimary}
                   mutedColor={tokens.textSecondary}
                 />
-              </View>
-            );
-          case 'heading': {
-            if (block.raw) {
-              // Heading containing inline math → math-inline WebView at the
-              // heading's own size (WebView cannot nest inside <Text>).
-              const headingStyle = s.heading(block.level, isFirst);
-              return (
-                <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
-                  <RichContentWebView
-                    kind="math-inline"
-                    source={block.raw}
-                    isDark={isDark}
-                    textColor={tokens.textPrimary}
-                    mutedColor={tokens.textSecondary}
-                    fontSize={
-                      typeof headingStyle.fontSize === 'number' ? headingStyle.fontSize : undefined
-                    }
-                  />
-                </View>
-              );
-            }
-            const style = s.heading(block.level, isFirst);
-            return (
-              <Text key={i} style={[style, !isLast && { marginBottom: outerMargin }]} selectable={ctx.selectable}>
-                {renderSpans(block.spans, ctx, `h${i}`)}
-              </Text>
-            );
-          }
-          case 'paragraph':
-            // PRAGMATIC FALLBACK (29-b): a WebView cannot nest inside RN
-            // <Text>, so a paragraph that CONTAINS inline math is rendered
-            // whole through the math-inline WebView (KaTeX auto-render over
-            // the raw markdown; inline markup like **bold** shows literally
-            // there). Paragraphs without math render exactly as before.
-            if (block.raw) {
-              return (
-                <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
-                  <RichContentWebView
-                    kind="math-inline"
-                    source={block.raw}
-                    isDark={isDark}
-                    textColor={tokens.textPrimary}
-                    mutedColor={tokens.textSecondary}
-                    fontSize={typeof s.base.fontSize === 'number' ? s.base.fontSize : undefined}
-                  />
-                </View>
-              );
-            }
-            // Android: paragraphs carrying inline code render through the
-            // flow renderer so codespans become REAL rounded View pills
-            // (nested-Text backgrounds are square stock spans there).
-            if (Platform.OS === 'android' && spansContainCode(block.spans)) {
-              return (
-                <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
-                  {renderFlowParagraph(block.spans, ctx, s.base, `p${i}`)}
-                </View>
-              );
-            }
-            return (
-              <Text key={i} style={[s.paragraph, !isLast && { marginBottom: outerMargin }]} selectable={ctx.selectable}>
-                {renderSpans(block.spans, ctx, `p${i}`)}
-              </Text>
-            );
-          case 'code':
-            // 29-b: mermaid/chart fences bypass CodeBlock → RichWebView.
-            // While the fence is still open during streaming, keep the
-            // height-stable CodeBlock fallback (reloading the WebView per
-            // flush would thrash CDN scripts on every token).
-            if (block.special === 'mermaid' || block.special === 'chart') {
-              return (
-                <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
-                  {block.closed || !streaming ? (
-                    <RichContentWebView
-                      kind={block.special}
-                      source={block.code}
-                      isDark={isDark}
-                      textColor={tokens.textPrimary}
-                      mutedColor={tokens.textSecondary}
-                    />
-                  ) : (
-                    <CodeBlock code={block.code} lang={block.lang} closed={false} streaming={streaming} />
-                  )}
-                </View>
-              );
-            }
-            // Amplify Markdown.tsx `pre` handler → CodeBlock with fence language
-            return (
-              <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
-                <CodeBlock code={block.code} lang={block.lang} closed={block.closed} streaming={streaming} />
-              </View>
-            );
-          case 'list':
-            return (
-              <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
-                {block.items.map((item, j) =>
-                  renderListItem(item, j, block.ordered, block.start, s, ctx, `l${i}`),
-                )}
-              </View>
-            );
-          case 'blockquote':
-            return renderQuote(block, s, ctx, `q${i}`);
-          case 'table':
-            return renderTable(block, s, ctx, `t${i}`);
-          case 'hr':
-            return <View key={i} style={s.hr} />;
-          case 'image':
-            return (
-              <Image
-                key={i}
-                source={{ uri: block.url }}
-                style={s.image}
-                resizeMode="contain"
-                accessibilityLabel={block.alt}
-              />
-            );
-          default:
-            return null;
+              ) : (
+                <CodeBlock code={block.code} lang={block.lang} closed={false} streaming={streaming} />
+              )}
+            </View>
+          );
         }
-      })}
-    </View>
-  );
-}
+        // Amplify Markdown.tsx `pre` handler → CodeBlock with fence language
+        return (
+          <View style={!isLast ? { marginBottom: outerMargin } : undefined}>
+            <CodeBlock code={block.code} lang={block.lang} closed={block.closed} streaming={streaming} />
+          </View>
+        );
+      case 'list':
+        return (
+          <View style={!isLast ? { marginBottom: outerMargin } : undefined}>
+            {block.items.map((item, j) =>
+              renderListItem(item, j, block.ordered, block.start, s, ctx, `l${index}`),
+            )}
+          </View>
+        );
+      case 'blockquote':
+        return renderQuote(block, s, ctx, `q${index}`);
+      case 'table':
+        return renderTable(block, s, ctx, `t${index}`);
+      case 'hr':
+        return <View style={s.hr} />;
+      case 'image':
+        return (
+          <Image
+            source={{ uri: block.url }}
+            style={s.image}
+            resizeMode="contain"
+            accessibilityLabel={block.alt}
+          />
+        );
+      default:
+        return null;
+    }
+  },
+  (a, b) =>
+    a.index === b.index &&
+    a.isFirst === b.isFirst &&
+    a.isLast === b.isLast &&
+    a.streaming === b.streaming &&
+    a.s === b.s &&
+    a.ctx === b.ctx &&
+    a.tokens === b.tokens &&
+    a.isDark === b.isDark &&
+    blockEq(a.block, b.block),
+);
+BlockView.displayName = 'BlockView';
 
 /**
  * Memo contract (stable renderItem documentation for app/(chat)/index.tsx):

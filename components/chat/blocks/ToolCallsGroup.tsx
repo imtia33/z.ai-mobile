@@ -6,15 +6,14 @@
  * ("completed" | "error") or its absence decides the loading state
  * (web KO: `!messageDone && status!=='completed' && !=='error'`).
  *
- * Design (HeroUI method): flat timeline rows on the assistant rail — icon
- * chip column with a hairline rail connecting the rows (chain look), label
- * left, status glyph right; group header with soft stat chips when the
- * block carries several calls (web block-mode stats: "Explored N files /
- * N searches / …"). AskUserQuestion calls render as the interactive
- * questionnaire card instead of a row.
+ * Task 32: rows are PRESSABLE → HeroUI v3 modal with the call contents
+ * ("make the tools pressable so that when we click on it a dialogue from
+ * hero ui pops up and we can see the contents"). TodoWrite rows render
+ * their own TodoListCard snapshot ("the plan old state at a specific place
+ * of the message and the new state at another new specific place").
  */
-import React, { memo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { memo, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Chip, useThemeColor } from 'heroui-native';
 import Reanimated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
@@ -22,6 +21,7 @@ import {
   describeToolCall,
   extractAskUserAnswers,
   extractAskUserQuestions,
+  extractTodoSnapshot,
   isCallLoading,
   parseArgs,
   resultAt,
@@ -30,6 +30,8 @@ import {
 } from '@/lib/blocks';
 import { ToolIconChip, ToolInlineLabel, ToolStatusGlyph } from './ToolCallCard';
 import { AskUserQuestionCard } from './AskUserQuestionCard';
+import { TodoListCard } from './TodoListCard';
+import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
 
 export interface ToolCallsGroupProps {
   block: ToolCallsBlock;
@@ -39,7 +41,7 @@ export interface ToolCallsGroupProps {
    *  message, web interrupt_resume v1). */
   onAskSubmit?: (text: string) => void;
   /** Hide the group's own "Ran N tools" header — used when this group is
-   *  a step inside a ToolProcessGroup accordion (single header upstream). */
+   *  a step inside a SubagentChain accordion (single header upstream). */
   compact?: boolean;
 }
 
@@ -50,6 +52,7 @@ export const ToolCallsGroup = memo(function ToolCallsGroup({
   compact = false,
 }: ToolCallsGroupProps) {
   const [muted, separator] = useThemeColor(['muted', 'separator']);
+  const [detail, setDetail] = useState<ToolDetail | null>(null);
   const calls = Array.isArray(block.content) ? block.content : [];
   if (calls.length === 0) return null;
 
@@ -77,10 +80,12 @@ export const ToolCallsGroup = memo(function ToolCallsGroup({
           isLast={i === calls.length - 1}
           messageDone={messageDone}
           onAskSubmit={onAskSubmit}
+          onPress={setDetail}
           muted={muted}
           separator={separator}
         />
       ))}
+      <ToolDetailModal detail={detail} onClose={() => setDetail(null)} />
     </View>
   );
 });
@@ -92,6 +97,7 @@ interface RowProps {
   isLast: boolean;
   messageDone: boolean;
   onAskSubmit?: (text: string) => void;
+  onPress?: (detail: ToolDetail) => void;
   muted: string;
   separator: string;
 }
@@ -102,6 +108,7 @@ const ToolCallRow = memo(function ToolCallRow({
   isLast,
   messageDone,
   onAskSubmit,
+  onPress,
   muted,
   separator,
 }: RowProps) {
@@ -128,21 +135,39 @@ const ToolCallRow = memo(function ToolCallRow({
     );
   }
 
-  const label = name ? describeToolCall(name, parseArgs(call)) : 'Working…';
+  const args = parseArgs(call);
+  const label = name ? describeToolCall(name, args) : 'Working…';
   const errorText = result?.status === 'error' && typeof result?.content === 'string' ? result.content : '';
+  const todos = name === 'TodoWrite' ? extractTodoSnapshot(args) : null;
 
   return (
-    <Reanimated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={styles.row}>
-      <View style={styles.railCol}>
-        <ToolIconChip name={name} tone={loading ? 'accent' : 'default'} />
-        {!isLast && <View style={[styles.railLine, { backgroundColor: separator }]} />}
-      </View>
-      <View style={styles.bodyCol}>
-        <ToolInlineLabel text={label} style={[styles.rowLabel, { color: muted }]} />
-        {!!errorText && <ErrorLine text={errorText} />}
-      </View>
-      <ToolStatusGlyph loading={loading} status={result?.status} />
-    </Reanimated.View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Tool details: ${label}`}
+      onPress={() =>
+        onPress?.({
+          name,
+          label,
+          args,
+          result: result?.content_items ?? result?.content,
+          isError: result?.status === 'error',
+          meta: call?.id ? String(call.id) : undefined,
+        })
+      }
+    >
+      <Reanimated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={styles.row}>
+        <View style={styles.railCol}>
+          <ToolIconChip name={name} tone={loading ? 'accent' : 'default'} />
+          {!isLast && <View style={[styles.railLine, { backgroundColor: separator }]} />}
+        </View>
+        <View style={styles.bodyCol}>
+          <ToolInlineLabel text={label} style={[styles.rowLabel, { color: muted }]} />
+          {todos && <TodoListCard todos={todos} />}
+          {!!errorText && <ErrorLine text={errorText} />}
+        </View>
+        <ToolStatusGlyph loading={loading} status={result?.status} />
+      </Reanimated.View>
+    </Pressable>
   );
 });
 ToolCallRow.displayName = 'ToolCallRow';
@@ -192,7 +217,7 @@ const styles = StyleSheet.create({
   },
   bodyCol: {
     flex: 1,
-    gap: 2,
+    gap: 6,
     paddingTop: 7,
   },
   rowLabel: {
