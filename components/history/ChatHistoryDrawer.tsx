@@ -269,6 +269,10 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
         setPage(1);
         setHasMore(list.length > 0);
         setStatus('idle');
+        // Device diagnostics for the chat-history loading flow (R3 L1/L2).
+        console.log(
+          `[history] loaded page 1: ${list.length} chats, ${pinnedList.length} pinned (type=${chatType})`,
+        );
       } catch (e) {
         if (seq !== loadSeq.current) return;
         console.warn('[history] load failed:', e);
@@ -281,6 +285,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
       setLoadingMore(true);
       try {
         const next = await fetchChats(page + 1, chatType).then(withTimeRanges);
+        console.log(`[history] loaded page ${page + 1}: ${next.length} chats`);
         if (next.length === 0) {
           setHasMore(false);
         } else {

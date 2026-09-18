@@ -29,6 +29,58 @@ import type {
 
 const BASE = 'https://chat.z.ai';
 
+// ─── Limit-class error classification (R2 §6.3 — web `dr()` handler) ─────
+//
+// The web bundle's error handler (dr(), byte 2 847 800) maps limit-class
+// failures to distinct UX:
+//   code 429                     → rate-limit toast
+//   MODEL_CONCURRENCY_LIMIT      → RESTORE USER INPUT to the chat box
+//   USER_CONCURRENCY_LIMIT / SYSTEM_CONCURRENCY_LIMIT /
+//   LONG_TERM_TASK_CONCURRENCY_LIMIT / FEATURE_QUOTA_EXCEEDED /
+//   CODING_PLAN_USAGE_LIMIT / FREE_AGENT_MODE_COOLDOWN /
+//   RISK_CONTROL_BLOCKED         → limit/upgrade toast with the localized
+//                                  server message
+// For the whole family the model never ran — the message was NOT sent — so
+// the app rolls the turn back (removes the bubbles, restores the composer
+// text). Text fallbacks cover numeric-only codes and localized server
+// messages that arrive without a machine code (e.g. "wait an hour" phrasing).
+export type LimitKind = 'concurrency' | 'rate' | 'quota';
+
+const CONCURRENCY_CODES = new Set([
+  'MODEL_CONCURRENCY_LIMIT',
+  'USER_CONCURRENCY_LIMIT',
+  'SYSTEM_CONCURRENCY_LIMIT',
+  'LONG_TERM_TASK_CONCURRENCY_LIMIT',
+]);
+
+const QUOTA_CODES = new Set([
+  'FEATURE_QUOTA_EXCEEDED',
+  'CODING_PLAN_USAGE_LIMIT',
+  'FREE_AGENT_MODE_COOLDOWN',
+  'RISK_CONTROL_BLOCKED',
+]);
+
+/** Map a (code, message) pair to the limit family, or null when the error is
+ * NOT a limit-class failure (falls through to the generic error path). */
+export function classifyLimitError(code: unknown, message: string): LimitKind | null {
+  const codeStr = code == null ? '' : String(code).toUpperCase();
+  if (codeStr === '429') return 'rate';
+  if (CONCURRENCY_CODES.has(codeStr)) return 'concurrency';
+  if (QUOTA_CODES.has(codeStr)) return 'quota';
+
+  // Text fallbacks — the server sometimes ships a human message only.
+  const text = `${codeStr} ${message ?? ''}`;
+  if (/concurren|并发/i.test(text)) return 'concurrency';
+  if (/rate limit|too many requests|请求过于频繁/i.test(text)) return 'rate';
+  if (
+    /quota|usage limit|cooldown|额度|次数.*上限/i.test(text) ||
+    (/limit/i.test(text) && /(wait|reset|expire|hour|小时)/i.test(text))
+  ) {
+    return 'quota';
+  }
+  return null;
+}
+
 // ─── Chat list ──────────────────────────────────────────────────────────
 
 export async function fetchChats(page = 1, type = 'default'): Promise<ChatSummary[]> {
@@ -130,6 +182,14 @@ export interface SSECallbacks {
    * can open the challenge modal and retry instead of surfacing a dead error.
    */
   onCaptchaRequired?: (code: string, message: string) => void;
+  /**
+   * R2 §6.3 limit family (MODEL_CONCURRENCY_LIMIT / 429 / usage-limit codes):
+   * the model never ran — the message was NOT sent. When wired, limit-class
+   * errors route here INSTEAD of onError so the screen can roll the turn
+   * back (remove the optimistic bubbles) and restore the composer text for
+   * a retry, exactly like the web's "restore user input to chat box".
+   */
+  onLimitHit?: (kind: LimitKind, code: string, message: string) => void;
 }
 
 export async function streamChatCompletion(
@@ -219,7 +279,20 @@ export async function streamChatCompletion(
     if (finished) return;
     finished = true;
     cleanup?.();
-    callbacks.onError(err instanceof Error ? err : new Error(String(err)));
+    const error = err instanceof Error ? err : new Error(String(err));
+    // Limit-family routing for transport-level failures: the page transport
+    // surfaces non-200 responses as "HTTP <status> <body>" (captcha-web.ts
+    // send_error) — a 429 there is the same rate-limit rollback family as
+    // the in-stream codes (R2 §6.3). In-stream limit codes are handled in
+    // handleSSEEvent; this only catches the transport-level 429.
+    if (callbacks.onLimitHit && /^HTTP 429\b/.test(error.message)) {
+      const kind = classifyLimitError('429', error.message);
+      if (kind) {
+        callbacks.onLimitHit(kind, '429', error.message.slice(0, 200));
+        return;
+      }
+    }
+    callbacks.onError(error);
   };
   // Abort wiring — registered BEFORE any transport runs. While the page
   // transport owns the request, `activeXhr` is still null so this listener
@@ -376,6 +449,17 @@ export async function streamChatCompletion(
     if (xhr.status !== 200) {
       // R2 §9.3: 500 is plain text (not JSON) — treat as opaque.
       const text = typeof xhr.response === 'string' ? xhr.response : '';
+      // HTTP 429 = rate-limit family (R2 §6.3) — same rollback treatment as
+      // the in-stream limit codes when the screen wired onLimitHit.
+      if (xhr.status === 429 && callbacks.onLimitHit) {
+        const kind = classifyLimitError('429', text);
+        if (kind) {
+          finished = true;
+          cleanup?.();
+          callbacks.onLimitHit(kind, '429', text.slice(0, 200));
+          return;
+        }
+      }
       fail(new Error(`Chat completion failed: HTTP ${xhr.status} ${text.slice(0, 120)}`));
       return;
     }
@@ -447,6 +531,16 @@ function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: () => 
         ) {
           callbacks.onCaptchaRequired(code, msg);
           return;
+        }
+        // R2 §6.3 limit family: route BEFORE the generic onError so the
+        // screen can roll the turn back (bubbles removed + composer text
+        // restored) instead of leaving a dead [Error: …] bubble.
+        if (callbacks.onLimitHit) {
+          const kind = classifyLimitError(code, msg);
+          if (kind) {
+            callbacks.onLimitHit(kind, String(code), msg);
+            return;
+          }
         }
         callbacks.onError(new Error(`[${code}] ${msg}`));
         return;

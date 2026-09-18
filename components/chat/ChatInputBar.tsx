@@ -40,7 +40,7 @@
  * Touch targets: all buttons ≥44pt effective (visual size + hitSlop).
  * Every text string sits inside <Text> (RULES.md §6).
  */
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useImperativeHandle, forwardRef } from 'react';
 import {
   View,
   Text,
@@ -93,6 +93,17 @@ interface Props {
   placeholder?: string;
 }
 
+/** Imperative handle (limit-rollback restore, R2 §6.3 web parity): the chat
+ * screen puts an UNSENT message's text back into the composer when the
+ * server rejects the turn with MODEL_CONCURRENCY_LIMIT / 429 / usage-limit
+ * codes. */
+export interface ChatInputBarRef {
+  /** Replace the composer text (restores an unsent message for retry). */
+  setText: (text: string) => void;
+  /** Focus the composer input (keyboard up, ready to re-send). */
+  focus: () => void;
+}
+
 /* Amplify BaseChat: TEXTAREA_MIN_HEIGHT = 32 (px) — raised to 40 on mobile for
  * comfortable touch entry. Max: Amplify allows 200 (empty) / 400 (started);
  * mobile directive caps growth at ~5 lines (fontSize 15 × lineHeight 21 ≈ 105
@@ -103,7 +114,7 @@ const TEXTAREA_MAX_HEIGHT = 112;
 /* Amplify gap-2 = 8 between the card's children and inside the action row. */
 const ROW_GAP = 8;
 
-export function ChatInputBar({
+export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInputBar({
   onSend, onStop, isStreaming, disabled,
   selectedModel, modelName, modelLocked = false, onModelSelect,
   isAgentMode = false,
@@ -113,12 +124,19 @@ export function ChatInputBar({
   attachments,
   onRemoveAttachment,
   placeholder,
-}: Props) {
+}, ref) {
   const colorScheme = useColorScheme();
   const isDark = colorScheme !== 'light'; // dark-first (RULES.md §5)
   const [text, setText] = useState('');
+  const inputRef = useRef<TextInput>(null);
   const attachSheetRef = useRef<AttachSheetRef>(null);
   const configSheetRef = useRef<ConfigSheetRef>(null);
+
+  // Imperative handle — text restore + focus for the limit-rollback flow.
+  useImperativeHandle(ref, () => ({
+    setText: (t: string) => setText(t),
+    focus: () => inputRef.current?.focus(),
+  }), []);
 
   /* ── Theme tokens — Amplify variables.scss depth ramp mapped to the
    * app's established z.ai palette (Task-4f ruling: R12 accent canonical). */
@@ -272,6 +290,7 @@ export function ChatInputBar({
       >
         {/* ── Textarea (auto-resize multiline, ~5-line cap) ── */}
         <TextInput
+          ref={inputRef}
           value={text}
           onChangeText={setText}
           placeholder={placeholder || (isAgentMode ? 'Describe a task for the agent…' : 'How can Zai help you today?')}
@@ -447,4 +466,4 @@ export function ChatInputBar({
       />
     </View>
   );
-}
+});

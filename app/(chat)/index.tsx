@@ -33,7 +33,7 @@ import { ScrollShadow } from 'heroui-native';
 import Svg, { Defs, Rect, Stop, LinearGradient as SvgLinearGradient } from 'react-native-svg';
 
 import { ChatHeader } from '@/components/chat/ChatHeader';
-import { ChatInputBar } from '@/components/chat/ChatInputBar';
+import { ChatInputBar, type ChatInputBarRef } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
 import { CaptchaModal } from '@/components/chat/CaptchaModal';
 import { CaptchaEngineView } from '@/components/chat/CaptchaEngineView';
@@ -47,7 +47,7 @@ import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/histo
 import { SettingsSheet, type SettingsSheetRef } from '@/components/settings/SettingsScreen';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
-import { createChat, streamChatCompletion, updateChat, fetchChat } from '@/lib/chat-api';
+import { createChat, streamChatCompletion, updateChat, fetchChat, type LimitKind } from '@/lib/chat-api';
 import { showErrorToast, showToast } from '@/lib/toast';
 import { uuidv4 } from '@/lib/uuid';
 import { DEFAULT_CONFIG, type ChatConfig } from '@/components/chat/ConfigSheet';
@@ -117,6 +117,8 @@ export default function ChatScreen() {
   const listRef = useRef<FlatList>(null);
   const historyDrawerRef = useRef<ChatHistoryDrawerRef>(null);
   const settingsSheetRef = useRef<SettingsSheetRef>(null);
+  /** Composer imperative handle — limit-rollback restores the unsent text. */
+  const inputBarRef = useRef<ChatInputBarRef>(null);
 
   // ── Captcha challenge state (R1 §14 / R2 §6.3) ────────────────────────
   // When the stream demands FRONTEND_CAPTCHA_REQUIRED the turn is parked
@@ -262,9 +264,30 @@ export default function ChatScreen() {
       for (const m of msgs) history[m.id] = m;
       const last = msgs[msgs.length - 1];
 
+      // Title-clobber guard: persistTurn is a FULL-REPLACE write. When our
+      // title is still the default, the server's background title generation
+      // may have already produced the real name — fetch-merge it so we don't
+      // write 'New Chat' over it (R2 §5.4: the title lives server-side; the
+      // web reads it back from the record). Best-effort: keep the default on
+      // a failed read (e.g. the unresolved updateChat-401 permission family).
+      let writeTitle = titleRef.current;
+      if (writeTitle === 'New Chat') {
+        try {
+          const rec = await fetchChat(activeChatId);
+          const serverTitle = (rec.title || '').trim();
+          if (serverTitle && serverTitle !== 'New Chat') {
+            writeTitle = serverTitle;
+            titleRef.current = serverTitle;
+            setChatTitle(serverTitle);
+          }
+        } catch {
+          // record unreadable — proceed with what we have
+        }
+      }
+
       try {
         await updateChat(activeChatId, {
-          title: titleRef.current,
+          title: writeTitle,
           models: [modelRef.current],
           messages: msgs,
           params: {},
@@ -377,6 +400,90 @@ export default function ChatScreen() {
     );
     return { ...spec, userMsgId: newUserMsgId, assistantId: newAssistantId };
   }, [applyMessages]);
+
+  /**
+   * Limit-class failure rollback (R2 §6.3 web parity). For
+   * MODEL_CONCURRENCY_LIMIT / 429 / usage-limit failures the model never ran
+   * — the message was NOT sent. The web restores the user input to the chat
+   * box; we additionally remove the optimistic bubbles so the chat shows
+   * exactly the pre-send state:
+   *   1. remove the user + assistant bubbles,
+   *   2. re-sever the previous leaf's childrenIds back-link to the removed
+   *      user message,
+   *   3. put the text back into the composer (focused, one-tap retry),
+   *   4. toast explaining why (copy per limit kind).
+   * persistTurn is NOT called for the removed turn — the post-abort settle
+   * path persists the rolled-back (previous) message list, which is correct.
+   */
+  const rollbackFailedTurn = useCallback((spec: TurnSpec, kind: LimitKind, serverMessage: string) => {
+    applyMessages(prev =>
+      prev
+        .filter(m => m.id !== spec.userMsgId && m.id !== spec.assistantId)
+        .map(m =>
+          m.childrenIds.includes(spec.userMsgId)
+            ? { ...m, childrenIds: m.childrenIds.filter(c => c !== spec.userMsgId) }
+            : m,
+        ),
+    );
+    // Restore the unsent text into the composer (web: "restore user input
+    // to chat box") and focus it so a retry is one tap away.
+    inputBarRef.current?.setText(spec.text);
+    inputBarRef.current?.focus();
+    // Toast copy per limit kind — the server's own localized detail (e.g.
+    // "Model is currently at capacity. Please try again later or switch to
+    // another model." / "wait an hour" usage-limit text) leads when present.
+    const detail = (serverMessage || '').trim();
+    const meta =
+      kind === 'concurrency'
+        ? { label: 'Model is busy', hint: 'Try again in a moment or switch to another model.' }
+        : kind === 'rate'
+          ? { label: 'Rate limit reached', hint: 'Wait a moment and try again.' }
+          : { label: 'Usage limit reached', hint: 'The limit usually resets within an hour.' };
+    showToast({
+      variant: 'warning',
+      label: meta.label,
+      description: `${detail ? `${detail} ` : ''}Your message was put back in the input. ${meta.hint}`,
+      duration: 7000,
+    });
+  }, [applyMessages]);
+
+  /**
+   * Chat-title sync (R2 §5.4 web parity). The server generates the chat
+   * title as a BACKGROUND task (background_tasks.title_generation) shortly
+   * after the first turn — the chat:title SSE event is best-effort and can
+   * be lost. The web re-reads the title from the chat record; we do the
+   * same after each completed turn and surface it in the header. Also
+   * refreshes the history drawer so the list shows the new name (the web's
+   * `Ro.set(1)` list refresh). Best-effort + single-flight timer.
+   */
+  const titleSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleTitleSync = useCallback((targetChatId: string, delayMs = 2500) => {
+    if (titleSyncTimerRef.current) clearTimeout(titleSyncTimerRef.current);
+    titleSyncTimerRef.current = setTimeout(async () => {
+      titleSyncTimerRef.current = null;
+      try {
+        const chat = await fetchChat(targetChatId);
+        const t = (chat.title || '').trim();
+        if (t && t !== 'New Chat' && t !== titleRef.current) {
+          console.log('[chat] title synced from server record:', t);
+          titleRef.current = t;
+          setChatTitle(t);
+          historyDrawerRef.current?.refresh();
+        }
+      } catch (e) {
+        console.warn(
+          `[chat] title sync failed: status ${String((e as { status?: unknown } | null)?.status ?? 'unknown')} (${e instanceof Error ? e.message : String(e)})`,
+        );
+      }
+    }, delayMs);
+  }, []);
+  // Unmount hygiene: never leave the title-sync timer running past the screen.
+  useEffect(() => () => {
+    if (titleSyncTimerRef.current) {
+      clearTimeout(titleSyncTimerRef.current);
+      titleSyncTimerRef.current = null;
+    }
+  }, []);
 
   /**
    * Park the current turn for a captcha solve — the ONE parked-turn state
@@ -534,6 +641,9 @@ export default function ChatScreen() {
         onTitle: (title) => {
           titleRef.current = title;
           setChatTitle(title);
+          // R2 §5.4: the chat:title event refreshes the chat list on the web
+          // (Ro.set(1)) — mirror it so the drawer shows the new name.
+          historyDrawerRef.current?.refresh();
         },
         onNotification: (type, content) => {
           console.log('[chat] notification:', type, content);
@@ -581,6 +691,19 @@ export default function ChatScreen() {
           // parkTurnForCaptcha regenerates them before the verified retry.
           parkTurnForCaptcha({ ...spec, sentWithParam: !!captchaVerifyParam });
         },
+        // R2 §6.3 limit family: MODEL_CONCURRENCY_LIMIT / 429 / usage-limit
+        // codes — the model never ran, so the turn rolls back: bubbles
+        // removed, text restored to the composer, explanatory toast. Abort
+        // AFTER the rollback: abort() settles the transport synchronously
+        // (same contract as the captcha path) and the trailing onDone then
+        // maps by spec.assistantId — a no-op on the removed bubbles.
+        onLimitHit: (kind, code, message) => {
+          console.warn('[chat] limit hit:', kind, code, message);
+          setIsStreaming(false);
+          rollbackFailedTurn(spec, kind, message);
+          console.log('[chat-api] aborting stream after limit rollback');
+          controller.abort();
+        },
         onError: (error) => {
           console.error('[chat] stream error:', error);
           showErrorToast(error, 'Stream error');
@@ -604,6 +727,10 @@ export default function ChatScreen() {
       // SSE reader surfaces AbortError as onDone).
       await persistTurn();
 
+      // Server-side background title generation lands shortly after the
+      // stream — surface the generated chat name in the header (R2 §5.4).
+      scheduleTitleSync(spec.activeChatId);
+
     } catch (err) {
       console.error('[chat] stream failed:', err);
       showErrorToast(err, 'Failed to send message');
@@ -622,7 +749,7 @@ export default function ChatScreen() {
       // Persist whatever we have — a failed turn must still survive a reload.
       await persistTurn();
     }
-  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback]);
+  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync]);
 
   /** Captcha solved → reset the parked bubble and retry the SAME turn.
    * Idempotent: the captchaTurnRef null-check makes a duplicate solve (late
@@ -940,6 +1067,7 @@ export default function ChatScreen() {
         }}
       >
         <ChatInputBar
+          ref={inputBarRef}
           onSend={handleSend}
           onStop={handleStop}
           isStreaming={isStreaming}
