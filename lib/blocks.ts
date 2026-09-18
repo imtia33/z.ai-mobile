@@ -1137,16 +1137,14 @@ export function hasRenderableBlocks(m: Message): boolean {
   return !!m.content_blocks && m.content_blocks.length > 0;
 }
 
-// ─── Chain grouping (round-38 DELEGATE model — user: "we got the subagent
-//     detection completely wrong. Subagent is not reasoning+tool usage. I
-//     think we can merge them now. And use the other implementation before
-//     this where we separated thinking. Agent is more like tool.usage but
-//     has delegate or some word in it") ──────────────────────────────────
+// ─── Chain grouping (round-38-c DELEGATE model — user: "From this image
+//     you will see that there is 4 delegation so there should be 4 sub
+//     agents. But you are combining all into one subagent.") ─────────────
 //
-// Merge-everything-consecutive is RESTORED (the Task 32 Amplify parity, and
-// the "other implementation before" round 36's per-agent split):
+// Merge-everything-consecutive (the Task 32 Amplify parity, and the "other
+// implementation before" round 36's per-agent split):
 //
-//   [R1,T,T,R2,T] → chain[R1,T,T,R2,T]   ONE merged chain again
+//   [R1,T,T,R2,T] → chain[R1,T,T,R2,T]   ONE merged chain
 //   [R1,R2,T]     → chain[R1,R2,T]       one chain, two reasoning steps
 //   [T1,T2]       → chain[T1,T2]         tools-only run
 //   [R]           → chain[R]             reasoning-only → ThoughtProcess
@@ -1163,39 +1161,54 @@ export function hasRenderableBlocks(m: Message): boolean {
 //     deltas (`task_id` / `agent_id` / `delta_name` / `subagent_type` /
 //     `sub_tool_call_id`) and SUBAGENT_TOOL_CALL_START/UPDATE/COMPLETE
 //     phases.
-// → a chain is a SUBAGENT chain iff it contains a DELEGATE tool call
-//   (isDelegateCall: Task-style name or a `subagent_type` argument) —
-//   header "Subagent N working" / "Subagent N". Chains without one render
-//   the same accordion with their live tool label ("Searching the web" /
-//   "Used N tools"); reasoning steps ride along inside the accordion.
 //
-// Serialization (user's consecutiveness rule, round 33 — see the serial
-// pass at the end of groupChainSegments): N is the chain's 1-based serial
-// within its CONSECUTIVE agent swarm. Normal response text (or any visible
-// non-chain block) is a break point → the next swarm RESTARTS at Subagent 1
-// instead of continuing the old swarm's count. Each message starts fresh
-// (no cross-message counter).
+// ROUND 38-c — EACH DELEGATE CALL IS ITS OWN SUBAGENT: the round-38-a pass
+// gave the WHOLE chain one "Subagent N" header, so a swarm of 4 dispatches
+// inside one run collapsed into a SINGLE accordion (the user's screenshot:
+// "Subagent 1" holding 4 Delegate rows). Now the run is SPLIT at every
+// delegate call — each delegate becomes its OWN group (kind 'delegate',
+// synthetic single-call block) rendered as its own "Subagent N" accordion
+// with the DelegateBody row inside; the reasoning / normal-tool segments
+// BETWEEN delegates stay merged chains (the main agent's own activity —
+// web parity: the subagent card renders ONLY the dispatch + sub tools,
+// never the surrounding main-agent reasoning).
+//
+//   [R1,D1,D2,D3,D4,R2] → chain[R1], sub 1, sub 2, sub 3, sub 4, chain[R2]
+//   [R,Bash,D]          → chain[R,Bash], sub 1
+//   [D,T]               → sub 1, chain[T]
+//
+// Serialization (the user's consecutiveness rule, round 33): N is the
+// delegate's 1-based serial within its CONSECUTIVE agent swarm. Normal
+// response text (or any visible non-chain block) is a break point → the
+// next swarm RESTARTS at Subagent 1. A non-delegate chain (plain tool run /
+// reasoning-only ThoughtProcess panel) is also a visible separator. Each
+// message starts fresh (no cross-message counter).
 
 export interface ChainGroup {
   kind: 'chain';
   parts: ContentBlock[];
   hasReasoning: boolean;
   hasTools: boolean;
-  /** Round 38: the run contains at least one DELEGATE tool call (Task-style
-   *  name or a `subagent_type` argument — the web's subagent marker). Only
-   *  delegate chains get a subagentSerial / "Subagent N" header. */
-  hasDelegate: boolean;
-  /** 1-based serial within the chain's consecutive agent swarm (round 38:
-   *  a swarm = consecutive delegate-containing chains; the count restarts
-   *  after every visible break (response text etc.), per message — null for
-   *  chains without a delegate call). */
-  subagentSerial: number | null;
 }
 
 export type RenderGroup =
   | { kind: 'text'; block: ContentBlock; index: number }
   | { kind: 'chain'; chain: ChainGroup; index: number }
+  /** Round 38-c: ONE delegate call = ONE subagent. `block` is a synthetic
+   *  single-call view of the original tool_calls block (results re-paired
+   *  by index); rendered as its own "Subagent N" accordion. */
+  | { kind: 'delegate'; block: ToolCallsBlock; index: number; subagentSerial: number | null }
   | { kind: 'other'; block: ContentBlock; index: number };
+
+/** Shallow single-call view of a tool_calls block: content trimmed to one
+ *  call and results[] re-paired BY INDEX (bundle p4: `const O = i().results
+ *  [s(L)]`) so resultAt/isCallLoading keep working on the copy. The call
+ *  object itself is SHARED (sub_agents decoration rides along); the
+ *  original block is never mutated. */
+function singleCallBlock(block: ToolCallsBlock, callIndex: number): ToolCallsBlock {
+  const results = Array.isArray(block.results) ? [block.results[callIndex]] : undefined;
+  return { ...block, content: [block.content[callIndex]], ...(results ? { results } : {}) };
+}
 
 export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
   const out: RenderGroup[] = [];
@@ -1209,17 +1222,9 @@ export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
     if (run.length === 0) return;
     const hasReasoning = run.some((b) => b.type === 'reasoning');
     const hasTools = run.some((b) => isToolCallsBlock(b));
-    // Round 38: subagent marker = a delegate call inside the run (web
-    // parity: Task call with parsed_arguments.subagent_type).
-    const hasDelegate = run.some(
-      (b) =>
-        isToolCallsBlock(b) &&
-        Array.isArray(b.content) &&
-        b.content.some((c) => isDelegateCall(c?.function?.name ?? '', parseArgs(c))),
-    );
     out.push({
       kind: 'chain',
-      chain: { kind: 'chain', parts: run, hasReasoning, hasTools, hasDelegate, subagentSerial: null },
+      chain: { kind: 'chain', parts: run, hasReasoning, hasTools },
       index: runStart,
     });
     run = [];
@@ -1227,20 +1232,46 @@ export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
   };
 
   blocks.forEach((b, i) => {
-    if (isChainPart(b)) {
-      // Round-38 merge restored: every consecutive reasoning + tool_calls
-      // block joins ONE run (the round-36 reasoning-after-tools split is
-      // reverted — the user: "I think we can merge them now").
-      if (run.length === 0) runStart = i;
-      run.push(b);
+    if (!isChainPart(b)) {
+      flushRun();
+      if (b.type === 'text' && typeof b.content === 'string' && b.content) {
+        out.push({ kind: 'text', block: b, index: i });
+      } else {
+        out.push({ kind: 'other', block: b, index: i });
+      }
       return;
     }
-    flushRun();
-    if (b.type === 'text' && typeof b.content === 'string' && b.content) {
-      out.push({ kind: 'text', block: b, index: i });
-    } else {
-      out.push({ kind: 'other', block: b, index: i });
+    // Round 38-c: a tool_calls block is split PER CALL — delegate calls are
+    // pulled OUT of the run and become their own subagent groups; the
+    // remaining calls stay merged in the chain, order preserved (multi-call
+    // blocks are sliced per contiguous normal stretch).
+    if (isToolCallsBlock(b) && Array.isArray(b.content) && b.content.some((c) => isDelegateCall(c?.function?.name ?? '', parseArgs(c)))) {
+      let pending: number[] = [];
+      const pushPending = () => {
+        if (pending.length === 0) return;
+        const calls = pending.map((ci) => b.content[ci]);
+        const results = Array.isArray(b.results) ? pending.map((ci) => b.results![ci]) : undefined;
+        if (run.length === 0) runStart = i;
+        run.push({ ...b, content: calls, ...(results ? { results } : {}) });
+        pending = [];
+      };
+      b.content.forEach((call, ci) => {
+        if (isDelegateCall(call?.function?.name ?? '', parseArgs(call))) {
+          pushPending();
+          flushRun();
+          out.push({ kind: 'delegate', block: singleCallBlock(b, ci), index: i, subagentSerial: null });
+        } else {
+          pending.push(ci);
+        }
+      });
+      pushPending();
+      return;
     }
+    // Round-38 merge restored: every consecutive reasoning + tool_calls
+    // block joins ONE run (the round-36 reasoning-after-tools split is
+    // reverted — the user: "I think we can merge them now").
+    if (run.length === 0) runStart = i;
+    run.push(b);
   });
   flushRun();
 
@@ -1253,8 +1284,9 @@ export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
   //
   // → the count is PER SWARM, not per message and not global: each message
   // starts at Subagent 1 (fresh counter below — no cross-message state),
-  // consecutive DELEGATE chains share one incrementing count, and any
-  // VISIBLE non-chain content breaks consecutiveness so the next swarm
+  // consecutive DELEGATE groups share one incrementing count (round 38-c:
+  // the count is per DELEGATE CALL — 4 dispatches = Subagent 1..4), and any
+  // VISIBLE non-delegate content breaks consecutiveness so the next swarm
   // RESTARTS at 1. Breaks: real response text (non-whitespace), a
   // reasoning-only ThoughtProcess panel, a non-delegate tool chain. NOT
   // breaks: blank/whitespace text blocks and unknown blocks that render
@@ -1262,16 +1294,15 @@ export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
   // between two agent runs keeps them in the same swarm.
   let serial = 0;
   for (const g of out) {
+    if (g.kind === 'delegate') {
+      // Round 38-c: each delegate call IS one subagent.
+      g.subagentSerial = ++serial;
+      continue;
+    }
     if (g.kind === 'chain') {
-      // Round 38: delegate-containing chains ARE the agents (web parity);
-      // reasoning+tools alone no longer makes a "Subagent".
-      if (g.chain.hasDelegate) {
-        g.chain.subagentSerial = ++serial;
-      } else {
-        // Reasoning-only (ThoughtProcess panel) or a plain tool chain —
-        // visible separator → next swarm restarts.
-        serial = 0;
-      }
+      // Plain tool chain / reasoning-only ThoughtProcess panel — the main
+      // agent's own activity, a visible separator → next swarm restarts.
+      serial = 0;
       continue;
     }
     if (g.kind === 'text') {

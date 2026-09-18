@@ -60,8 +60,9 @@ export interface DelegateBodyProps {
 
 /**
  * The delegate's body: dispatch label + sub stats + the nested sub tool
- * trace. Each surface (SubagentChain step row, ToolCallsGroup row) keeps
- * its own icon/rail/glyph geometry and presses → detail modal.
+ * trace. Each surface (a round-38-c SubagentChain delegate accordion, a
+ * ToolCallsGroup row) keeps its own icon/rail/glyph geometry and presses →
+ * detail modal.
  */
 export function DelegateBody({
   call,

@@ -53,9 +53,7 @@ import type { ContentBlock, Message, MessageFile, MessageSource } from '@/lib/ty
 import {
   groupChainSegments,
   hasRenderableBlocks,
-  isDelegateCall,
   isToolCallsBlock,
-  parseArgs,
   parseLegacySegments,
   type ToolCallsBlock,
 } from '@/lib/blocks';
@@ -243,21 +241,20 @@ function TextSegments({
   );
 }
 
-/** content_blocks pipeline — server-ordered segments. Round-38 DELEGATE
- *  model (user: "Subagent is not reasoning+tool usage … Agent is more like
- *  tool.usage but has delegate or some word in it"): merge-everything-
- *  consecutive is RESTORED (the pre-round-36 implementation) and a chain is
- *  a "Subagent N" ONLY when it contains a delegate tool call (Task-style
- *  name or a subagent_type argument — web parity:
- *  parsed_arguments.subagent_type), rendered by SubagentChain (Amplify
- *  chain-of-thought visual):
- *    - reasoning + tools  → merged accordion; "Subagent N" iff delegate
- *    - tools only (multi) → same chain visual, header = active tool label
- *    - tools only (lone DELEGATE call) → chain visual too (an agent dispatch
- *      is an agent, not a flat row)
- *    - tools only (lone other call) → flat ToolCallsGroup row (press →
+/** content_blocks pipeline — server-ordered segments. Round-38-c DELEGATE
+ *  model (user: "there is 4 delegation so there should be 4 sub agents. But
+ *  you are combining all into one subagent"): merge-everything-consecutive
+ *  for the main agent's own activity, and EACH delegate call is its OWN
+ *  "Subagent N" accordion (groupChainSegments → kind:'delegate'; Task-style
+ *  name or a subagent_type argument — web parity: parsed_arguments
+ *  .subagent_type) rendered by SubagentChain with the DelegateBody row
+ *  inside (dispatch label + sub stats + nested sub tool trace):
+ *    - reasoning + tools (no delegate) → merged accordion, active tool label
+ *    - tools only (multi)              → same chain visual
+ *    - tools only (lone other call)    → flat ToolCallsGroup row (press →
  *      detail modal — an accordion around one action is friction)
- *    - reasoning only → the z.ai ThoughtProcess panel (unchanged)
+ *    - EACH delegate call (anywhere)   → its own "Subagent N" accordion
+ *    - reasoning only                  → the z.ai ThoughtProcess panel
  *  Non-empty text blocks break the run and render as markdown. */
 function BlocksPipeline({
   blocks,
@@ -277,15 +274,33 @@ function BlocksPipeline({
     <>
       {groups.map((g, gi) => {
         // Amplify: "intermediate chain segments get isStreaming=false — only
-        // the LAST segment respects the global isStreaming flag."
+        // the LAST segment respects the global isStreaming flag." Keys use
+        // the group ordinal (mid-block splits can yield two chains sharing
+        // one block index).
         const active = isStreaming && gi === lastGroup;
         if (g.kind === 'text') {
           return (
             <TextSegments
-              key={`blk-${g.index}`}
+              key={`grp-${gi}`}
               content={String(g.block.content ?? '')}
               isStreaming={active}
               messageDone={messageDone}
+            />
+          );
+        }
+        if (g.kind === 'delegate') {
+          // Round 38-c: EACH delegate call is its OWN subagent — its own
+          // SubagentChain accordion (header "Subagent N working" / "Subagent
+          // N") with the special DelegateBody row inside (dispatch label +
+          // sub stats + nested sub tool trace; press → detail modal).
+          return (
+            <SubagentChain
+              key={`grp-${gi}`}
+              parts={[g.block]}
+              subagentSerial={g.subagentSerial}
+              active={active}
+              messageDone={messageDone}
+              onAskSubmit={onAskSubmit}
             />
           );
         }
@@ -293,13 +308,13 @@ function BlocksPipeline({
           const { chain } = g;
           if (chain.hasTools && chain.hasReasoning) {
             // Merged reasoning+tools accordion (round-38 merge restored).
-            // Header "Subagent N" only when a DELEGATE call is present —
-            // reasoning+tools alone is NOT a subagent (round 38).
+            // The main agent's own activity — delegates were split out
+            // (round 38-c), so a chain is NEVER a "Subagent N" anymore.
             return (
               <SubagentChain
-                key={`chain-${g.index}`}
+                key={`grp-${gi}`}
                 parts={chain.parts}
-                subagentSerial={chain.subagentSerial}
+                subagentSerial={null}
                 active={active}
                 messageDone={messageDone}
                 onAskSubmit={onAskSubmit}
@@ -307,28 +322,13 @@ function BlocksPipeline({
             );
           }
           if (chain.hasTools) {
-            // Tools-only run: a lone DELEGATE dispatch is still an agent →
-            // chain visual (round 38); any other lone call stays a flat row;
-            // multi-tool runs use the Amplify chain visual.
+            // Tools-only run: a lone ordinary call stays a flat row; multi-
+            // tool runs use the Amplify chain visual.
             const only = chain.parts.length === 1 && isToolCallsBlock(chain.parts[0]) ? chain.parts[0] as ToolCallsBlock : null;
-            const onlyCalls = only && Array.isArray(only.content) ? only.content : [];
-            if (only && onlyCalls.length === 1) {
-              const loneCall = onlyCalls[0];
-              if (isDelegateCall(loneCall?.function?.name ?? '', parseArgs(loneCall))) {
-                return (
-                  <SubagentChain
-                    key={`chain-${g.index}`}
-                    parts={chain.parts}
-                    subagentSerial={chain.subagentSerial}
-                    active={active}
-                    messageDone={messageDone}
-                    onAskSubmit={onAskSubmit}
-                  />
-                );
-              }
+            if (only && Array.isArray(only.content) && only.content.length === 1) {
               return (
                 <ToolCallsGroup
-                  key={`blk-${g.index}`}
+                  key={`grp-${gi}`}
                   block={only}
                   messageDone={messageDone}
                   onAskSubmit={onAskSubmit}
@@ -337,7 +337,7 @@ function BlocksPipeline({
             }
             return (
               <SubagentChain
-                key={`chain-${g.index}`}
+                key={`grp-${gi}`}
                 parts={chain.parts}
                 subagentSerial={null}
                 active={active}
@@ -351,7 +351,7 @@ function BlocksPipeline({
           const steps = chain.parts
             .filter((b) => b.type === 'reasoning' && typeof b.content === 'string' && b.content)
             .map((b) => String(b.content));
-          return <ThinkingPanel key={`rp-${g.index}`} steps={steps} isStreaming={active} />;
+          return <ThinkingPanel key={`grp-${gi}`} steps={steps} isStreaming={active} />;
         }
         return null;
       })}

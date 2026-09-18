@@ -23,19 +23,22 @@
  *     "Working…" shimmer while active.
  *
  * z.ai ADAPTATIONS (explicit user directives):
- *   - Round 38 SUBAGENT DETECTION (user: "Agent is more like tool.usage but
- *     has delegate or some word in it"): a chain header reads "Subagent N
- *     working" / "Subagent N" only when the merged run contains a DELEGATE
- *     tool call (isDelegateCall — Task-style name or subagent_type arg;
- *     web parity parsed_arguments.subagent_type). Chains without one use
- *     the active tool's doing-label / "Used N tools"; reasoning steps ride
- *     along inside the accordion either way.
+ *   - Round 38-c EACH DELEGATE IS ITS OWN SUBAGENT (user: "there is 4
+ *     delegation so there should be 4 sub agents. But you are combining all
+ *     into one subagent"): groupChainSegments splits the merged run at
+ *     every DELEGATE tool call (isDelegateCall — Task-style name or
+ *     subagent_type arg; web parity parsed_arguments.subagent_type) and
+ *     this component then renders ONE delegate per instance — header
+ *     "Subagent N working" / "Subagent N", body = the DelegateBody row.
+ *     Plain chains (the main agent's own reasoning + tools) render here
+ *     too, with subagentSerial=null and the active tool's doing-label /
+ *     "Used N tools" header.
  *   - Round 38-b DELEGATE ROWS (user: "Make them special case of tools.
  *     Each delegate is a subagent. Under a subagent multiple tools work"):
- *     a delegate call inside the chain renders DelegateBody — dispatch
- *     label + sub stats + the NESTED sub tool trace (web Oo.Task.view =
- *     u4e / D5e; sub records stream on scope:'subagent' keyed by the
- *     delegate call's id — lib/blocks.ts subagent store).
+ *     a delegate call renders DelegateBody — dispatch label + sub stats +
+ *     the NESTED sub tool trace (web Oo.Task.view = u4e / D5e; sub records
+ *     stream on scope:'subagent' keyed by the delegate call's id —
+ *     lib/blocks.ts subagent store).
  *   - Tools-only chains link consecutive tools with the same visual; header
  *     = the active tool's doing-label ("Searching the web") / "Used N tools".
  *   - Every tool row is PRESSABLE → HeroUI v3 modal with the call contents.
@@ -145,7 +148,8 @@ function SpinningIcon({ color }: { color: string }) {
 
 export interface SubagentChainProps {
   parts: ContentBlock[];
-  /** 1-based serial when this chain is a subagent (reasoning + tools). */
+  /** 1-based serial — non-null ONLY for a round-38-c delegate group (one
+   *  delegate call = one "Subagent N" accordion); plain chains pass null. */
   subagentSerial: number | null;
   /** The chain is the message's LAST group and the message streams. */
   active: boolean;
