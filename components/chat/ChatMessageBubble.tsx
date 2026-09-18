@@ -48,15 +48,21 @@ import {
 } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
-import type { Message, MessageFile, MessageSource } from '@/lib/types';
+import type { ContentBlock, Message, MessageFile, MessageSource } from '@/lib/types';
+import { hasRenderableBlocks, isToolCallsBlock, parseLegacySegments } from '@/lib/blocks';
 import { MarkdownRenderer } from './markdown/MarkdownRenderer';
 import { ThinkingPanel, Shimmer } from './markdown/ThinkingPanel';
 import { StatusHistoryGroup } from './markdown/StatusChips';
+import { ToolCallsGroup } from './blocks/ToolCallsGroup';
+import { GlmSegmentView } from './blocks/GlmBlockCards';
 import { getAmplifyTokens } from './markdown/amplifyTokens';
 
 export interface ChatMessageBubbleProps {
   message: Message;
   isStreaming?: boolean;
+  /** AskUserQuestion submit/skip → routed to the send path (a new user
+   *  message carries the answers — web interrupt_resume contract v1). */
+  onAskSubmit?: (text: string) => void;
 }
 
 // ─── Shared bits ─────────────────────────────────────────────────────────
@@ -142,21 +148,96 @@ function SourceChip({ source, tokens, styles }: { source: MessageSource; tokens:
   );
 }
 
+// ─── Segment pipeline (blocks / legacy markdown tokens) ─────────────────
+
+/** Renders a markdown string as ordered segments: plain md chunks between
+ *  legacy <glm_block> / <details type="reasoning"> tokens (web marked
+ *  extensions). Pure markdown → exactly one md segment, same output as the
+ *  old single MarkdownRenderer call. */
+function TextSegments({
+  content,
+  isStreaming,
+  messageDone,
+}: {
+  content: string;
+  isStreaming: boolean;
+  messageDone: boolean;
+}) {
+  const segments = useMemo(() => parseLegacySegments(content), [content]);
+  if (!content) return null;
+  return (
+    <>
+      {segments.map((seg, i) => {
+        if (seg.kind === 'md' && seg.text) {
+          return <MarkdownRenderer key={`md-${i}`} content={seg.text} streaming={isStreaming} variant="answer" />;
+        }
+        if (seg.kind === 'reasoning' && seg.text) {
+          return (
+            <ThinkingPanel
+              key={`th-${i}`}
+              content={seg.text}
+              isStreaming={!seg.done && !messageDone}
+              variant={seg.label === 'code_interpreter' ? 'code_interpreter' : 'reasoning'}
+            />
+          );
+        }
+        return <GlmSegmentView key={`glm-${i}`} segment={seg} messageDone={messageDone} />;
+      })}
+    </>
+  );
+}
+
+/** content_blocks pipeline — server-ordered segments (bundle p4 dispatch:
+ *  reasoning → ThinkingCard, tool_calls → trace/chain renderer, text →
+ *  markdown body). Anything unknown is skipped forward-compatibly. */
+function BlocksPipeline({
+  blocks,
+  isStreaming,
+  messageDone,
+  onAskSubmit,
+}: {
+  blocks: ContentBlock[];
+  isStreaming: boolean;
+  messageDone: boolean;
+  onAskSubmit?: (text: string) => void;
+}) {
+  return (
+    <>
+      {blocks.map((b, i) => {
+        if (b.type === 'reasoning' && typeof b.content === 'string' && b.content) {
+          return <ThinkingPanel key={`blk-${i}`} content={b.content} isStreaming={isStreaming} />;
+        }
+        if (isToolCallsBlock(b)) {
+          return <ToolCallsGroup key={`blk-${i}`} block={b} messageDone={messageDone} onAskSubmit={onAskSubmit} />;
+        }
+        if (b.type === 'text' && typeof b.content === 'string') {
+          return <TextSegments key={`blk-${i}`} content={b.content} isStreaming={isStreaming} messageDone={messageDone} />;
+        }
+        return null;
+      })}
+    </>
+  );
+}
+
 // ─── Assistant message (Amplify AssistantMessage.tsx, mobile-adapted) ────
 
 function AssistantMessageView({
   message,
   isStreaming,
+  onAskSubmit,
   tokens,
   styles,
 }: {
   message: Message;
   isStreaming: boolean;
+  onAskSubmit?: (text: string) => void;
   tokens: ReturnType<typeof getAmplifyTokens>;
   styles: Styles;
 }) {
   const hasThinking = typeof message.thinkingContent === 'string' && message.thinkingContent.length > 0;
   const hasStatuses = !!message.statusHistory && message.statusHistory.length > 0;
+  const hasBlocks = hasRenderableBlocks(message);
+  const messageDone = message.done === true;
   // (model identity header removed per user directive — the composer shows
   // the model; server records carry no modelName anyway — index.tsx resolves
   // the composer display name from the /api/models catalog).
@@ -166,28 +247,36 @@ function AssistantMessageView({
 
   return (
     <View style={styles.assistantRoot}>
-      {/* (model identity header — brain icon + model name — REMOVED per user
-          directive; the model is shown in the composer instead) */}
+      {/* content_blocks pipeline (structured blocks — v2 records + live
+          accumulator snapshot) OR the legacy string pipeline (content
+          markdown possibly embedding <glm_block>/<details> tokens). */}
+      {hasBlocks ? (
+        <BlocksPipeline
+          blocks={message.content_blocks!}
+          isStreaming={isStreaming}
+          messageDone={messageDone}
+          onAskSubmit={onAskSubmit}
+        />
+      ) : (
+        <>
+          {/* collapsible Thinking panel — reasoning content accumulated
+              from phase:'thinking' deltas (live) or thinkingContent
+              (rehydrated messages without blocks) */}
+          {hasThinking && <ThinkingPanel content={message.thinkingContent} isStreaming={isStreaming} />}
 
-      {/* collapsible Thinking panel — ONLY when reasoning content exists.
-          (Wiring phase==='thinking' deltas into Message.thinkingContent in
-          index.tsx is the documented follow-up; until then this renders for
-          rehydrated messages that carry the field.) */}
-      {hasThinking && <ThinkingPanel content={message.thinkingContent} isStreaming={isStreaming} />}
+          {/* markdown body (+ legacy glm_block/details segments) */}
+          <TextSegments content={message.content} isStreaming={isStreaming} messageDone={messageDone} />
+        </>
+      )}
 
       {/* statusHistory → ToolInvocationGroup-style collapsible chips */}
       {hasStatuses && <StatusHistoryGroup statuses={message.statusHistory!} isStreaming={isStreaming} />}
 
       {/* (error card removed — errors are toast-only per user directive) */}
 
-      {/* markdown body — Amplify Markdown.tsx typography via scss port */}
-      {!!message.content && (
-        <MarkdownRenderer content={message.content} streaming={isStreaming} variant="answer" />
-      )}
-
       {/* streaming placeholder before the first token (no caret in Amplify —
           this is the shimmer equivalent of the empty-answer limbo) */}
-      {isStreaming && !message.content && !hasThinking && !hasStatuses && (
+      {isStreaming && !hasBlocks && !message.content && !hasThinking && !hasStatuses && (
         <View style={styles.pendingRow}>
           <Shimmer duration={1}>
             <Text style={[styles.pendingText, { color: tokens.textTertiary }]}>Thinking...</Text>
@@ -209,7 +298,7 @@ function AssistantMessageView({
 
 // ─── Root + memo ─────────────────────────────────────────────────────────
 
-function ChatMessageBubbleImpl({ message, isStreaming = false }: ChatMessageBubbleProps) {
+function ChatMessageBubbleImpl({ message, isStreaming = false, onAskSubmit }: ChatMessageBubbleProps) {
   const colorScheme = useColorScheme();
   const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
   const tokens = getAmplifyTokens(isDark);
@@ -219,7 +308,15 @@ function ChatMessageBubbleImpl({ message, isStreaming = false }: ChatMessageBubb
     return <UserMessageView message={message} tokens={tokens} styles={styles} />;
   }
   // assistant + system both render on the assistant rail
-  return <AssistantMessageView message={message} isStreaming={isStreaming} tokens={tokens} styles={styles} />;
+  return (
+    <AssistantMessageView
+      message={message}
+      isStreaming={isStreaming}
+      onAskSubmit={onAskSubmit}
+      tokens={tokens}
+      styles={styles}
+    />
+  );
 }
 
 export const ChatMessageBubble = memo(

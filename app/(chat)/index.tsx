@@ -45,6 +45,7 @@ import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/histo
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
 import { createChat, streamChatCompletion, updateChat, fetchChat, fetchChatMessages, fetchModels, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
+import { createBlockAccumulator, type BlockAccumulator } from '@/lib/blocks';
 import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
 import { showErrorToast, showToast } from '@/lib/toast';
 import { uuidv4 } from '@/lib/uuid';
@@ -151,6 +152,12 @@ export default function ChatScreen() {
   // Latest-value refs so post-stream persistence always sees the final state
   // regardless of closure staleness (review 3-f: double data-loss fix).
   const messagesRef = useRef<Message[]>([]);
+  // Live content-blocks pipeline (task 28 — lib/blocks.ts port of the web's
+  // `jr` SSE reducer). Created lazily on the first tool/blocks event of a
+  // turn; once engaged, answer/thinking deltas flow INTO the accumulator
+  // (blocks) instead of the legacy content/thinkingContent strings.
+  const blockAccumulatorRef = useRef<BlockAccumulator | null>(null);
+  const blocksModeRef = useRef(false);
   const chatIdRef = useRef<string | null>(null);
   const titleRef = useRef('New Chat');
   const modelRef = useRef(selectedModel);
@@ -678,6 +685,22 @@ export default function ChatScreen() {
       .filter(m => m.id !== spec.assistantId && m.id !== spec.userMsgId && m.content.trim().length > 0)
       .map(m => ({ role: m.role, content: m.content }));
 
+    // Fresh block pipeline per attempt (captcha retry re-streams from zero).
+    blockAccumulatorRef.current = null;
+    blocksModeRef.current = false;
+
+    /** Push the accumulator snapshot into the streaming bubble. */
+    const syncBlocks = () => {
+      const acc = blockAccumulatorRef.current;
+      if (!acc) return;
+      const blocks = acc.getBlocks();
+      applyMessages(prev => prev.map(m =>
+        m.id === spec.assistantId
+          ? { ...m, content_blocks: blocks, content: acc.getText(), thinkingContent: acc.getThinking() }
+          : m
+      ));
+    };
+
     try {
       await streamChatCompletion({
         stream: true,
@@ -706,13 +729,48 @@ export default function ChatScreen() {
         },
       }, {
         onToken: (delta, phase) => {
+          // Blocks mode: deltas feed the accumulator (the web appends to the
+          // LAST matching block — jr), then the snapshot syncs to state.
+          if (blocksModeRef.current && blockAccumulatorRef.current) {
+            // push() handles the phase-change block creation AND the delta
+            // append (web jr semantics) — one call, then sync state.
+            blockAccumulatorRef.current.push({ phase, delta_content: delta } as never);
+            syncBlocks();
+            return;
+          }
           if (phase === 'answer') {
             applyMessages(prev => prev.map(m =>
               m.id === spec.assistantId
                 ? { ...m, content: m.content + delta }
                 : m
             ));
+          } else if (phase === 'thinking') {
+            // Reasoning-channel accumulation (R2 §5.3) — closes the
+            // documented follow-up: thinking deltas now render live in the
+            // ThinkingPanel instead of being dropped.
+            applyMessages(prev => prev.map(m =>
+              m.id === spec.assistantId
+                ? { ...m, thinkingContent: (m.thinkingContent ?? '') + delta }
+                : m
+            ));
           }
+        },
+        onCompletion: (data) => {
+          const p = data?.phase ?? '';
+          const isBlockEvent =
+            Array.isArray(data?.content_blocks) || p === 'tool_call' || p === 'tool_response';
+          if (!isBlockEvent) return; // answer/thinking deltas → onToken above
+          if (data?.scope === 'subagent') return; // per-task store — v1 skips
+          if (!blockAccumulatorRef.current) blockAccumulatorRef.current = createBlockAccumulator();
+          if (!blocksModeRef.current) {
+            blocksModeRef.current = true;
+            // Mid-stream migration: strings accumulated so far become blocks
+            // so nothing renders twice or gets lost.
+            const cur = messagesRef.current.find(m => m.id === spec.assistantId);
+            blockAccumulatorRef.current.seedLegacy(cur?.content ?? '', cur?.thinkingContent ?? '');
+          }
+          blockAccumulatorRef.current.push(data);
+          syncBlocks();
         },
         onStatus: (status) => {
           applyMessages(prev => prev.map(m =>
@@ -1100,8 +1158,9 @@ export default function ChatScreen() {
     <ChatMessageBubble
       message={item}
       isStreaming={isStreaming && item.id === messages[messages.length - 1]?.id && item.role === 'assistant'}
+      onAskSubmit={handleSend}
     />
-  ), [isStreaming, messages]);
+  ), [isStreaming, messages, handleSend]);
 
   return (
     <ScreenContainer>

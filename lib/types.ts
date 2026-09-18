@@ -270,6 +270,10 @@ export interface ChatCompletionData {
   task_id?: string;
   tool_name?: string;
   status?: string;
+  /** Stream scope: "legacy" (main message) | "subagent" (per-task store,
+   *  bundle fi destructure @2818xxx — subagent events build separate block
+   *  lists keyed by task_id, never the main message). */
+  scope?: string;
 }
 
 // ─── Model (from R4 research) ────────────────────────────────────────────

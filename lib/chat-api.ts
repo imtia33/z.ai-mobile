@@ -225,6 +225,14 @@ export async function fetchModels(): Promise<{ data: Model[] }> {
 
 export interface SSECallbacks {
   onToken: (deltaContent: string, phase: string) => void;
+  /**
+   * Raw chat:completion payload hook (task 27-a forensics). Fires for EVERY
+   * non-error chat:completion event AFTER error routing — the screen uses it
+   * to feed the content-blocks accumulator (tool_call/tool_response phases,
+   * content_blocks full-replace) so tool executions render live. Subagent-
+   * scoped events (scope:'subagent') are filtered by the consumer.
+   */
+  onCompletion?: (data: ChatCompletionData) => void;
   onStatus: (status: MessageStatusHistory) => void;
   onSource: (source: MessageSource) => void;
   onTitle: (title: string) => void;
@@ -605,6 +613,10 @@ function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: () => 
         callbacks.onError(new Error(`[${code}] ${msg}`));
         return;
       }
+      // Raw payload hook (block accumulator) — before the legacy delta
+      // routing so consumers see tool_call/tool_response events that have
+      // no delta_content.
+      callbacks.onCompletion?.(data);
       if (data?.delta_content) {
         callbacks.onToken(data.delta_content, data.phase || 'answer');
       }
