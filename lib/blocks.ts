@@ -200,6 +200,31 @@ function firstStringArg(args: Record<string, unknown>): string {
   return '';
 }
 
+/** File-path argument keys seen across Claude-Code-style tools, z.ai native
+ *  tools and MCP wrappers — round 37 (user: "instead of showing write file
+ *  show the file name as well as the tool usage contains it"): file labels
+ *  must name the FILE, never fall back to the first string arg (which for
+ *  write-family calls is the CONTENT). Checked in order, first hit wins. */
+const PATH_ARG_KEYS = [
+  'file_path', 'filePath', 'path', 'notebook_path', 'target_file',
+  'filename', 'file_name', 'file', 'abs_path',
+] as const;
+
+function pathArg(args: Record<string, unknown>): string {
+  for (const k of PATH_ARG_KEYS) {
+    const v = args[k];
+    if (typeof v === 'string' && v.length > 0) return v;
+  }
+  return '';
+}
+
+/** Generic (non-exact) write / edit tool-name matchers for the default
+ *  branch — covers write_file / save_file / mcp__*__write / str_replace*
+ *  style names that TOOL_META has no explicit case for. TodoWrite/TodoRead
+ *  are matched earlier by their switch cases, so 'todo' can't leak in here. */
+const WRITE_TOOL_RE = /(^|_)(write|save|create)_?file|^write$|writefile/i;
+const EDIT_TOOL_RE = /(^|_)(edit|patch|str_replace)/i;
+
 /** Human label for a call — mirrors the web's getDisplayValue chain
  *  (Oo[name].getDisplayValue → `k(name) + firstArg`). */
 export function describeToolCall(name: string, args: Record<string, unknown>): string {
@@ -220,13 +245,15 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
     case 'click':
       return `Click ${hostOf(String(args.url ?? args.current_url ?? '')) || 'link'}`;
     case 'Read':
-      return `Read ${basename(String(args.file_path ?? args.filePath ?? args.path ?? firstStringArg(args) ?? 'file'))}`;
+      return `Read ${basename(pathArg(args) || String(args.file ?? '') || 'file')}`;
+    // Round 37: write/edit labels show the file NAME from the tool usage
+    // args (pathArg over every known path key) — never the content.
     case 'Write':
-      return `Write ${basename(String(args.file_path ?? args.filePath ?? 'file'))}`;
+      return `Write ${basename(pathArg(args)) || 'file'}`;
     case 'Edit':
     case 'MultiEdit':
     case 'apply_edits':
-      return `Edit ${basename(String(args.file_path ?? args.filePath ?? 'file'))}`;
+      return `Edit ${basename(pathArg(args)) || 'file'}`;
     case 'Bash':
       return trunc(String(args.description ?? args.command ?? 'command'), 56);
     case 'WebFetch':
@@ -246,7 +273,13 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
     case 'zai_generate_slide_html':
       return 'Generate slide';
     default: {
-      const arg = firstStringArg(args);
+      // Round 37: generic write/edit-family tools surface the file name too
+      // (exact-name cases above handle the Claude-Code spellings).
+      if (WRITE_TOOL_RE.test(name)) return `Write ${basename(pathArg(args)) || 'file'}`;
+      if (EDIT_TOOL_RE.test(name)) return `Edit ${basename(pathArg(args)) || 'file'}`;
+      // File-ish default: prefer a path-shaped arg over firstStringArg (for
+      // read/copy/mv-style calls the first string can be the CONTENT).
+      const arg = pathArg(args) || firstStringArg(args);
       const human = name.replace(/_/g, ' ');
       return arg ? `${human} · ${trunc(arg, 36)}` : human;
     }

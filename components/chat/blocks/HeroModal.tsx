@@ -6,17 +6,22 @@
  *   .modal__backdrop   fixed inset-0 center; bg-backdrop rgba(0,0,0,.5)
  *                      light / .6 dark; fade-in 150ms ease-out.
  *   .modal__container  p-4 (16px) mobile (sm:p-10 skipped — phones); column,
- *                      justify-end on phones (placement auto → mt-auto = the
- *                      dialog parks at the bottom like the v3 phone layout).
+ *                      justify-end on phones (placement auto → the dialog
+ *                      parks near the bottom). ROUND 37 (user: tool-detail
+ *                      popup "needs to be more top like push it up a bit more
+ *                      and needs to be less height"): paddingBottom 48 lifts
+ *                      the dialog off the bottom edge.
  *   .modal__dialog     bg-overlay (light #fff / dark #18181b), radius
  *                      min(32px, r3xl)=24, p-6 (24), column; enter = fade +
  *                      slide-from-bottom (v3: fade-in-0 zoom-in-105 +
  *                      slide-in-from-bottom-1 — the 4px slide reads as a
- *                      bottom-sheet nudge on phones).
+ *                      bottom-sheet nudge on phones). ROUND 37: maxHeight
+ *                      88% → 72% (shorter dialog).
  *   .modal__header     column gap-3; heading text-base (16) font-medium
  *                      foreground; icon slot 40px rounded-3xl (r24) bg-default.
  *   .modal__body       text-sm (14) leading-[1.43] muted; scroll-inside
- *                      (overflow-y auto, overscroll contain).
+ *                      (overflow-y auto, overscroll contain). ROUND 37:
+ *                      body scroll cap 460 → 320 (less height).
  *   .modal__close-trigger  absolute end-4 top-4 → 16px; renders CloseButton:
  *                      24×24 r12 bg-default text-muted, 16px icon, active
  *                      scale 0.93; CloseIcon = the v3 16×16 evenodd path.
@@ -120,7 +125,7 @@ function HeroModalImpl({ visible, onClose, title, icon, children, footer, dismis
               (14/1.43 muted), richer nodes render as-is (Views cannot nest
               in RN <Text>). */}
           <ScrollView
-            style={[styles.body, { maxHeight: 460 }]}
+            style={[styles.body, { maxHeight: 320 }]}
             nestedScrollEnabled
             showsVerticalScrollIndicator={false}
           >
@@ -149,13 +154,14 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     padding: 16, // .modal__container p-4 (phone)
+    paddingBottom: 48, // ROUND 37: push the dialog up off the bottom edge
     justifyContent: 'flex-end', // placement auto on phones → bottom
     pointerEvents: 'box-none',
   },
   dialog: {
     borderRadius: 24, // min(32px, --radius-3xl)
     padding: 24, // p-6
-    maxHeight: '88%',
+    maxHeight: '72%', // ROUND 37: less height (was 88%)
   },
   closeBtn: {
     position: 'absolute',

@@ -32,7 +32,7 @@
  *   - AskUserQuestion stays OUTSIDE the accordion (blocking questionnaire).
  */
 import React, { memo, useMemo, useState } from 'react';
-import { Animated, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import { Animated, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Reanimated, { Easing, FadeIn, FadeOut, useAnimatedStyle, useDerivedValue, withTiming } from 'react-native-reanimated';
 
@@ -142,6 +142,13 @@ export interface SubagentChainProps {
 
 const CHEVRON_TIMING = { duration: 200, easing: Easing.out(Easing.cubic) };
 
+// Round 37 (user: "even in chain the reasoning contents should have a max
+// height cap so that we dont cover long part just by opening it"): a chain
+// reasoning step scrolls past this height instead of pushing the whole chat
+// off-screen when the accordion opens. (The reasoning-ONLY ThoughtProcess
+// panel already caps its own scroll at 306 — ThinkingPanel.)
+const REASONING_MAX_HEIGHT = 220;
+
 function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSubmit }: SubagentChainProps) {
   const colorScheme = useColorScheme();
   const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
@@ -241,11 +248,19 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                       <MaterialCommunityIcons name="book-open" size={20} color={tokens.textSecondary} />
                     </View>
                     <View style={styles.reasoningBody}>
-                      <MarkdownRenderer
-                        content={step.text}
-                        streaming={active && isLast}
-                        variant="reasoning"
-                      />
+                      {/* Round 37: max-height cap — long reasoning scrolls
+                          inside its step instead of covering the screen. */}
+                      <ScrollView
+                        style={styles.reasoningScroll}
+                        nestedScrollEnabled
+                        showsVerticalScrollIndicator={false}
+                      >
+                        <MarkdownRenderer
+                          content={step.text}
+                          streaming={active && isLast}
+                          variant="reasoning"
+                        />
+                      </ScrollView>
                     </View>
                   </View>
                 );
@@ -404,6 +419,13 @@ const styles = StyleSheet.create({
     paddingTop: 4,
     paddingBottom: 4,
     paddingRight: 12,
+  },
+  // Round 37: cap + scroll for chain reasoning steps. Short reasoning keeps
+  // its natural height (ScrollView grows to content ≤ cap) — only long runs
+  // scroll, so the rail-mask geometry (row ≥ 36 ≥ lineBottom top:25) is
+  // unchanged for every existing short step.
+  reasoningScroll: {
+    maxHeight: REASONING_MAX_HEIGHT,
   },
   // tool step: 4px vertical padding, 28px left, status glyph right — round-36
   // "reduce vertical line space" supersedes: vertical padding 8→6 (row stays

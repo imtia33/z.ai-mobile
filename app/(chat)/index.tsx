@@ -52,6 +52,7 @@ import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
 import { createChat, streamChatCompletion, updateChat, fetchChat, fetchChatMessages, fetchModels, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
 import { createBlockAccumulator, type BlockAccumulator } from '@/lib/blocks';
+import { emitResponseComplete } from '@/lib/completion-signal';
 import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
 // Task 29-c (open-freeze): warms the Shiki highlighter singleton on open —
 // the export existed for this purpose but had zero callers (dead until now).
@@ -1025,6 +1026,25 @@ export default function ChatScreen() {
             m.id === spec.assistantId ? { ...m, done: true } : m
           ));
           setIsStreaming(false);
+          // Round 37 (user: "is there any way to know when agent has
+          // completed the response? so that I can use my mobile app to
+          // notify the user"): the turn settled — fire the completion signal
+          // (background vibration + subscriber event for the notification
+          // layer; see lib/completion-signal.ts).
+          const settled = messagesRef.current.find(m => m.id === spec.assistantId);
+          const settledText = settled
+            ? (settled.content
+              || (settled.content_blocks ?? [])
+                .filter(b => b.type === 'text')
+                .map(b => String(b.content ?? ''))
+                .join(' '))
+            : '';
+          emitResponseComplete({
+            messageId: spec.assistantId,
+            chatId: spec.activeChatId,
+            chatTitle: titleRef.current || undefined,
+            preview: settledText.replace(/\s+/g, ' ').trim().slice(0, 120) || undefined,
+          });
         },
         // R2 §6.3: FRONTEND_CAPTCHA_REQUIRED (also CAPTCHA_VERIFICATION_FAILED
         // / CAPTCHA_UNAVAILABLE on a rejected token) → park the turn, open the

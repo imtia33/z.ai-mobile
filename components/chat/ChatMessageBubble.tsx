@@ -90,10 +90,29 @@ function openSource(url: string) {
 
 // ─── User message (Amplify UserMessage.tsx) ──────────────────────────────
 
+// Round 37 (user: "users message make the chat bubble limited hight at
+// first then if user wants let him click a seem more button such expands
+// the chat bubble full"): a long user message collapses to N lines with a
+// See more / See less toggle under the text.
+const USER_TEXT_MAX_LINES = 6;
+
 function UserMessageView({ message, tokens, styles }: { message: Message; tokens: ReturnType<typeof getAmplifyTokens>; styles: Styles }) {
   const files = message.files ?? [];
   const images = files.filter(isImageFile);
   const otherFiles = files.filter((f) => !isImageFile(f));
+
+  // Collapsed-by-default long-text handling: onTextLayout reports the
+  // RENDERED line count (numberOfLines-capped), so >= MAX_LINES means the
+  // text was (or is) truncated. The flag latches once true so the toggle
+  // survives the expand re-layout (the guard stops re-measuring while
+  // expanded — collapsing re-measures through the same handler).
+  const [expanded, setExpanded] = useState(false);
+  const [truncated, setTruncated] = useState(false);
+  const handleTextLayout = (e: { nativeEvent?: { lines?: unknown[] } }) => {
+    if (expanded) return;
+    const count = e.nativeEvent?.lines?.length ?? 0;
+    setTruncated(count >= USER_TEXT_MAX_LINES);
+  };
 
   return (
     <View style={styles.userRoot}>
@@ -125,9 +144,32 @@ function UserMessageView({ message, tokens, styles }: { message: Message; tokens
           </View>
         ))}
         {!!message.content && (
-          <Text style={styles.userText} selectable>
+          <Text
+            style={styles.userText}
+            selectable
+            numberOfLines={expanded ? undefined : USER_TEXT_MAX_LINES}
+            onTextLayout={handleTextLayout}
+          >
             {message.content}
           </Text>
+        )}
+        {(truncated || expanded) && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={expanded ? 'Collapse message' : 'Expand full message'}
+            onPress={() => setExpanded((v) => !v)}
+            style={styles.userSeeMore}
+            hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
+          >
+            <Text style={[styles.userSeeMoreLabel, { color: tokens.textSecondary }]}>
+              {expanded ? 'See less' : 'See more'}
+            </Text>
+            <MaterialCommunityIcons
+              name={expanded ? 'chevron-up' : 'chevron-down'}
+              size={14}
+              color={tokens.textSecondary}
+            />
+          </Pressable>
         )}
       </View>
     </View>
@@ -531,6 +573,19 @@ function makeStyles(tokens: ReturnType<typeof getAmplifyTokens>) {
       fontSize: 16,
       lineHeight: 25,
       color: tokens.textPrimary,
+    },
+    // Round 37: See more / See less toggle under a capped user message.
+    userSeeMore: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      alignSelf: 'flex-start',
+      gap: 2,
+      minHeight: 24,
+    },
+    userSeeMoreLabel: {
+      fontSize: 13,
+      lineHeight: 18,
+      fontWeight: '500',
     },
     // ── assistant (AssistantMessage.tsx rail) ──
     assistantRoot: {
