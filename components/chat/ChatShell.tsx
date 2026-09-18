@@ -767,6 +767,13 @@ export function ChatShell<T = unknown>({
     [messagesContentContainerStyle],
   );
 
+  // Task 29-c (open-freeze): same virtualization burst tuning as the live
+  // chat-screen list (app/(chat)/index.tsx) — defaults front-load ~10
+  // full-markdown rows into the open commit and queue ~21 viewports of rows
+  // on the JS thread. Timing-only: data, keys, scroll stick behavior and
+  // inverted={false} are unchanged. (NOTE: index.tsx currently renders its
+  // own plain FlatList, so this shell list is dormant — the knobs are
+  // mirrored here so an adoption inherits the fix.)
   const flatListElement = (
     <ReanimatedFlatList
       ref={listRef}
@@ -782,6 +789,10 @@ export function ChatShell<T = unknown>({
       contentContainerStyle={listContentContainer}
       showsVerticalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
+      initialNumToRender={6}
+      maxToRenderPerBatch={8}
+      updateCellsBatchingPeriod={50}
+      windowSize={9}
     />
   );
 

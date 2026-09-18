@@ -51,6 +51,11 @@ export interface AmplifyTokens {
   /** 50%-alpha derivatives used by ai-elements/reasoning content box */
   bgDepth2Soft: string;
   borderSoft: string;
+  /** z.ai web thought-block body: blockquote text-sm text-black/40 dark:text-white/40
+   *  (thoughtblockidea.txt capture — exact colors, NOT the Amplify palette). */
+  thoughtText: string;
+  /** z.ai web thought-block rail: border-[#0d0d0d]/12 dark:border-[#fff]/12. */
+  thoughtRail: string;
 }
 
 export const AMPLIFY_DARK: AmplifyTokens = {
@@ -70,6 +75,8 @@ export const AMPLIFY_DARK: AmplifyTokens = {
   codeFg: '#d4d4d4',
   bgDepth2Soft: 'rgba(27, 29, 30, 0.6)',
   borderSoft: 'rgba(38, 38, 38, 0.5)',
+  thoughtText: 'rgba(255, 255, 255, 0.4)',
+  thoughtRail: 'rgba(255, 255, 255, 0.12)',
 };
 
 export const AMPLIFY_LIGHT: AmplifyTokens = {
@@ -92,6 +99,8 @@ export const AMPLIFY_LIGHT: AmplifyTokens = {
   codeFg: '#d4d4d4',
   bgDepth2Soft: 'rgba(255, 255, 255, 0.6)',
   borderSoft: 'rgba(229, 229, 229, 0.5)',
+  thoughtText: 'rgba(0, 0, 0, 0.4)',
+  thoughtRail: 'rgba(13, 13, 13, 0.12)',
 };
 
 export function getAmplifyTokens(isDark: boolean): AmplifyTokens {

@@ -47,6 +47,9 @@ import { useSession } from '@/lib/session';
 import { createChat, streamChatCompletion, updateChat, fetchChat, fetchChatMessages, fetchModels, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
 import { createBlockAccumulator, type BlockAccumulator } from '@/lib/blocks';
 import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
+// Task 29-c (open-freeze): warms the Shiki highlighter singleton on open —
+// the export existed for this purpose but had zero callers (dead until now).
+import { preloadHighlighter } from '@/lib/highlight';
 import { showErrorToast, showToast } from '@/lib/toast';
 import { uuidv4 } from '@/lib/uuid';
 import { DEFAULT_CONFIG, type ChatConfig } from '@/components/chat/ConfigSheet';
@@ -199,6 +202,13 @@ export default function ChatScreen() {
   // a failed batch degrades to stubs/inline instead of killing the open.
   const handleOpenChat = useCallback(async (id: string) => {
     if (isStreaming) return;
+    // Task 29-c (open-freeze): kick the Shiki engine + grammar loads NOW so
+    // that CPU work overlaps the two network round-trips below (fetchChat +
+    // batch) instead of firing from the first CodeBlock effect right after
+    // the list burst render — the engine build was landing on top of the
+    // heaviest commit. Promise-singleton in lib/highlight.ts → repeat calls
+    // are free and the fallback contract is unchanged.
+    void preloadHighlighter();
     try {
       const chat = await fetchChat(id);
       const cd = chat.chat;
@@ -251,11 +261,16 @@ export default function ChatScreen() {
         `[chat] record shape: v=${chat.message_version} currentId=${cd.currentId} history.currentId=${cd.history?.currentId} inline=${cd.messages?.length ?? 0} stubs=${stubIds.length} batched=${batched} merged=${Object.keys(map).length}`,
       );
       if (cur && map[cur]) {
+        // Task 29-c (open-freeze): the walk visits leaf(newest) → root(oldest);
+        // building with unshift re-shifted the whole array per message (O(n²)
+        // on huge histories). push + reverse yields the same oldest→newest
+        // order in O(n).
         const chain: Message[] = [];
         while (cur && map[cur]) {
-          chain.unshift(map[cur]);
+          chain.push(map[cur]);
           cur = map[cur].parentId;
         }
+        chain.reverse();
         list = chain;
       } else {
         list = (cd.messages ?? []).map(normalizeServerMessage);
@@ -289,7 +304,15 @@ export default function ChatScreen() {
       const catalogName = modelCatalogRef.current?.find(m => m.id.toLowerCase() === modelId.toLowerCase())?.name;
       setSelectedModelName(catalogName ?? lastAssistant?.modelName ?? modelId);
       if (!modelCatalogRef.current) void ensureModelCatalog();
-      applyMessages(() => list);
+      // Task 29-c (open-freeze): the history swap renders the whole list in
+      // one commit — mark it non-urgent so React keeps taps/typing responsive
+      // through the burst render instead of blocking on it. messagesRef is
+      // still written SYNCHRONOUSLY inside applyMessages (persistTurn contract
+      // intact) and the final committed list is identical — only render
+      // priority changes.
+      React.startTransition(() => {
+        applyMessages(() => list);
+      });
       const emptyAssistant = list.filter(m => m.role === 'assistant' && !m.content.trim()).length;
       console.log('[chat] opened chat:', chat.id, 'messages:', list.length, `(batched: ${batched}, type: ${chat.type}, emptyAssistant: ${emptyAssistant})`);
     } catch (e) {
@@ -1196,6 +1219,14 @@ export default function ChatScreen() {
           </Text>
         </View>
       ) : (
+        /* Task 29-c (open-freeze): tune the virtualization burst. Defaults
+           (initialNumToRender=10, maxToRenderPerBatch=10, windowSize=21
+           viewports) front-load ~10 full-markdown rows into the open commit
+           and then keep ~21 viewports of rows queued on the JS thread — the
+           reported freeze on huge-history opens. These knobs only change
+           WHEN rows mount, never WHAT renders: data, keys, scroll target
+           (scrollToEnd on size change/layout) and streaming flow are
+           untouched. */
         <FlatList
           ref={listRef}
           data={messages}
@@ -1206,6 +1237,10 @@ export default function ChatScreen() {
           onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
           onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
           keyboardShouldPersistTaps="handled"
+          initialNumToRender={6}
+          maxToRenderPerBatch={8}
+          updateCellsBatchingPeriod={50}
+          windowSize={9}
         />
       )}
 

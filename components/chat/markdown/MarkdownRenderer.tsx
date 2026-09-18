@@ -13,9 +13,10 @@
  * Markdown surface (review-4c Part 2 checklist): GFM tables + task lists +
  * strikethrough, headings, lists (nested by indent), blockquotes (recursive),
  * fenced code with language tag, hr, images (block-level), links/autolinks
- * (http/https only), inline code, bold/italic. Descoped per review-4c:
- * raw HTML (md4c-style escape = render as text), Mermaid/Chart fences, file
- * FilePill inline code, footnote supers, kbd.
+ * (http/https only), inline code, bold/italic. Still descoped: raw HTML
+ * (md4c-style escape = render as text), file FilePill inline code, footnote
+ * supers, kbd. Task 29-b adds KaTeX math, Mermaid and Chart.js blocks via
+ * ./RichContentWebView (auto-height transparent WebView per rich block).
  *
  * Streaming: while `streaming`, content passes through remend (Vercel's
  * fence-context-aware repair lib — the same one the web Streamdown uses;
@@ -44,10 +45,11 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import remend from 'remend';
 
 import { CodeBlock } from './CodeBlock';
+import { RichContentWebView } from './RichContentWebView';
 import { getAmplifyTokens, MONO_FONT, CODE_FONT_SIZE, type AmplifyTokens } from './amplifyTokens';
-import { parseBlocks, type Block, type Span, type ListItem, type TableAlign } from './parser';
+import { closeDisplayMath, parseBlocks, type Block, type Span, type ListItem, type TableAlign } from './parser';
 
-export type MarkdownVariant = 'answer' | 'reasoning';
+export type MarkdownVariant = 'answer' | 'reasoning' | 'thought';
 
 export interface MarkdownRendererProps {
   content: string;
@@ -72,6 +74,7 @@ interface InlineCtx {
   variant: MarkdownVariant;
   inlineCode: TextStyle;
   selectable: boolean;
+  isDark: boolean;
 }
 
 function renderSpans(spans: Span[], ctx: InlineCtx, keyPrefix: string): React.ReactNode[] {
@@ -106,6 +109,16 @@ function renderSpans(spans: Span[], ctx: InlineCtx, keyPrefix: string): React.Re
             {span.text}
           </Text>
         );
+      case 'math':
+        // Text-mode fallback for contexts that cannot host a WebView (table
+        // cells, math nested inside emphasis/links): raw LaTeX in italic.
+        // Blocks that CONTAIN math carry `raw` and go through the KaTeX
+        // WebView instead — this branch only covers the leftovers.
+        return (
+          <Text key={key} style={{ fontStyle: 'italic' }}>
+            {span.text}
+          </Text>
+        );
       case 'link':
         // a { color: --messages-linkColor; text-decoration: none }
         return (
@@ -123,22 +136,26 @@ function renderSpans(spans: Span[], ctx: InlineCtx, keyPrefix: string): React.Re
 
 const HEADING_SCALE_ANSWER = [26, 22, 20, 17, 15, 14]; // 1.5/1.3/1.15/1/0.9/0.85 em × 17px, rounded
 const HEADING_SCALE_REASONING = [22, 20, 18, 16, 14, 14]; // × 16px
+const HEADING_SCALE_THOUGHT = [18, 17, 15, 14, 13, 12]; // z.ai thought block — smaller, muted
 
 function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
   const isAnswer = variant === 'answer';
-  const baseFontSize = isAnswer ? 17 : 16; // .MarkdownContent font-size
-  const lineHeight = isAnswer ? 27 : 25; // 1.6 / 1.55
-  const blockMargin = isAnswer ? 16 : 10; // > *:not(:last-child) margin-block-end
-  const headingScale = isAnswer ? HEADING_SCALE_ANSWER : HEADING_SCALE_REASONING;
-  const headingTop = isAnswer ? 22 : 16; // :is(h1..h6) margin-block-start
-  const codeFontSize = isAnswer ? CODE_FONT_SIZE : 16; // $code-font-size per scss
-  const listIndent = isAnswer ? 27 : 24; // ul padding-left 1.6em / 1.5em
+  // 'thought' = z.ai web thinking-chain step content (thoughtblockidea.txt):
+  // blockquote text-sm(14px) leading-6(24px) text-black/40 dark:text-white/40.
+  const isThought = variant === 'thought';
+  const baseFontSize = isAnswer ? 17 : isThought ? 14 : 16; // .MarkdownContent font-size / blockquote text-sm
+  const lineHeight = isAnswer ? 27 : isThought ? 24 : 25; // 1.6 / 1.55 / leading-6
+  const blockMargin = isAnswer ? 16 : isThought ? 12 : 10; // > *:not(:last-child) margin-block-end
+  const headingScale = isAnswer ? HEADING_SCALE_ANSWER : isThought ? HEADING_SCALE_THOUGHT : HEADING_SCALE_REASONING;
+  const headingTop = isAnswer ? 22 : isThought ? 12 : 16; // :is(h1..h6) margin-block-start
+  const codeFontSize = isAnswer ? CODE_FONT_SIZE : isThought ? 12 : 16; // $code-font-size per scss
+  const listIndent = isAnswer ? 27 : isThought ? 22 : 24; // ul padding-left 1.6em / 1.5em
   const liGap = isAnswer ? 6 : 4; // li + li margin-block-start
 
   const base: TextStyle = {
     fontSize: baseFontSize,
     lineHeight,
-    color: isAnswer ? tokens.textPrimary : tokens.textSecondary,
+    color: isAnswer ? tokens.textPrimary : isThought ? tokens.thoughtText : tokens.textSecondary,
   };
 
   const inlineCode: TextStyle = {
@@ -157,7 +174,7 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
     fontSize: headingScale[level - 1],
     lineHeight: Math.round(headingScale[level - 1] * 1.3), // heading line-height 1.3
     fontWeight: '600', // font-weight: 650 (closest RN step)
-    color: tokens.textPrimary,
+    color: isThought ? tokens.thoughtText : tokens.textPrimary,
     marginTop: isFirst ? 0 : headingTop,
     marginBottom: blockMargin,
     ...(variant === 'answer' && level === 5 ? { color: tokens.textSecondary } : {}),
@@ -206,6 +223,9 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
       ...base,
       flex: 1,
     } as TextStyle,
+    liMathWrap: {
+      flex: 1,
+    } as ViewStyle,
     tableWrap: { marginBottom: blockMargin } as ViewStyle,
     thText: {
       ...base,
@@ -274,9 +294,24 @@ function renderListItem(
       ) : (
         <Text style={s.liMarker}>{marker}</Text>
       )}
-      <Text style={s.liContent} selectable={ctx.selectable}>
-        {renderSpans(item.spans, ctx, `${keyPrefix}-li-${index}`)}
-      </Text>
+      {item.raw ? (
+        // List item with inline math: the marker stays RN, only the content
+        // swaps to the math-inline WebView (WebView cannot nest inside Text).
+        <View style={s.liMathWrap}>
+          <RichContentWebView
+            kind="math-inline"
+            source={item.raw}
+            isDark={ctx.isDark}
+            textColor={ctx.tokens.textPrimary}
+            mutedColor={ctx.tokens.textSecondary}
+            fontSize={typeof s.base.fontSize === 'number' ? s.base.fontSize : undefined}
+          />
+        </View>
+      ) : (
+        <Text style={s.liContent} selectable={ctx.selectable}>
+          {renderSpans(item.spans, ctx, `${keyPrefix}-li-${index}`)}
+        </Text>
+      )}
     </View>
   );
 }
@@ -330,18 +365,61 @@ function renderQuote(
       {block.blocks.map((inner, i) => {
         const last = i === block.blocks.length - 1;
         switch (inner.type) {
-          case 'paragraph':
+          case 'math-display':
+            return (
+              <View key={i} style={!last ? { marginBottom: s.blockMargin } : undefined}>
+                <RichContentWebView
+                  kind="math"
+                  source={inner.raw}
+                  isDark={ctx.isDark}
+                  textColor={ctx.tokens.textPrimary}
+                  mutedColor={ctx.tokens.textSecondary}
+                />
+              </View>
+            );
+          case 'paragraph': {
+            if (inner.raw) {
+              return (
+                <View key={i} style={!last ? { marginBottom: s.blockMargin } : undefined}>
+                  <RichContentWebView
+                    kind="math-inline"
+                    source={inner.raw}
+                    isDark={ctx.isDark}
+                    textColor={ctx.tokens.textPrimary}
+                    mutedColor={ctx.tokens.textSecondary}
+                    fontSize={typeof s.base.fontSize === 'number' ? s.base.fontSize : undefined}
+                  />
+                </View>
+              );
+            }
             return (
               <Text key={i} style={[s.quoteText, !last && { marginBottom: s.blockMargin }]} selectable={ctx.selectable}>
                 {renderSpans(inner.spans, ctx, `${key}-q${i}`)}
               </Text>
             );
-          case 'heading':
+          }
+          case 'heading': {
+            if (inner.raw) {
+              const quoteHeading = s.heading(inner.level, i === 0);
+              return (
+                <View key={i} style={!last ? { marginBottom: s.blockMargin } : undefined}>
+                  <RichContentWebView
+                    kind="math-inline"
+                    source={inner.raw}
+                    isDark={ctx.isDark}
+                    textColor={ctx.tokens.textPrimary}
+                    mutedColor={ctx.tokens.textSecondary}
+                    fontSize={typeof quoteHeading.fontSize === 'number' ? quoteHeading.fontSize : undefined}
+                  />
+                </View>
+              );
+            }
             return (
               <Text key={i} style={[s.heading(inner.level, i === 0), !last && { marginBottom: s.blockMargin }]} selectable={ctx.selectable}>
                 {renderSpans(inner.spans, ctx, `${key}-q${i}`)}
               </Text>
             );
+          }
           case 'list':
             return (
               <View key={i} style={!last ? { marginBottom: s.blockMargin } : undefined}>
@@ -372,10 +450,14 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
   // links with full code-fence context awareness (it will NOT "close" a
   // fence that is genuinely open, so partial code blocks pass through to the
   // CodeBlock fallback untouched). Static renders skip repair entirely.
+  // 29-b: after remend, balance display math — an odd '$$' count (outside
+  // code fences) means a display block is still open; appending the closer
+  // lets partial math render live instead of swallowing the rest of the
+  // stream into an unclosed math-display block.
   const repaired = useMemo(() => {
     if (!streaming || !content) return content;
     try {
-      return remend(content, { linkMode: 'text-only' });
+      return closeDisplayMath(remend(content, { linkMode: 'text-only' }));
     } catch {
       return content;
     }
@@ -384,8 +466,8 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
   const blocks = useMemo(() => parseBlocks(repaired), [repaired]);
 
   const ctx: InlineCtx = useMemo(
-    () => ({ tokens, variant, inlineCode: s.inlineCode, selectable: !streaming }),
-    [tokens, variant, s.inlineCode, streaming],
+    () => ({ tokens, variant, inlineCode: s.inlineCode, selectable: !streaming, isDark }),
+    [tokens, variant, s.inlineCode, streaming, isDark],
   );
 
   if (!content) return null;
@@ -398,7 +480,40 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
         const outerMargin = isLast ? 0 : s.blockMargin;
 
         switch (block.type) {
+          case 'math-display':
+            // $$…$$ / \[…\] display math → KaTeX auto-render WebView
+            // (source keeps its delimiters; auto-render consumes them).
+            return (
+              <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
+                <RichContentWebView
+                  kind="math"
+                  source={block.raw}
+                  isDark={isDark}
+                  textColor={tokens.textPrimary}
+                  mutedColor={tokens.textSecondary}
+                />
+              </View>
+            );
           case 'heading': {
+            if (block.raw) {
+              // Heading containing inline math → math-inline WebView at the
+              // heading's own size (WebView cannot nest inside <Text>).
+              const headingStyle = s.heading(block.level, isFirst);
+              return (
+                <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
+                  <RichContentWebView
+                    kind="math-inline"
+                    source={block.raw}
+                    isDark={isDark}
+                    textColor={tokens.textPrimary}
+                    mutedColor={tokens.textSecondary}
+                    fontSize={
+                      typeof headingStyle.fontSize === 'number' ? headingStyle.fontSize : undefined
+                    }
+                  />
+                </View>
+              );
+            }
             const style = s.heading(block.level, isFirst);
             return (
               <Text key={i} style={[style, !isLast && { marginBottom: outerMargin }]} selectable={ctx.selectable}>
@@ -407,12 +522,52 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
             );
           }
           case 'paragraph':
+            // PRAGMATIC FALLBACK (29-b): a WebView cannot nest inside RN
+            // <Text>, so a paragraph that CONTAINS inline math is rendered
+            // whole through the math-inline WebView (KaTeX auto-render over
+            // the raw markdown; inline markup like **bold** shows literally
+            // there). Paragraphs without math render exactly as before.
+            if (block.raw) {
+              return (
+                <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
+                  <RichContentWebView
+                    kind="math-inline"
+                    source={block.raw}
+                    isDark={isDark}
+                    textColor={tokens.textPrimary}
+                    mutedColor={tokens.textSecondary}
+                    fontSize={typeof s.base.fontSize === 'number' ? s.base.fontSize : undefined}
+                  />
+                </View>
+              );
+            }
             return (
               <Text key={i} style={[s.paragraph, !isLast && { marginBottom: outerMargin }]} selectable={ctx.selectable}>
                 {renderSpans(block.spans, ctx, `p${i}`)}
               </Text>
             );
           case 'code':
+            // 29-b: mermaid/chart fences bypass CodeBlock → RichWebView.
+            // While the fence is still open during streaming, keep the
+            // height-stable CodeBlock fallback (reloading the WebView per
+            // flush would thrash CDN scripts on every token).
+            if (block.special === 'mermaid' || block.special === 'chart') {
+              return (
+                <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
+                  {block.closed || !streaming ? (
+                    <RichContentWebView
+                      kind={block.special}
+                      source={block.code}
+                      isDark={isDark}
+                      textColor={tokens.textPrimary}
+                      mutedColor={tokens.textSecondary}
+                    />
+                  ) : (
+                    <CodeBlock code={block.code} lang={block.lang} closed={false} streaming={streaming} />
+                  )}
+                </View>
+              );
+            }
             // Amplify Markdown.tsx `pre` handler → CodeBlock with fence language
             return (
               <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>

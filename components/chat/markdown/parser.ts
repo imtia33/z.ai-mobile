@@ -6,9 +6,22 @@
  * tables, ordered/unordered lists (with task-list checkboxes and indentation
  * levels), blockquotes (recursive), fenced code with language tag (with the
  * Amplify "open fence during streaming" guard), horizontal rules, images,
- * links, autolinks, bold/italic/strikethrough, inline code. Artifacts,
- * quick-actions and Mermaid/Chart fences are Amplify-backend features and
- * are descoped per review-4c Part 2 (z.ai has no artifacts).
+ * links, autolinks, bold/italic/strikethrough, inline code. Artifacts and
+ * quick-actions remain descoped per review-4c Part 2 (z.ai has no artifacts);
+ * KaTeX math (inline spans + display blocks) and Mermaid/Chart.js fences ARE
+ * parsed here (task 29-b) and handed to RichContentWebView by the renderer.
+ *
+ * Rich-content surface (29-b):
+ *   - `code` blocks gain `special?: 'mermaid' | 'chart'` (lang mermaid /
+ *     chart / chartjs) — the renderer swaps CodeBlock for the WebView.
+ *   - `math-display` block for `$$...$$` / `\[...\]` (detected BEFORE
+ *     paragraphs; `closed: false` while the stream has an unclosed opener).
+ *   - `math` inline span for `$...$` and `\(...\)` (manual O(n) scans — no
+ *     regex backtracking; escaped \$ never opens; `$ 5`-style currency with
+ *     a space after the opening $ and "$5 and $10" pairs stay literal).
+ *   - Blocks (paragraph/heading/list item) whose spans contain inline math
+ *     carry `raw` (their original markdown source) so the renderer can pass
+ *     the full text to KaTeX auto-render inside the WebView.
  *
  * Pure functions, no JSX — keeps the renderer component thin and the parse
  * trivially testable. Parsing the full string per stream flush is the
@@ -31,7 +44,11 @@ export type Span =
   | { type: 'em'; children: Span[] }
   | { type: 'del'; children: Span[] }
   | { type: 'codespan'; text: string }
-  | { type: 'link'; href: string; children: Span[] };
+  | { type: 'link'; href: string; children: Span[] }
+  /** Inline math: raw LaTeX between the delimiters. Text-mode contexts
+   *  (table cells, spans nested in emphasis) fall back to italic raw LaTeX;
+   *  whole blocks containing math carry `raw` for the KaTeX WebView. */
+  | { type: 'math'; text: string };
 
 export interface ListItem {
   /** 0-based indentation level (2 spaces per level) */
@@ -39,14 +56,26 @@ export interface ListItem {
   /** GFM task item: true = [x], false = [ ], null = not a task item */
   task: boolean | null;
   spans: Span[];
+  /** Present ONLY when the item contains inline math: the item's raw
+   *  markdown source (marker/task checkbox stripped) for the math-inline
+   *  WebView fallback. */
+  raw?: string;
 }
 
 // ─── Blocks ──────────────────────────────────────────────────────────────
 
 export type Block =
-  | { type: 'heading'; level: number; spans: Span[] }
-  | { type: 'paragraph'; spans: Span[] }
-  | { type: 'code'; lang: string; code: string; closed: boolean }
+  | { type: 'heading'; level: number; spans: Span[]; raw?: string }
+  | { type: 'paragraph'; spans: Span[]; raw?: string }
+  | { type: 'code'; lang: string; code: string; closed: boolean; special?: 'mermaid' | 'chart' }
+  | {
+      /** Display math from `$$...$$` / `\[...\]`. `raw` = the full source
+       *  INCLUDING delimiters (KaTeX auto-render consumes them); `closed`
+       *  mirrors the code-fence flag for streaming. */
+      type: 'math-display';
+      raw: string;
+      closed: boolean;
+    }
   | { type: 'list'; ordered: boolean; start: number; items: ListItem[] }
   | { type: 'blockquote'; blocks: Block[] }
   | { type: 'table'; aligns: TableAlign[]; header: Span[][]; rows: Span[][][] }
@@ -65,6 +94,31 @@ const TASK_RE = /^\[([ xX])\]\s+(.*)$/;
 const TABLE_SEP_RE = /^\s{0,3}\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
 const IMAGE_ONLY_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/;
 const BLANK_RE = /^\s*$/;
+// Display math openers (checked BEFORE paragraph parsing; the paragraph
+// accumulator also breaks on them). `\[` only opens display math when it
+// sits alone on its line (or the whole `\[...\]` is one line) so escaped
+// brackets inside ordinary text ("see \[1\]") never hijack a paragraph.
+const MATH_DOLLAR_OPEN_RE = /^\s{0,3}\$\$/;
+const MATH_DOLLAR_SINGLE_RE = /^\s{0,3}\$\$(.+)\$\$\s*$/;
+const MATH_BRACKET_OPEN_RE = /^\s{0,3}\\\[\s*$/;
+const MATH_BRACKET_SINGLE_RE = /^\s{0,3}\\\[(?!\]).*\\\]\s*$/;
+
+/**
+ * True when the span tree contains inline math (used to decide whether a
+ * block must be rendered through the math-inline WebView).
+ */
+export function hasInlineMath(spans: Span[]): boolean {
+  for (const span of spans) {
+    if (span.type === 'math') return true;
+    if (
+      (span.type === 'strong' || span.type === 'em' || span.type === 'del' || span.type === 'link') &&
+      hasInlineMath(span.children)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Parse a single line's inline content. */
 export function parseInline(text: string): Span[] {
@@ -83,8 +137,21 @@ export function parseInline(text: string): Span[] {
   while (i < n) {
     const rest = text.slice(i);
 
+    // \( ... \) inline math — before the generic escape branch so the paren
+    // escape can't swallow the delimiter. Manual indexOf = linear.
+    if (rest.startsWith('\\(')) {
+      const close = text.indexOf('\\)', i + 2);
+      if (close !== -1) {
+        flush();
+        spans.push({ type: 'math', text: text.slice(i + 2, close) });
+        i = close + 2;
+        continue;
+      }
+    }
+
     // Backslash escapes for punctuation that would otherwise become markup
-    if (rest[0] === '\\' && i + 1 < n && '*_`[]~\\'.includes(text[i + 1])) {
+    // ($ added in 29-b: escaped \$ renders as a literal $, never math)
+    if (rest[0] === '\\' && i + 1 < n && '*_`[]~\\$'.includes(text[i + 1])) {
       buf += text[i + 1];
       i += 2;
       continue;
@@ -134,6 +201,21 @@ export function parseInline(text: string): Span[] {
       spans.push({ type: 'link', href: url, children: [{ type: 'text', text: url }] });
       i += url.length;
       continue;
+    }
+
+    // Inline math $...$ — manual O(n) scan (no regex backtracking). The
+    // opening $ must not be followed by whitespace (kills "$ 5" currency),
+    // the closing $ must not be PRECEDED by whitespace (kills "$5 and $10"
+    // currency pairs), and the span cannot cross a newline. $$ is left for
+    // display math; \$ escapes were already consumed above.
+    if (rest[0] === '$' && rest[1] !== undefined && rest[1] !== '$' && !/\s/.test(rest[1])) {
+      const cand = text.indexOf('$', i + 1);
+      if (cand !== -1 && cand > i + 1 && text[cand - 1] !== '\n' && !/\s/.test(text[cand - 1])) {
+        flush();
+        spans.push({ type: 'math', text: text.slice(i + 1, cand) });
+        i = cand + 1;
+        continue;
+      }
     }
 
     // Strikethrough ~~text~~
@@ -228,6 +310,50 @@ export function parseBlocks(src: string): Block[] {
       continue;
     }
 
+    // Display math $$...$$ / \[...\] — BEFORE paragraphs so a math block is
+    // never swallowed into paragraph text (the paragraph accumulator below
+    // also breaks on these openers).
+    if (MATH_DOLLAR_OPEN_RE.test(line)) {
+      const rawLines: string[] = [line];
+      // Closing $$ may already be on the opening line ("$$x$$ more").
+      const firstDollar = line.indexOf('$$');
+      let closed = line.indexOf('$$', firstDollar + 2) !== -1;
+      i += 1;
+      while (!closed && i < lines.length) {
+        rawLines.push(lines[i]);
+        if (lines[i].indexOf('$$') !== -1) {
+          closed = true;
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      blocks.push({ type: 'math-display', raw: rawLines.join('\n'), closed });
+      continue;
+    }
+    const bracketSingle = MATH_BRACKET_SINGLE_RE.exec(line);
+    if (bracketSingle) {
+      blocks.push({ type: 'math-display', raw: line, closed: true });
+      i += 1;
+      continue;
+    }
+    if (MATH_BRACKET_OPEN_RE.test(line)) {
+      const rawLines: string[] = [line];
+      let closed = false;
+      i += 1;
+      while (i < lines.length) {
+        rawLines.push(lines[i]);
+        if (lines[i].indexOf('\\]') !== -1) {
+          closed = true;
+          i += 1;
+          break;
+        }
+        i += 1;
+      }
+      blocks.push({ type: 'math-display', raw: rawLines.join('\n'), closed });
+      continue;
+    }
+
     // Fenced code
     const fence = FENCE_RE.exec(line);
     if (fence) {
@@ -244,14 +370,28 @@ export function parseBlocks(src: string): Block[] {
         codeLines.push(lines[i]);
         i += 1;
       }
-      blocks.push({ type: 'code', lang, code: codeLines.join('\n'), closed });
+      // 29-b: rich fences bypass CodeBlock — mermaid diagrams and Chart.js
+      // configs render in the auto-height WebView (RichContentWebView).
+      const langLower = lang.toLowerCase();
+      const special =
+        langLower === 'mermaid'
+          ? ('mermaid' as const)
+          : langLower === 'chart' || langLower === 'chartjs'
+            ? ('chart' as const)
+            : undefined;
+      blocks.push({ type: 'code', lang, code: codeLines.join('\n'), closed, ...(special ? { special } : {}) });
       continue;
     }
 
     // ATX heading
     const heading = HEADING_RE.exec(line);
     if (heading) {
-      blocks.push({ type: 'heading', level: heading[1].length, spans: parseInline(heading[2]) });
+      const spans = parseInline(heading[2]);
+      blocks.push(
+        hasInlineMath(spans)
+          ? { type: 'heading', level: heading[1].length, spans, raw: heading[2] }
+          : { type: 'heading', level: heading[1].length, spans },
+      );
       i += 1;
       continue;
     }
@@ -330,6 +470,7 @@ export function parseBlocks(src: string): Block[] {
             itemText = t[2];
           }
           currentItem = { level, task, spans: parseInline(itemText) };
+          if (hasInlineMath(currentItem.spans)) currentItem.raw = itemText;
           items.push(currentItem);
           i += 1;
           continue;
@@ -366,6 +507,9 @@ export function parseBlocks(src: string): Block[] {
       if (
         BLANK_RE.test(cur) ||
         FENCE_RE.test(cur) ||
+        MATH_DOLLAR_OPEN_RE.test(cur) ||
+        MATH_BRACKET_OPEN_RE.test(cur) ||
+        MATH_BRACKET_SINGLE_RE.test(cur) ||
         HEADING_RE.test(cur) ||
         HR_RE.test(cur) ||
         QUOTE_RE.test(cur) ||
@@ -382,12 +526,42 @@ export function parseBlocks(src: string): Block[] {
       if (imgOnlyPara) {
         blocks.push({ type: 'image', url: imgOnlyPara[2], alt: imgOnlyPara[1] });
       } else {
-        blocks.push({ type: 'paragraph', spans: parseInline(paraText) });
+        const spans = parseInline(paraText);
+        // 29-b: paragraphs containing inline math keep their raw markdown so
+        // the renderer can hand the whole text to KaTeX auto-render.
+        blocks.push(hasInlineMath(spans) ? { type: 'paragraph', spans, raw: paraText } : { type: 'paragraph', spans });
       }
     }
   }
 
   return blocks;
+}
+
+/**
+ * Streaming helper (29-b): count `$$` outside code fences and, when the
+ * count is odd, append the missing closing `$$` so a still-open display-math
+ * block renders its partial content live instead of swallowing the rest of
+ * the stream. Fence-aware (mirrors parseBlocks fence semantics); escaped
+ * `\$\$` is skipped.
+ */
+export function closeDisplayMath(src: string): string {
+  const lines = src.split('\n');
+  let inFence = false;
+  let count = 0;
+  for (const line of lines) {
+    if (!inFence) {
+      if (FENCE_RE.test(line)) {
+        inFence = true;
+        continue;
+      }
+      for (let c = line.indexOf('$$'); c !== -1; c = line.indexOf('$$', c + 2)) {
+        if (line[c - 1] !== '\\') count += 1;
+      }
+    } else if (FENCE_CLOSE_RE.test(line)) {
+      inFence = false;
+    }
+  }
+  return count % 2 === 1 ? src + '\n$$' : src;
 }
 
 /**

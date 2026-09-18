@@ -189,7 +189,10 @@ function TextSegments({
 
 /** content_blocks pipeline — server-ordered segments (bundle p4 dispatch:
  *  reasoning → ThinkingCard, tool_calls → trace/chain renderer, text →
- *  markdown body). Anything unknown is skipped forward-compatibly. */
+ *  markdown body). Anything unknown is skipped forward-compatibly.
+ *  Consecutive reasoning blocks are chain-grouped into ONE ThinkingPanel
+ *  with rail steps (web thinking_chain_container grouping — one header,
+ *  contiguous 1px-rail rows; avoids a stack of separate headers). */
 function BlocksPipeline({
   blocks,
   isStreaming,
@@ -201,12 +204,31 @@ function BlocksPipeline({
   messageDone: boolean;
   onAskSubmit?: (text: string) => void;
 }) {
+  const groups = useMemo(() => {
+    type Group =
+      | { kind: 'reasoning'; steps: string[] }
+      | { kind: 'block'; block: ContentBlock; index: number };
+    const out: Group[] = [];
+    blocks.forEach((b, i) => {
+      if (b.type === 'reasoning' && typeof b.content === 'string' && b.content) {
+        const last = out[out.length - 1];
+        if (last && last.kind === 'reasoning') last.steps.push(b.content);
+        else out.push({ kind: 'reasoning', steps: [b.content] });
+        return;
+      }
+      out.push({ kind: 'block', block: b, index: i });
+    });
+    return out;
+  }, [blocks]);
+
   return (
     <>
-      {blocks.map((b, i) => {
-        if (b.type === 'reasoning' && typeof b.content === 'string' && b.content) {
-          return <ThinkingPanel key={`blk-${i}`} content={b.content} isStreaming={isStreaming} />;
+      {groups.map((g) => {
+        if (g.kind === 'reasoning') {
+          return <ThinkingPanel key={`chain-${g.steps[0].slice(0, 16)}-${g.steps.length}`} steps={g.steps} isStreaming={isStreaming} />;
         }
+        const b = g.block;
+        const i = g.index;
         if (isToolCallsBlock(b)) {
           return <ToolCallsGroup key={`blk-${i}`} block={b} messageDone={messageDone} onAskSubmit={onAskSubmit} />;
         }
