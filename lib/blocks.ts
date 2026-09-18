@@ -693,16 +693,24 @@ export function hasRenderableBlocks(m: Message): boolean {
 //    is a subagent"
 //
 // → a chain with reasoning AND tools is a SUBAGENT chain (header "Subagent
-// N working", N = 1-based serial among the message's subagent chains); a
-// tools-only run renders the same chain visual with its live tool label;
-// a reasoning-only run stays the z.ai ThoughtProcess panel.
+// N working"); a tools-only run renders the same chain visual with its live
+// tool label; a reasoning-only run stays the z.ai ThoughtProcess panel.
+//
+// Serialization (user's consecutiveness rule, round 33 — see the serial
+// pass at the end of groupChainSegments): N is the chain's 1-based serial
+// within its CONSECUTIVE agent swarm. Normal response text (or any visible
+// non-chain block) is a break point → the next swarm RESTARTS at Subagent 1
+// instead of continuing the old swarm's count. Each message also starts
+// fresh (no cross-message counter).
 
 export interface ChainGroup {
   kind: 'chain';
   parts: ContentBlock[];
   hasReasoning: boolean;
   hasTools: boolean;
-  /** 1-based serial among subagent chains of the message (null for the rest). */
+  /** 1-based serial within the chain's consecutive agent swarm — restarts
+   *  after every visible break (response text etc.), per message (null for
+   *  non-subagent chains). */
   subagentSerial: number | null;
 }
 
@@ -747,12 +755,39 @@ export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
   });
   flushRun();
 
-  // Subagent serials: reasoning+tools chains numbered in message order.
+  // Subagent serials — the user's consecutiveness rule (round 33):
+  //
+  //   "we serialize agents by consecutiveness connection … the normal text
+  //    is our break point — as we find something to separate
+  //    consecutiveness, we assume it as a different agent swarm, so we
+  //    restart the count instead of continuing from the old agent swarm"
+  //
+  // → the count is PER SWARM, not per message and not global: each message
+  // starts at Subagent 1 (fresh counter below — no cross-message state),
+  // consecutive subagent chains share one incrementing count, and any
+  // VISIBLE non-chain content breaks consecutiveness so the next swarm
+  // RESTARTS at 1. Breaks: real response text (non-whitespace), a
+  // reasoning-only ThoughtProcess panel, a tools-only row/chain. NOT
+  // breaks: blank/whitespace text blocks and unknown blocks that render
+  // nothing (groupChainSegments → 'other' → null) — invisible residue
+  // between two agent runs keeps them in the same swarm.
   let serial = 0;
   for (const g of out) {
-    if (g.kind === 'chain' && g.chain.hasReasoning && g.chain.hasTools) {
-      g.chain.subagentSerial = ++serial;
+    if (g.kind === 'chain') {
+      if (g.chain.hasReasoning && g.chain.hasTools) {
+        g.chain.subagentSerial = ++serial;
+      } else {
+        // Reasoning-only (ThoughtProcess panel) or tools-only (flat row /
+        // tool-label chain) — visible separator → next swarm restarts.
+        serial = 0;
+      }
+      continue;
     }
+    if (g.kind === 'text') {
+      const content = String(g.block.content ?? '');
+      if (content.trim().length > 0) serial = 0; // normal response text = break point
+    }
+    // 'other' groups render null → no visible separation → count continues.
   }
   return out;
 }
