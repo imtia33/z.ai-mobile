@@ -1,24 +1,22 @@
 /**
  * ChatHeader — top bar of the chat screen.
  * Menu button (left) + chat title + RIGHT cluster: workspace toggle (only
- * when showWorkspace) + user bar popup (UserMenu → Settings / Sign out).
+ * when showWorkspace).
  *
  * Per Amplify pattern: no back chevron, menu icon + title + </> workspace.
  *
- * User directives (round 8):
+ * User directives (round 8 + round 10):
  *   - NO bottom border (the old borderBottomWidth: 1 hairline is removed).
  *   - Compact height: 36px controls + 8px vertical padding ≈ 52px.
  *   - The workspace "</>" button renders ONLY when `showWorkspace` is true
  *     (agent mode with an existing chat) — the chat screen passes
  *     `showWorkspace={isAgentMode && !!chatId}`.
- *   - Settings moved out of the header into the user popup; the popup's
- *     Settings item calls onOpenSettings (the screen presents the sheet).
+ *   - The user bar was REMOVED from the header (round 10) — it lives in the
+ *     chat-history drawer's footer now (DrawerUserBar).
  */
 import React from 'react';
 import { View, Text, Pressable, useColorScheme } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-
-import { UserMenu } from '@/components/chat/UserMenu';
 
 interface Props {
   title: string;
@@ -26,8 +24,6 @@ interface Props {
   onWorkspacePress: () => void;
   /** The workspace "</>" button renders ONLY when true. */
   showWorkspace: boolean;
-  /** Opens the settings bottom sheet (via the user popup's Settings item). */
-  onOpenSettings: () => void;
   workspaceActive?: boolean;
 }
 
@@ -36,7 +32,6 @@ export function ChatHeader({
   onMenuPress,
   onWorkspacePress,
   showWorkspace,
-  onOpenSettings,
   workspaceActive,
 }: Props) {
   const colorScheme = useColorScheme();
@@ -72,7 +67,8 @@ export function ChatHeader({
         {title}
       </Text>
 
-      {/* RIGHT cluster — conditional workspace toggle + user bar popup */}
+      {/* RIGHT cluster — conditional workspace toggle (user bar moved to
+          the history drawer footer, round 10) */}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         {showWorkspace && (
           <Pressable
@@ -96,7 +92,6 @@ export function ChatHeader({
             </Text>
           </Pressable>
         )}
-        <UserMenu onOpenSettings={onOpenSettings} />
       </View>
     </View>
   );

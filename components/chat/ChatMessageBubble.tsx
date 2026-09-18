@@ -173,7 +173,9 @@ function AssistantMessageView({
   const hasThinking = typeof message.thinkingContent === 'string' && message.thinkingContent.length > 0;
   const hasStatuses = !!message.statusHistory && message.statusHistory.length > 0;
   const modelName = message.modelName || message.model || 'Assistant';
-  const errorContent = message.error?.content ?? (message.error?.code != null ? String(message.error.code) : null);
+  // Errors are toast-only (user directive, round 10): no error card is
+  // rendered in the chat — failures surface through toasts only. Historical
+  // messages that carry an error object simply show their content.
 
   return (
     <View style={styles.assistantRoot}>
@@ -194,25 +196,7 @@ function AssistantMessageView({
       {/* statusHistory → ToolInvocationGroup-style collapsible chips */}
       {hasStatuses && <StatusHistoryGroup statuses={message.statusHistory!} isStreaming={isStreaming} />}
 
-      {/* error state — ChatAlert form (bg depth-2 card, warning icon, details box) */}
-      {message.error && errorContent && (
-        <View style={[styles.errorCard, { backgroundColor: tokens.bgDepth2, borderColor: tokens.border }]}>
-          <View style={styles.errorIconBox}>
-            <MaterialCommunityIcons name="alert" size={20} color={tokens.iconError} />
-          </View>
-          <View style={styles.errorBody}>
-            <Text style={[styles.errorTitle, { color: tokens.textPrimary }]}>Error</Text>
-            {!!message.error.code && (
-              <Text style={[styles.errorCode, { color: tokens.textSecondary }]}>code: {String(message.error.code)}</Text>
-            )}
-            <View style={[styles.errorDetailBox, { backgroundColor: tokens.bgDepth3 }]}>
-              <Text style={[styles.errorDetailText, { color: tokens.textSecondary }]} numberOfLines={4}>
-                Error: {errorContent}
-              </Text>
-            </View>
-          </View>
-        </View>
-      )}
+      {/* (error card removed — errors are toast-only per user directive) */}
 
       {/* markdown body — Amplify Markdown.tsx typography via scss port */}
       {!!message.content && (
@@ -371,46 +355,6 @@ function makeStyles(tokens: ReturnType<typeof getAmplifyTokens>) {
     },
     pendingText: {
       fontSize: 14,
-    },
-    // ── error (ChatAlert.tsx) ──
-    errorCard: {
-      // rounded-lg border bg depth-2 p-4 mb-2, flex items-start
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      borderRadius: 8,
-      borderWidth: 1,
-      padding: 16,
-      marginBottom: 8,
-    },
-    errorIconBox: {
-      // flex-shrink-0 icon slot
-      width: 28,
-      alignItems: 'center',
-    },
-    errorBody: {
-      // ml-3 flex-1
-      flex: 1,
-      marginLeft: 12,
-    },
-    errorTitle: {
-      // text-sm font-medium textPrimary
-      fontSize: 14,
-      fontWeight: '500',
-    },
-    errorCode: {
-      fontSize: 12,
-      marginTop: 2,
-    },
-    errorDetailBox: {
-      // text-xs bg depth-3 rounded mt-4 (tightened to mt-2 on mobile)
-      borderRadius: 4,
-      paddingHorizontal: 8,
-      paddingVertical: 8,
-      marginTop: 8,
-    },
-    errorDetailText: {
-      fontSize: 12,
-      lineHeight: 17,
     },
     // ── sources ──
     sourceList: {

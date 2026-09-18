@@ -29,8 +29,6 @@ import {
   useColorScheme,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import { ScrollShadow } from 'heroui-native';
-import Svg, { Defs, Rect, Stop, LinearGradient as SvgLinearGradient } from 'react-native-svg';
 
 import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatInputBar, type ChatInputBarRef } from '@/components/chat/ChatInputBar';
@@ -53,49 +51,6 @@ import { uuidv4 } from '@/lib/uuid';
 import { DEFAULT_CONFIG, type ChatConfig } from '@/components/chat/ConfigSheet';
 import type { AttachSource } from '@/components/chat/AttachSheet';
 import type { Message } from '@/lib/types';
-
-/**
- * Pure-JS LinearGradient shim so HeroUI ScrollShadow works without the
- * native expo-linear-gradient package (would require a dev-client rebuild).
- * Built on react-native-svg (already installed as a heroui peer).
- */
-let gradientSeq = 0;
-function SvgLinearGradientShim({
-  colors, locations, start, end, style,
-}: {
-  colors?: string[];
-  locations?: number[];
-  start?: { x: number; y: number };
-  end?: { x: number; y: number };
-  style?: object;
-}) {
-  const idRef = useRef(`scroll-shadow-grad-${++gradientSeq}`);
-  const list = colors && colors.length > 0 ? colors : ['transparent', '#000'];
-  const last = locations ? locations[locations.length - 1] : 1;
-  return (
-    <Svg style={style} pointerEvents="none">
-      <Defs>
-        <SvgLinearGradient
-          id={idRef.current}
-          x1={start?.x ?? 0}
-          y1={start?.y ?? 0}
-          x2={end?.x ?? 0}
-          y2={end?.y ?? last}
-        >
-          {list.map((c, i) => (
-            <Stop
-              key={`${idRef.current}-${i}`}
-              offset={locations ? String(locations[i]) : `${i / Math.max(list.length - 1, 1)}`}
-              stopColor={c}
-              stopOpacity={1}
-            />
-          ))}
-        </SvgLinearGradient>
-      </Defs>
-      <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${idRef.current})`} />
-    </Svg>
-  );
-}
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -448,6 +403,33 @@ export default function ChatScreen() {
   }, [applyMessages]);
 
   /**
+   * Errors are TOAST-ONLY (user directive): the toast carries the failure —
+   * the chat never shows error cards or [Error: …] markers. Terminal
+   * failure of a turn:
+   *   - assistant bubble HAS content (stream died mid-answer) → keep the
+   *     partial answer as the visible outcome, mark done;
+   *   - assistant bubble is EMPTY → remove it entirely (and unlink it from
+   *     its user message's childrenIds) — the chat shows the user message
+   *     only; the toast carries the error.
+   */
+  const discardFailedAssistant = useCallback((assistantId: string) => {
+    applyMessages(prev => {
+      const target = prev.find(m => m.id === assistantId);
+      if (!target) return prev;
+      if (target.content.trim().length > 0) {
+        return prev.map(m => (m.id === assistantId ? { ...m, done: true } : m));
+      }
+      return prev
+        .filter(m => m.id !== assistantId)
+        .map(m =>
+          m.childrenIds.includes(assistantId)
+            ? { ...m, childrenIds: m.childrenIds.filter(c => c !== assistantId) }
+            : m,
+        );
+    });
+  }, [applyMessages]);
+
+  /**
    * Chat-title sync (R2 §5.4 web parity). The server generates the chat
    * title as a BACKGROUND task (background_tasks.title_generation) shortly
    * after the first turn — the chat:title SSE event is best-effort and can
@@ -677,11 +659,7 @@ export default function ChatScreen() {
             setCaptchaFullscreen(false);
             clearCaptchaFallback();
             showErrorToast(new Error(`${code}: ${message}`), 'Verification failed');
-            applyMessages(prev => prev.map(m =>
-              m.id === spec.assistantId
-                ? { ...m, done: true, error: { content: message } }
-                : m
-            ));
+            discardFailedAssistant(spec.assistantId);
             void persistTurn();
             return;
           }
@@ -704,21 +682,12 @@ export default function ChatScreen() {
           console.log('[chat-api] aborting stream after limit rollback');
           controller.abort();
         },
+        // Errors are toast-only (user directive): the toast carries the
+        // failure; the chat never shows error cards or [Error: …] markers.
         onError: (error) => {
           console.error('[chat] stream error:', error);
           showErrorToast(error, 'Stream error');
-          applyMessages(prev => prev.map(m => {
-            if (m.id !== spec.assistantId) return m;
-            // R3 §2.6: error is an OBJECT. Never persist an empty assistant
-            // message — always leave visible feedback content (review 4-a B1).
-            const marker = `[Error: ${error.message}]`;
-            return {
-              ...m,
-              content: m.content ? m.content + `\n\n${marker}` : marker,
-              done: true,
-              error: { content: error.message },
-            };
-          }));
+          discardFailedAssistant(spec.assistantId);
           setIsStreaming(false);
         },
       }, controller.signal, captchaVerifyParam);
@@ -734,22 +703,13 @@ export default function ChatScreen() {
     } catch (err) {
       console.error('[chat] stream failed:', err);
       showErrorToast(err, 'Failed to send message');
-      const marker = `[Error: ${err instanceof Error ? err.message : String(err)}]`;
-      applyMessages(prev => prev.map(m =>
-        m.id === spec.assistantId
-          ? {
-              ...m,
-              content: m.content ? m.content + `\n\n${marker}` : marker,
-              done: true,
-              error: { content: err instanceof Error ? err.message : String(err) },
-            }
-          : m
-      ));
+      discardFailedAssistant(spec.assistantId);
       setIsStreaming(false);
-      // Persist whatever we have — a failed turn must still survive a reload.
+      // Persist the surviving messages (partial answers stay; empty failures
+      // vanish — nothing error-marked is ever written).
       await persistTurn();
     }
-  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync]);
+  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant]);
 
   /** Captcha solved → reset the parked bubble and retry the SAME turn.
    * Idempotent: the captchaTurnRef null-check makes a duplicate solve (late
@@ -792,14 +752,15 @@ export default function ChatScreen() {
     captchaTurnRef.current = null;
     if (!spec) return;
     console.log('[chat] captcha dismissed — failing parked turn');
-    const message = 'Security verification cancelled.';
-    applyMessages(prev => prev.map(m =>
-      m.id === spec.assistantId
-        ? { ...m, done: true, error: { content: message } }
-        : m
-    ));
+    // Toast-only errors (user directive): no error bubble in the chat.
+    showToast({
+      variant: 'warning',
+      label: 'Verification cancelled',
+      description: 'Security verification was cancelled — your message was not answered.',
+    });
+    discardFailedAssistant(spec.assistantId);
     void persistTurn();
-  }, [applyMessages, persistTurn, clearCaptchaFallback]);
+  }, [persistTurn, clearCaptchaFallback, discardFailedAssistant]);
 
   /** SILENT RETRY (Task 16 / T4-stall fix): a late engine auto-pass mints
    * with NO waiter after the 15s park timeout — the engine hands the token
@@ -968,22 +929,12 @@ export default function ChatScreen() {
     } catch (err) {
       console.error('[chat] send error:', err);
       showErrorToast(err, 'Failed to send message');
-      const marker = `[Error: ${err instanceof Error ? err.message : String(err)}]`;
-      applyMessages(prev => prev.map(m =>
-        m.id === assistantId
-          ? {
-              ...m,
-              content: m.content ? m.content + `\n\n${marker}` : marker,
-              done: true,
-              error: { content: err instanceof Error ? err.message : String(err) },
-            }
-          : m
-      ));
+      discardFailedAssistant(assistantId);
       setIsStreaming(false);
-      // Persist whatever we have — a failed turn must still survive a reload.
+      // Persist the surviving messages — a failed turn must not break the chat.
       await persistTurn();
     }
-  }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream, parkTurnForCaptcha]);
+  }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream, parkTurnForCaptcha, discardFailedAssistant]);
 
   const handleStop = useCallback(() => {
     abortControllerRef.current?.abort();
@@ -1008,10 +959,13 @@ export default function ChatScreen() {
 
   return (
     <ScreenContainer>
-      {/* Keyboard avoidance (review 3-e V3 + user directive: the whole
-          composer rides the keyboard; Android adjustResize needs no behavior). */}
+      {/* Keyboard avoidance: the WHOLE composer must stay visible while
+          typing (user directive). Android SDK 57 runs edge-to-edge —
+          adjustResize never resizes the window, so the KAV must do the work:
+          'height' shrinks the column and the composer (now in normal flow)
+          rides up with the keyboard. iOS keeps the standard 'padding'. */}
       <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={{ flex: 1 }}
       >
       <ChatHeader
@@ -1022,12 +976,13 @@ export default function ChatScreen() {
         }}
         showWorkspace={isAgentMode && !!chatId}
         onWorkspacePress={() => router.push('/(chat)/workspace')}
-        onOpenSettings={() => settingsSheetRef.current?.present()}
       />
 
-      {/* Message list — wrapped in HeroUI ScrollShadow (user directive) */}
+      {/* Message list — plain FlatList. The old HeroUI ScrollShadow +
+          SVG-gradient shim rendered an OPAQUE dark band over the scrolled
+          content (user report: "black part when I scroll") — removed. */}
       {messages.length === 0 ? (
-        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40, paddingBottom: 120 }}>
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40, paddingBottom: 24 }}>
           <Text style={{ fontSize: 22, fontWeight: '700', color: isDark ? '#f5f5f7' : '#0a0a0c', textAlign: 'center', marginBottom: 8 }}>
             How can I help you today?
           </Text>
@@ -1036,36 +991,24 @@ export default function ChatScreen() {
           </Text>
         </View>
       ) : (
-        <View style={{ flex: 1 }}>
-          <ScrollShadow
-            size={40}
-            style={{ flex: 1 }}
-            LinearGradientComponent={SvgLinearGradientShim}
-          >
-            <FlatList
-              ref={listRef}
-              data={messages}
-              keyExtractor={(item) => item.id}
-              renderItem={renderMessage}
-              contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 16, paddingBottom: 130, flexGrow: 1 }}
-              onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
-              onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
-            />
-          </ScrollShadow>
-        </View>
+        <FlatList
+          ref={listRef}
+          data={messages}
+          keyExtractor={(item) => item.id}
+          renderItem={renderMessage}
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 16 }}
+          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
+          onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
+          keyboardShouldPersistTaps="handled"
+        />
       )}
 
-      {/* Composer — absolutely pinned a few px above the bottom edge
-          (user directive); inside the KAV so it rides the keyboard. */}
-      <View
-        pointerEvents="box-none"
-        style={{
-          position: 'absolute',
-          left: 0,
-          right: 0,
-          bottom: 6,
-        }}
-      >
+      {/* Composer — NORMAL FLOW at the column's end (was absolutely pinned
+          to the container bottom: absolute children ignore KAV padding and
+          stayed behind the keyboard). The "few px above the bottom edge"
+          look is kept via the wrapper's paddingBottom. */}
+      <View style={{ paddingBottom: 6 }}>
         <ChatInputBar
           ref={inputBarRef}
           onSend={handleSend}
@@ -1085,13 +1028,20 @@ export default function ChatScreen() {
       </KeyboardAvoidingView>
 
       {/* Chat history sidebar — Amplify ProjectSidebar port (build-6d/7-d),
-          filtered by the selected mode (user directive 7-d). */}
+          filtered by the selected mode (user directive 7-d). The user bar
+          lives in the drawer FOOTER now (moved from the header); opening
+          Settings closes the drawer first so the sheet presents above the
+          base screen. */}
       <ChatHistoryDrawer
         ref={historyDrawerRef}
         onOpenChat={handleOpenChat}
         onNewChat={handleNewChat}
         activeChatId={chatId ?? undefined}
         mode={isAgentMode ? 'agent' : 'chat'}
+        onOpenSettings={() => {
+          historyDrawerRef.current?.close();
+          setTimeout(() => settingsSheetRef.current?.present(), 280);
+        }}
       />
 
       {/* Settings — 70% bottom sheet (user directive: the /settings route is

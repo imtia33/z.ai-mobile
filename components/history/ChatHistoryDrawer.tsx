@@ -120,6 +120,7 @@ import { BrandLogo } from '@/components/BrandLogo';
 
 import { fetchChats, fetchPinnedChats, deleteChat, pinChat } from '@/lib/chat-api';
 import type { Chat, ChatSummary } from '@/lib/types';
+import { DrawerUserBar } from '@/components/history/DrawerUserBar';
 import { binDates, useChatSearchFilter, filterChats, withTimeRanges } from '@/lib/history';
 import { HistoryRow } from './HistoryRow';
 
@@ -147,6 +148,9 @@ interface ChatHistoryDrawerProps {
   activeChatId?: string;
   /** Conversation-mode filter (default 'chat'): 'agent' → type=agent chats. */
   mode?: HistoryMode;
+  /** Opens the settings sheet — the screen closes the drawer first, then
+   * presents the sheet (round 10: the user bar moved into this footer). */
+  onOpenSettings?: () => void;
 }
 
 /** Minimal row shape — both ChatSummary (L1) and Chat (L2) satisfy it. */
@@ -164,7 +168,7 @@ function computePanelWidth(windowWidth: number): number {
 }
 
 export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDrawerProps>(
-  ({ onOpenChat, onNewChat, activeChatId, mode: modeProp }, ref) => {
+  ({ onOpenChat, onNewChat, activeChatId, mode: modeProp, onOpenSettings }, ref) => {
     const colorScheme = useColorScheme();
     const isDark = colorScheme === 'dark';
 
@@ -710,9 +714,11 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                 />
               )}
 
-              {/* Footer: ThemeToggle omitted — the theme store is future work
-                  (review-4f / worklog Task 4f). The sidebar is dark-first, in
-                  step with the app's dark theme default. */}
+              {/* Footer — user bar (moved from the ChatHeader, round 10):
+                  avatar + name trigger → in-tree popup with Settings /
+                  Sign out (in-tree because heroui portals render at the app
+                  ROOT, below this drawer's RN Modal on Android). */}
+              <DrawerUserBar onOpenSettings={onOpenSettings ?? (() => {})} />
             </View>
           </Animated.View>
         </View>
