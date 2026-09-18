@@ -230,9 +230,17 @@ export interface SSECallbacks {
    * non-error chat:completion event AFTER error routing — the screen uses it
    * to feed the content-blocks accumulator (tool_call/tool_response phases,
    * content_blocks full-replace) so tool executions render live. Subagent-
-   * scoped events (scope:'subagent') are filtered by the consumer.
+   * scoped events (scope:'subagent') flow through too — the accumulator
+   * routes them to its per-task subagent store (round 38-b).
    */
   onCompletion?: (data: ChatCompletionData) => void;
+  /**
+   * Round 38-b: `subagent:record` payloads (web socket event / history — an
+   * OpenAI-style mini transcript {task_id, subagent_type, session:{messages}}
+   * per sub-agent task, web uz()). Fired for the raw event data; the screen
+   * feeds it to the accumulator's per-task subagent store.
+   */
+  onSubagentRecord?: (data: unknown) => void;
   onStatus: (status: MessageStatusHistory) => void;
   onSource: (source: MessageSource) => void;
   onTitle: (title: string) => void;
@@ -629,6 +637,13 @@ function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: () => 
     case 'chat:title': {
       const title = event.data as string;
       if (title) callbacks.onTitle(title);
+      break;
+    }
+
+    case 'subagent:record': {
+      // Round 38-b: per-task sub-agent transcript (web uz() input) → the
+      // accumulator's subagent store via the screen's callback.
+      if (event.data != null) callbacks.onSubagentRecord?.(event.data);
       break;
     }
 

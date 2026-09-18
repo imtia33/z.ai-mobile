@@ -42,6 +42,12 @@ export interface ToolCallItem {
     parsed_arguments?: unknown;
     [key: string]: unknown;
   };
+  /** Raw wire metadata of the call (tool_call_id / id / …). */
+  metadata?: Record<string, unknown>;
+  /** Round 38-b: the SUB-AGENT record(s) captured for this DELEGATE call
+   *  (web: sub_agent_messages keyed by the Task call's id). Injected by
+   *  BlockAccumulator.getBlocks() — see the subagent store below. */
+  sub_agents?: SubAgentRecord[];
 }
 
 /** results[] entries of a tool_calls block — paired with content[] BY INDEX. */
@@ -241,6 +247,201 @@ export function isDelegateCall(name: string, args?: Record<string, unknown>): bo
   if (/task|delegate|dispatch|agent/i.test(name)) return true;
   const t = args?.subagent_type;
   return typeof t === 'string' && t.length > 0;
+}
+
+// ─── Subagent records (round 38-b — "make them special case of tools.
+//     Each delegate is a subagent. Under a subagent multiple tools work.
+//     Figure that out how and what data is returned") ─────────────────────
+//
+// WEB EVIDENCE (zipdocs/z.ai/index-BjHUnlhR.js), the complete data model:
+//
+//  HOW SUB TOOLS LINK TO A DELEGATE:
+//    * The DELEGATE call's own id IS the task_id. The subagent card (u4e)
+//      reads `sub_agent_messages[data.metadata.id]` where data() IS the
+//      Task tool call — and `subagent:record` events store
+//      `sub_agent_messages[er.task_id]` (@2806138). One id, two views.
+//    * Every sub-agent activity arrives as a chat:completion event with
+//      `scope:"subagent"` (web Qr @2825485):
+//        { phase:'answer'|'thinking'|'tool_call'|'tool_response'|'done',
+//          task_id, agent_id, subagent_type, delta_name, delta_arguments,
+//          delta_content, status, metadata:{ sub_tool_call_id } }
+//      reduced PER TASK with a last-phase gate: phase change opens a new
+//      block/call, same phase appends to the last one (web's m()[task_id]
+//      block list + _()[sub_tool_call_id] call map).
+//
+//  WHAT DATA IS RETURNED:
+//    * Sub tool calls: their OWN id (metadata.sub_tool_call_id), name
+//      (delta_name), JSON arguments streamed via delta_arguments, and the
+//      result streamed via tool_response deltas (delta_content) with a
+//      final status — i.e. the sub's tools stream EXACTLY like main-stream
+//      tools, just on the subagent scope.
+//    * The sub's transcript: answer deltas → text blocks, thinking deltas
+//      → think blocks. The web card renders ONLY the tool_calls of that
+//      list (TodoWrite/TodoRead filtered out) + stats (y5e/MW classifier:
+//      writeFile/readFile/webSearch/command → "Explored N files · N
+//      searches · Wrote N files · Ran N commands"), and shows a live
+//      last-call row with a spinner while the sub runs (D5e).
+//    * The DELEGATE call's own tool_response (main stream) result.content
+//      is the sub-agent's FINAL REPORT.
+//    * History/socket payload `subagent:record`: an OpenAI-style mini
+//      transcript { task_id, subagent_type, parent_message_id,
+//      session:{id,task_id,phase,messages:[assistant(think|text|tool_calls)
+//      + tool results]} } — web uz() @2535584 converts it to the same
+//      {sub_agent_messages, tool_call_map} shape.
+
+export interface SubAgentToolCall {
+  /** metadata.sub_tool_call_id from the stream (own id, distinct from the
+   *  delegate's id). */
+  id: string;
+  name: string;
+  /** Accumulated delta_arguments JSON string. */
+  arguments: string;
+  parsed_arguments: Record<string, unknown>;
+  /** Accumulated tool_response delta_content (the tool's output). */
+  result: string;
+  /** Final status from the closing tool_response event. */
+  status?: string;
+  metadata?: Record<string, unknown>;
+}
+
+export type SubAgentBlock =
+  | { type: 'think'; think: string }
+  | { type: 'text'; content: string }
+  | { type: 'tool_call'; id: string; name: string };
+
+export interface SubAgentRecord {
+  /** == the DELEGATE tool call's id (web keys sub_agent_messages by it). */
+  taskId: string;
+  agentId?: string;
+  subagentType?: string;
+  /** The sub's transcript blocks in arrival order (web Qr per-task list). */
+  blocks: SubAgentBlock[];
+  /** Resolved sub tool calls (web tool_call_map). */
+  toolCalls: SubAgentToolCall[];
+  /** The stream sent phase:'done' for this task. */
+  done: boolean;
+}
+
+/** y5e/MW classifier (web x5e map @1229xxx) — sub tool name → stat bucket.
+ *  Unknown names fall to 'command' (web MW: `CW.get(t) ?? "command"`). */
+const SUB_TOOL_CLASS: Record<'writeFile' | 'readFile' | 'webSearch', string[]> = {
+  writeFile: ['apply_edits', 'Edit', 'MultiEdit', 'Write', 'TodoWrite', 'create_slide', 'add_slide', 'update_slide', 'remove_slides', 'update_page', 'insert_page', 'remove_page', 'remove_pages', 'zai_generate_web_html', 'zai_generate_slide_html', 'zai_generate_web_outline', 'zai_generate_outline_ppt'],
+  readFile: ['Read', 'TodoRead', 'Glob', 'Grep', 'LS', 'visit_page', 'find_on_page_ctrl_f', 'find', 'find_next', 'page_up', 'page_down', 'click', 'go_back', 'open_url', 'open', 'WebFetch', 'zai_read_webpage', 'zai_load_image_from_url', 'zai_dr_open_url_mm', 'zai_dr_visit_img'],
+  webSearch: ['search', 'web_search', 'search_images', 'search_image', 'image_search_with_image', 'image_zoom_in_search_tool', 'text_search_with_image', 'search_products_with_image', 'compare_price', 'zai_search_web_text', 'zai_search_web_by_image', 'zai_search_similar_images', 'zai_search_web_images', 'zai_search_scholar', 'zai_dr_search', 'zai_dr_images_search', 'zai_dr_images_lens'],
+};
+
+const SUB_TOOL_CLASS_MAP = new Map<string, 'writeFile' | 'readFile' | 'webSearch'>();
+for (const [bucket, names] of Object.entries(SUB_TOOL_CLASS)) {
+  for (const n of names) SUB_TOOL_CLASS_MAP.set(n, bucket as 'writeFile' | 'readFile' | 'webSearch');
+}
+
+export type SubToolStatBucket = 'writeFile' | 'readFile' | 'webSearch' | 'command';
+
+export function classifySubTool(name: string): SubToolStatBucket {
+  return SUB_TOOL_CLASS_MAP.get(name) ?? 'command';
+}
+
+export interface SubToolStats {
+  writeFile: number;
+  readFile: number;
+  webSearch: number;
+  command: number;
+}
+
+/** Web y5e: per-bucket counts over the sub's tool names. */
+export function subAgentStats(names: string[]): SubToolStats {
+  const stats: SubToolStats = { writeFile: 0, readFile: 0, webSearch: 0, command: 0 };
+  for (const n of names) stats[classifySubTool(n)] += 1;
+  return stats;
+}
+
+/** Web D5e header — "Explored N files · N searches · Wrote N files ·
+ *  Ran N commands" (buckets with 0 are omitted). */
+export function formatSubAgentStats(stats: SubToolStats): string {
+  const parts: string[] = [];
+  if (stats.readFile > 0) parts.push(`Explored ${stats.readFile} file${stats.readFile === 1 ? '' : 's'}`);
+  if (stats.webSearch > 0) parts.push(`${stats.webSearch} search${stats.webSearch === 1 ? '' : 'es'}`);
+  if (stats.writeFile > 0) parts.push(`Wrote ${stats.writeFile} file${stats.writeFile === 1 ? '' : 's'}`);
+  if (stats.command > 0) parts.push(`Ran ${stats.command} command${stats.command === 1 ? '' : 's'}`);
+  return parts.join(' · ');
+}
+
+/** The sub tool list the web renders (u4e filter: tool_call entries only,
+ *  TodoWrite/TodoRead excluded). */
+export function displayableSubToolCalls(rec: SubAgentRecord | undefined | null): SubAgentToolCall[] {
+  if (!rec) return [];
+  return rec.toolCalls.filter((c) => c.name !== 'TodoWrite' && c.name !== 'TodoRead');
+}
+
+/** `subagent:record` payload shape (history + socket — web uz() input). */
+export interface SubagentRecordPayload {
+  task_id?: string;
+  id?: string;
+  subagent_type?: string;
+  parent_message_id?: string;
+  messages?: Array<Record<string, unknown>>;
+  session?: {
+    id?: string;
+    task_id?: string;
+    phase?: string;
+    messages?: Array<Record<string, unknown>>;
+  } | null;
+  [key: string]: unknown;
+}
+
+/** Port of the web's uz(@2535584): an OpenAI-style mini transcript →
+ *  SubAgentRecord. assistant messages: tool_calls first (each becomes a
+ *  call + block), then content (<think… → think block, else text).
+ *  tool messages: the result lands on the matching call by tool_call_id. */
+export function parseSubagentRecord(record: SubagentRecordPayload): SubAgentRecord | null {
+  const taskId = typeof record?.task_id === 'string' ? record.task_id : '';
+  if (!taskId) return null;
+  const rec: SubAgentRecord = {
+    taskId,
+    subagentType: typeof record.subagent_type === 'string' ? record.subagent_type : undefined,
+    blocks: [],
+    toolCalls: [],
+    done: true, // a record is a finished transcript
+  };
+  const msgs = Array.isArray(record.messages)
+    ? record.messages
+    : Array.isArray(record.session?.messages)
+      ? (record.session?.messages as Array<Record<string, unknown>>)
+      : [];
+  for (const u of msgs) {
+    if (!u || typeof u !== 'object') continue;
+    const role = u.role;
+    if (role === 'assistant') {
+      const calls = u.tool_calls;
+      if (Array.isArray(calls)) {
+        for (const c of calls) {
+          const id = String((c as { id?: unknown })?.id ?? '');
+          const fn = (c as { function?: { name?: unknown; arguments?: unknown } })?.function;
+          const name = String(fn?.name ?? '');
+          const args = typeof fn?.arguments === 'string' ? fn.arguments : '';
+          if (!id || !name) continue;
+          rec.toolCalls.push({ id, name, arguments: args, parsed_arguments: safeJsonParse(args, {}), result: '' });
+          rec.blocks.push({ type: 'tool_call', id, name });
+        }
+      }
+      const content = u.content;
+      if (typeof content === 'string' && content) {
+        if (content.startsWith('<think')) {
+          rec.blocks.push({ type: 'think', think: content.replace(/^<think>|<\/think>$/g, '') });
+        } else {
+          rec.blocks.push({ type: 'text', content });
+        }
+      }
+    } else if (role === 'tool') {
+      const id = String(u.tool_call_id ?? '');
+      const call = rec.toolCalls.find((c) => c.id === id);
+      if (call) {
+        if (typeof u.content === 'string') call.result = u.content;
+        if (u.metadata && typeof u.metadata === 'object') call.metadata = u.metadata as Record<string, unknown>;
+      }
+    }
+  }
+  return rec;
 }
 
 /** Human label for a call — mirrors the web's getDisplayValue chain
@@ -490,13 +691,20 @@ function parseLegacySegmentsUncached(content: string): LegacySegment[] {
 // ─── Live stream accumulator (port of the web's `jr` reducer) ────────────
 
 export interface BlockAccumulator {
-  /** Apply one chat:completion payload (subagent-scoped events must be
-   *  filtered by the caller — they build per-task stores on the web). */
+  /** Apply one chat:completion payload. Subagent-scoped events (scope:
+   *  'subagent') are routed to the per-task store internally — they never
+   *  touch the main-stream block list (round 38-b). */
   push(data: ChatCompletionData): void;
+  /** Apply one `subagent:record` payload (history/socket mini transcript
+   *  — web uz()). Merges into the per-task store; live captures win. */
+  pushRecord(record: SubagentRecordPayload | unknown): void;
   /** Migration for a mid-stream blocks-mode engage: existing plain-string
    *  answer/thinking deltas become blocks so nothing is lost. */
   seedLegacy(text: string, thinking: string): void;
+  /** Snapshot with delegate calls decorated (call.sub_agents). */
   getBlocks(): ContentBlock[];
+  /** The per-task subagent store (web sub_agent_messages). */
+  getSubAgents(): SubAgentRecord[];
   getText(): string;
   getThinking(): string;
   getPhase(): string;
@@ -548,6 +756,9 @@ export function createBlockAccumulator(): BlockAccumulator {
   let blocks: ContentBlock[] = [];
   let phase = ''; // client-tracked chatPhase (web module var Re)
   let seeded = false;
+  // Round 38-b: the per-task subagent store (web m()/_()/dc stores).
+  const subAgents = new Map<string, SubAgentRecord>();
+  const subPhase = new Map<string, string>();
 
   function lastToolCalls(): ToolCallsBlock | undefined {
     for (let i = blocks.length - 1; i >= 0; i -= 1) {
@@ -556,7 +767,175 @@ export function createBlockAccumulator(): BlockAccumulator {
     return undefined;
   }
 
+  // The web Qr reducer (@2825485) — per-task, last-phase-gated.
+  function pushSubagent(data: ChatCompletionData): void {
+    const taskId = typeof data?.task_id === 'string' ? data.task_id : '';
+    const p = (data?.phase ?? '') as string;
+    if (!taskId || !p) return;
+    let rec = subAgents.get(taskId);
+    if (!rec) {
+      rec = {
+        taskId,
+        agentId: typeof data.agent_id === 'string' ? data.agent_id : undefined,
+        subagentType: typeof data.subagent_type === 'string' ? data.subagent_type : undefined,
+        blocks: [],
+        toolCalls: [],
+        done: false,
+      };
+      // Seed the type from the DELEGATE call's parsed arguments when the
+      // envelope omits it (web u4e reads metadata.parsed_arguments
+      // .subagent_type off the call) — exact id match only.
+      if (rec.subagentType === undefined) {
+        for (let i = blocks.length - 1; i >= 0; i -= 1) {
+          const b = blocks[i];
+          if (!isToolCallsBlock(b)) continue;
+          const call = b.content.find((c) => c?.id === taskId);
+          if (call) {
+            const t = parseArgs(call).subagent_type;
+            if (typeof t === 'string' && t) rec.subagentType = t;
+            break;
+          }
+        }
+      }
+      subAgents.set(taskId, rec);
+    }
+    if (rec.subagentType === undefined && typeof data.subagent_type === 'string') {
+      rec.subagentType = data.subagent_type;
+    }
+    const meta = (data.metadata ?? {}) as Record<string, unknown>;
+    const subCallId = typeof meta.sub_tool_call_id === 'string' ? meta.sub_tool_call_id : '';
+    const delta = typeof data.delta_content === 'string' ? data.delta_content : '';
+    const findCall = (id: string) => rec!.toolCalls.find((c) => c.id === id);
+    const startCall = (id: string, name: string) => {
+      const args = typeof data.delta_arguments === 'string' ? data.delta_arguments : '';
+      rec!.toolCalls.push({
+        id,
+        name,
+        arguments: args,
+        parsed_arguments: safeJsonParse<Record<string, unknown>>(args, {}),
+        result: '',
+      });
+      rec!.blocks.push({ type: 'tool_call', id, name });
+    };
+    const applyResponse = (call: SubAgentToolCall | undefined) => {
+      if (!call) return;
+      if (delta) call.result += delta;
+      if (typeof data.status === 'string') call.status = data.status;
+      call.metadata = meta;
+    };
+    const lastBlock = lastOf(rec.blocks);
+
+    if (subPhase.get(taskId) !== p) {
+      // Phase CHANGE → open a new block / call (web if-branch).
+      subPhase.set(taskId, p);
+      if (p === 'answer') {
+        rec.blocks.push({ type: 'text', content: delta });
+      } else if (p === 'thinking') {
+        rec.blocks.push({ type: 'think', think: delta });
+      } else if (p === 'tool_call') {
+        if (data.delta_name && subCallId) startCall(subCallId, data.delta_name);
+      } else if (p === 'tool_response') {
+        applyResponse(subCallId ? findCall(subCallId) : undefined);
+      } else if (p === 'done') {
+        rec.done = true;
+      }
+      return;
+    }
+
+    // SAME phase → append to the last block / call (web else-branch).
+    if (p === 'answer' && lastBlock?.type === 'text') {
+      lastBlock.content += delta;
+    } else if (p === 'thinking' && lastBlock?.type === 'think') {
+      lastBlock.think += delta;
+    } else if (p === 'tool_call') {
+      if (data.delta_name && subCallId) {
+        startCall(subCallId, data.delta_name); // sibling call, same span
+      } else if (lastBlock?.type === 'tool_call') {
+        const call = findCall(lastBlock.id);
+        if (call && typeof data.delta_arguments === 'string' && data.delta_arguments) {
+          call.arguments += data.delta_arguments;
+          call.parsed_arguments = safeJsonParse<Record<string, unknown>>(call.arguments, {});
+        }
+      }
+    } else if (p === 'tool_response') {
+      const call = subCallId
+        ? findCall(subCallId)
+        : lastBlock?.type === 'tool_call'
+          ? findCall(lastBlock.id)
+          : undefined;
+      applyResponse(call);
+    }
+  }
+
+  function pushRecord(record: SubagentRecordPayload | unknown): void {
+    const rec = parseSubagentRecord(record as SubagentRecordPayload);
+    if (!rec) return;
+    const existing = subAgents.get(rec.taskId);
+    if (!existing) {
+      subAgents.set(rec.taskId, rec);
+      return;
+    }
+    // Live capture wins; the record fills results the live stream missed.
+    for (const c of rec.toolCalls) {
+      const live = existing.toolCalls.find((x) => x.id === c.id);
+      if (live && !live.result && c.result) {
+        live.result = c.result;
+        live.status = live.status ?? 'completed';
+      }
+    }
+  }
+
+  /** getBlocks decoration: attach the per-task record(s) to their DELEGATE
+   *  call (sub_agents). Matching: call.id / metadata.tool_call_id /
+   *  metadata.id === task_id (web card key: data.metadata.id); if NO call
+   *  matched and the message has exactly one delegate, attach there — the
+   *  common single-Task turn. The web card reads subagent_type from the
+   *  CALL's parsed_arguments (u4e: metadata.parsed_arguments.subagent_type)
+   *  — records captured without an envelope type get filled from it. */
+  function decorateSubAgents(out: ContentBlock[]): ContentBlock[] {
+    if (subAgents.size === 0) return out;
+    let fallback: ToolCallItem | null = null;
+    let delegateCount = 0;
+    let matched = false;
+    for (const b of out) {
+      if (!isToolCallsBlock(b)) continue;
+      for (const c of b.content) {
+        if (!isDelegateCall(c?.function?.name ?? '', parseArgs(c))) continue;
+        delegateCount += 1;
+        const meta = c.metadata ?? {};
+        const ids = [c.id, meta.tool_call_id, meta.id]
+          .filter((v): v is string => typeof v === 'string' && v.length > 0);
+        const recs = [...subAgents.values()].filter((r) => ids.includes(r.taskId));
+        if (recs.length > 0) {
+          const argType = parseArgs(c).subagent_type;
+          if (typeof argType === 'string' && argType) {
+            for (const r of recs) r.subagentType ??= argType;
+          }
+          c.sub_agents = recs;
+          matched = true;
+        } else if (!fallback) {
+          fallback = c;
+        }
+      }
+    }
+    if (!matched && delegateCount === 1 && fallback) {
+      const argType = parseArgs(fallback).subagent_type;
+      const recs = [...subAgents.values()];
+      if (typeof argType === 'string' && argType) {
+        for (const r of recs) r.subagentType ??= argType;
+      }
+      fallback.sub_agents = recs;
+    }
+    return out;
+  }
+
   function push(data: ChatCompletionData): void {
+    // Round 38-b: subagent-scoped events build the per-task store (web Qr)
+    // — they NEVER touch the main-stream block list.
+    if (data?.scope === 'subagent') {
+      pushSubagent(data);
+      return;
+    }
     const p = (data?.phase ?? '') as string;
 
     // Full replace — the server periodically sends the authoritative
@@ -594,29 +973,41 @@ export function createBlockAccumulator(): BlockAccumulator {
     }
 
     if (phaseChanged) {
+      // Web jr is EXCLUSIVE: the phase-change event CREATES the block with
+      // its first content and never falls through to the append branch.
+      // (Our old fall-through DUPLICATED the first tool call of every block
+      // — found by the round-38-b decoration tests: the same delegate call
+      // appeared twice, inflating delegateCount and killing the fallback.)
       if (p === 'answer') {
-        blocks.push({ type: 'text', content: '' } as TextBlock);
+        blocks.push({ type: 'text', content: data.delta_content ?? '' } as TextBlock);
       } else if (p === 'thinking') {
-        blocks.push({ type: 'reasoning', content: '' } as ReasoningBlock);
+        blocks.push({ type: 'reasoning', content: data.delta_content ?? '' } as ReasoningBlock);
       } else if (p === 'tool_call') {
         const meta = (data.metadata ?? {}) as Record<string, unknown>;
         blocks.push({
           type: 'tool_calls',
-          content: [
-            {
-              id: typeof meta.tool_call_id === 'string' ? meta.tool_call_id : undefined,
-              type: 'function',
-              function: {
-                name: data.delta_name ?? '',
-                arguments: data.delta_arguments ?? '',
-                parsed_arguments: safeJsonParse(data.delta_arguments, {}),
-              },
-            },
-          ],
+          // A phase-change event WITHOUT delta_name creates an EMPTY block —
+          // the named call arrives on a same-phase event (prevents a nameless
+          // "Working…" stub row from rendering).
+          content: data.delta_name
+            ? [
+                {
+                  id: typeof meta.tool_call_id === 'string' ? meta.tool_call_id : undefined,
+                  type: 'function',
+                  function: {
+                    name: data.delta_name,
+                    arguments: data.delta_arguments ?? '',
+                    parsed_arguments: safeJsonParse(data.delta_arguments, {}),
+                  },
+                  ...(Object.keys(meta).length > 0 ? { metadata: meta } : {}),
+                },
+              ]
+            : [],
           results: [],
         } as ToolCallsBlock);
       }
       phase = p;
+      return;
     }
 
     const last = lastOf(blocks);
@@ -635,6 +1026,7 @@ export function createBlockAccumulator(): BlockAccumulator {
             arguments: data.delta_arguments ?? '',
             parsed_arguments: safeJsonParse(data.delta_arguments, {}),
           },
+          ...(Object.keys(meta).length > 0 ? { metadata: meta } : {}),
         });
       } else {
         const item = lastOf(last.content);
@@ -648,13 +1040,20 @@ export function createBlockAccumulator(): BlockAccumulator {
 
   return {
     push,
+    pushRecord,
     seedLegacy(text: string, thinking: string) {
       if (seeded || blocks.length > 0) return;
       seeded = true;
       if (thinking) blocks.push({ type: 'reasoning', content: thinking } as ReasoningBlock);
       if (text) blocks.push({ type: 'text', content: text } as TextBlock);
     },
-    getBlocks: () => snapshot(blocks),
+    getBlocks: () => decorateSubAgents(snapshot(blocks)),
+    getSubAgents: () =>
+      [...subAgents.values()].map((r) => ({
+        ...r,
+        blocks: [...r.blocks],
+        toolCalls: r.toolCalls.map((c) => ({ ...c })),
+      })),
     getText: () =>
       blocks
         .filter((b): b is TextBlock => b.type === 'text' && typeof b.content === 'string')

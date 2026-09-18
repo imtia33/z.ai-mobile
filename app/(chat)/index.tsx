@@ -984,8 +984,11 @@ export default function ChatScreen() {
           const p = data?.phase ?? '';
           const isBlockEvent =
             Array.isArray(data?.content_blocks) || p === 'tool_call' || p === 'tool_response';
-          if (!isBlockEvent) return; // answer/thinking deltas → onToken above
-          if (data?.scope === 'subagent') return; // per-task store — v1 skips
+          // Round 38-b: subagent-scoped events of ANY phase feed the per-task
+          // store (web Qr) — the accumulator routes them, the main block list
+          // is never touched. Everything else keeps the legacy gate.
+          const isSubagentScope = data?.scope === 'subagent';
+          if (!isBlockEvent && !isSubagentScope) return; // answer/thinking deltas → onToken above
           if (!blockAccumulatorRef.current) blockAccumulatorRef.current = createBlockAccumulator();
           if (!blocksModeRef.current) {
             blocksModeRef.current = true;
@@ -995,6 +998,14 @@ export default function ChatScreen() {
             blockAccumulatorRef.current.seedLegacy(cur?.content ?? '', cur?.thinkingContent ?? '');
           }
           blockAccumulatorRef.current.push(data);
+          syncBlocks();
+        },
+        onSubagentRecord: (data) => {
+          // Round 38-b: subagent:record mini transcript (web uz() input) →
+          // the accumulator's per-task subagent store; the delegate call
+          // picks it up via getBlocks() decoration.
+          if (!blockAccumulatorRef.current) blockAccumulatorRef.current = createBlockAccumulator();
+          blockAccumulatorRef.current.pushRecord(data);
           syncBlocks();
         },
         onStatus: (status) => {

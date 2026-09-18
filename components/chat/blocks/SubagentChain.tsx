@@ -30,6 +30,12 @@
  *     web parity parsed_arguments.subagent_type). Chains without one use
  *     the active tool's doing-label / "Used N tools"; reasoning steps ride
  *     along inside the accordion either way.
+ *   - Round 38-b DELEGATE ROWS (user: "Make them special case of tools.
+ *     Each delegate is a subagent. Under a subagent multiple tools work"):
+ *     a delegate call inside the chain renders DelegateBody — dispatch
+ *     label + sub stats + the NESTED sub tool trace (web Oo.Task.view =
+ *     u4e / D5e; sub records stream on scope:'subagent' keyed by the
+ *     delegate call's id — lib/blocks.ts subagent store).
  *   - Tools-only chains link consecutive tools with the same visual; header
  *     = the active tool's doing-label ("Searching the web") / "Used N tools".
  *   - Every tool row is PRESSABLE → HeroUI v3 modal with the call contents.
@@ -49,6 +55,7 @@ import {
   extractTodoSnapshot,
   getToolMeta,
   isCallLoading,
+  isDelegateCall,
   isToolCallsBlock,
   parseArgs,
   resultAt,
@@ -59,6 +66,7 @@ import { getAmplifyTokens } from '../markdown/amplifyTokens';
 import { Shimmer } from '../markdown/ThinkingPanel';
 import { ToolStatusGlyph } from './ToolCallCard';
 import { AskUserQuestionCard } from './AskUserQuestionCard';
+import { DelegateBody } from './DelegateRow';
 import { TodoListCard } from './TodoListCard';
 import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
 
@@ -278,6 +286,11 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
               const isError = result?.status === 'error';
               const label = name ? describeToolCall(name, args) : 'Working…';
               const todos = name === 'TodoWrite' ? extractTodoSnapshot(args) : null;
+              // Round 38-b: a DELEGATE call is a SPECIAL CASE of a tool —
+              // the subagent row (web Oo.Task.view = u4e): dispatch label,
+              // sub stats, nested sub tool trace. Everything else keeps the
+              // generic row.
+              const isDelegate = isDelegateCall(name, args);
               return (
                 <Pressable
                   key={step.key}
@@ -305,10 +318,23 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                     />
                   </View>
                   <View style={styles.toolBody}>
-                    <Text style={[styles.toolLabel, { color: tokens.textSecondary }]} numberOfLines={1}>
-                      {label}
-                    </Text>
-                    {todos && <TodoListCard todos={todos} />}
+                    {isDelegate ? (
+                      <DelegateBody
+                        call={call}
+                        block={step.block}
+                        index={step.index}
+                        messageDone={messageDone}
+                        textSecondary={tokens.textSecondary}
+                        border={tokens.border}
+                      />
+                    ) : (
+                      <>
+                        <Text style={[styles.toolLabel, { color: tokens.textSecondary }]} numberOfLines={1}>
+                          {label}
+                        </Text>
+                        {todos && <TodoListCard todos={todos} />}
+                      </>
+                    )}
                   </View>
                   <View style={styles.glyph}>
                     <ToolStatusGlyph loading={loading} status={result?.status} />

@@ -23,6 +23,7 @@ import {
   extractAskUserQuestions,
   extractTodoSnapshot,
   isCallLoading,
+  isDelegateCall,
   parseArgs,
   resultAt,
   toolGroupStats,
@@ -30,6 +31,7 @@ import {
 } from '@/lib/blocks';
 import { ToolIconChip, ToolInlineLabel, ToolStatusGlyph } from './ToolCallCard';
 import { AskUserQuestionCard } from './AskUserQuestionCard';
+import { DelegateBody } from './DelegateRow';
 import { TodoListCard } from './TodoListCard';
 import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
 
@@ -139,6 +141,9 @@ const ToolCallRow = memo(function ToolCallRow({
   const label = name ? describeToolCall(name, args) : 'Working…';
   const errorText = result?.status === 'error' && typeof result?.content === 'string' ? result.content : '';
   const todos = name === 'TodoWrite' ? extractTodoSnapshot(args) : null;
+  // Round 38-b: a DELEGATE call is a SPECIAL CASE of a tool — subagent row
+  // (dispatch label + sub stats + nested sub tool trace, web Oo.Task.view).
+  const isDelegate = isDelegateCall(name, args);
 
   return (
     <Pressable
@@ -161,8 +166,21 @@ const ToolCallRow = memo(function ToolCallRow({
           {!isLast && <View style={[styles.railLine, { backgroundColor: separator }]} />}
         </View>
         <View style={styles.bodyCol}>
-          <ToolInlineLabel text={label} style={[styles.rowLabel, { color: muted }]} />
-          {todos && <TodoListCard todos={todos} />}
+          {isDelegate ? (
+            <DelegateBody
+              call={call}
+              block={block}
+              index={index}
+              messageDone={messageDone}
+              textSecondary={muted}
+              border={separator}
+            />
+          ) : (
+            <>
+              <ToolInlineLabel text={label} style={[styles.rowLabel, { color: muted }]} />
+              {todos && <TodoListCard todos={todos} />}
+            </>
+          )}
           {!!errorText && <ErrorLine text={errorText} />}
         </View>
         <ToolStatusGlyph loading={loading} status={result?.status} />
