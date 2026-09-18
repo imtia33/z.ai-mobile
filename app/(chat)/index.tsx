@@ -170,7 +170,37 @@ export default function ChatScreen() {
         }
       }
       let list: Message[] = [];
-      let cur: string | null = cd.currentId ?? cd.messages?.[cd.messages.length - 1]?.id ?? null;
+      // Leaf pointer — the web walks from chat.history.currentId (INNER
+      // history object, bundle Kr: `const is = Xa.history.currentId`), which
+      // is the only reliably-set pointer on v2 records (ChatData.currentId
+      // can be null there → our previous walk never started → 0 messages
+      // even with a successful batch). Fallbacks: outer currentId, last
+      // inline message, then the merged map's chain leaf (the entry no other
+      // entry references as parent) so a missing/foreign pointer still opens
+      // the newest branch.
+      let cur: string | null =
+        cd.history?.currentId ??
+        cd.currentId ??
+        cd.messages?.[cd.messages.length - 1]?.id ??
+        null;
+      if ((!cur || !map[cur]) && Object.keys(map).length > 0) {
+        const idSet = new Set(Object.keys(map));
+        const referenced = new Set(
+          Object.values(map)
+            .map(m => m.parentId)
+            .filter((p): p is string => typeof p === 'string' && idSet.has(p)),
+        );
+        const leaves = Object.keys(map).filter(mid => !referenced.has(mid));
+        if (!cur || !map[cur]) cur = leaves.at(-1) ?? cur;
+        console.log(
+          `[chat] leaf fallback: pointer=${cd.currentId}/${cd.history?.currentId} → ${cur} (leaves: ${leaves.length})`,
+        );
+      }
+      // One-shot record-shape diagnostic (device triage if a chat still opens
+      // empty): pointer fields + stub/inline/batch counts + storage version.
+      console.log(
+        `[chat] record shape: v=${chat.message_version} currentId=${cd.currentId} history.currentId=${cd.history?.currentId} inline=${cd.messages?.length ?? 0} stubs=${stubIds.length} batched=${batched} merged=${Object.keys(map).length}`,
+      );
       if (cur && map[cur]) {
         const chain: Message[] = [];
         while (cur && map[cur]) {
