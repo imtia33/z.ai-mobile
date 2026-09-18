@@ -216,6 +216,10 @@ export default function ChatScreen() {
   // Serialized via persistChainRef (review 4-a B3): two concurrent full-
   // replace writes could otherwise land out of order and wipe the newest turn.
   const persistChainRef = useRef<Promise<void>>(Promise.resolve());
+  // FIX D: fire the GET /api/v1/chats/{id} ownership probe exactly once —
+  // after the FIRST updateChat 401 — to distinguish chat-record ownership
+  // divergence from an endpoint-level gate (see TODO in persistTurn).
+  const updateChatProbeDoneRef = useRef(false);
   const persistTurn = useCallback(async () => {
     const run = async () => {
       const activeChatId = chatIdRef.current;
@@ -253,6 +257,28 @@ export default function ChatScreen() {
           `[chat] updateChat failed: status ${String(status ?? 'unknown')} body ${bodyText.slice(0, 200)}` +
             ` (${e instanceof Error ? e.message : String(e)})`,
         );
+        // FIX D (updateChat 401): request construction of createChat (200) vs
+        // updateChat (401) is identical in lib/api.ts request() — same
+        // CHAT_BASE, method POST, auth:true ⇒ same Bearer token from the same
+        // getToken(), same Content-Type; only the path differs (/new vs
+        // /{id}) and both bodies are `{ chat: ... }`. Nothing to fix there,
+        // so probe the chat record once to classify the rejection: a 200 here
+        // means the chat IS readable by this token (endpoint-level POST gate
+        // / method+path contract) while a 401/403 means the record is not
+        // accessible to this identity (ownership divergence — e.g. native
+        // token vs engine-page session).
+        // TODO(chat-401): classify from the probe status on next device run —
+        // do NOT change endpoints (Task 12 constraint).
+        if (status === 401 && !updateChatProbeDoneRef.current) {
+          updateChatProbeDoneRef.current = true;
+          void fetchChat(activeChatId)
+            .then(() => console.log('[chat] updateChat 401 probe: GET /api/v1/chats/{id} → 200'))
+            .catch(pe =>
+              console.log(
+                `[chat] updateChat 401 probe: GET /api/v1/chats/{id} → ${String((pe as { status?: unknown } | null)?.status ?? 'err')}`,
+              ),
+            );
+        }
         showErrorToast(e, 'Could not save chat history');
       }
     };
@@ -271,7 +297,78 @@ export default function ChatScreen() {
     assistantId: string;
     agentMode: boolean;
     cfg: ChatConfig;
+    /** FIX B: whether the attempt being retried carried captcha_verify_param.
+     * §19.16 id-reuse parity applies ONLY to a param-carrying rejection (the
+     * web's retry spreads the SAME payload because the web never sends
+     * token-less). A token-less attempt regenerates turn ids before the
+     * verified retry (Task 11 hypothesis #1: half-registered server state). */
+    sentWithParam: boolean;
   }
+
+  /**
+   * FIX B: mint a fresh turn-id pair for a verified retry after a token-less
+   * attempt. The optimistic UI bubbles are remapped IN LOCKSTEP — the user
+   * bubble IS spec.userMsgId and the streaming assistant bubble IS
+   * spec.assistantId (runStream's onToken/onStatus/onDone map by
+   * spec.assistantId; persistTurn writes messagesRef verbatim) — so the
+   * remap rewrites both bubbles plus every id reference around them:
+   * user.childrenIds → new assistantId, assistant.parentId → new userMsgId,
+   * and the previous leaf's back-link → new userMsgId. Without the remap the
+   * retried stream would render into detached ids and the request history
+   * would double-include the local user message.
+   */
+  const regenerateTurnIds = useCallback((spec: TurnSpec): TurnSpec => {
+    const newUserMsgId = uuidv4();
+    const newAssistantId = uuidv4();
+    applyMessages(prev => prev.map(m => {
+      if (m.id === spec.userMsgId) {
+        return {
+          ...m,
+          id: newUserMsgId,
+          childrenIds: m.childrenIds.map(c => (c === spec.assistantId ? newAssistantId : c)),
+        };
+      }
+      if (m.id === spec.assistantId) {
+        return { ...m, id: newAssistantId, parentId: newUserMsgId };
+      }
+      if (m.childrenIds.includes(spec.userMsgId)) {
+        // Previous leaf back-linked to the old user id in handleSend.
+        return {
+          ...m,
+          childrenIds: m.childrenIds.map(c => (c === spec.userMsgId ? newUserMsgId : c)),
+        };
+      }
+      return m;
+    }));
+    console.log(
+      `[chat-api] turn ids regenerated for verified retry (prior attempt was token-less): ` +
+        `user ${spec.userMsgId}→${newUserMsgId} assistant ${spec.assistantId}→${newAssistantId}`,
+    );
+    return { ...spec, userMsgId: newUserMsgId, assistantId: newAssistantId };
+  }, [applyMessages]);
+
+  /**
+   * Park the current turn for a captcha solve — the ONE parked-turn state
+   * + retry path, shared by the in-stream FRONTEND_CAPTCHA_REQUIRED handler
+   * and the FIX A pre-send no-token path. Stores the (id-regenerated when
+   * token-less) spec for handleCaptchaSolved and opens the challenge modal
+   * (the modal now owns token minting — the engine stands down).
+   */
+  const parkTurnForCaptcha = useCallback((spec: TurnSpec): void => {
+    // FIX B: a token-less attempt is off-contract (web BN() mints before
+    // EVERY send, R1 §19.17) and may be half-registered server-side — the
+    // verified retry presents FRESH ids. A param-carrying rejection is true
+    // web parity (§19.16) → ids unchanged.
+    const parked = spec.sentWithParam ? spec : regenerateTurnIds(spec);
+    captchaTurnRef.current = parked;
+    showToast({
+      variant: 'warning',
+      label: 'Security verification required',
+      description: 'Complete the check to send your message.',
+    });
+    setModalActive(true);
+    setCaptchaVisible(true);
+  }, [regenerateTurnIds]);
 
   /**
    * Stream one completion turn. Fully self-contained (optimistic messages
@@ -383,15 +480,10 @@ export default function ChatScreen() {
             return;
           }
 
-          captchaTurnRef.current = spec;
-          showToast({
-            variant: 'warning',
-            label: 'Security verification required',
-            description: 'Complete the check to send your message.',
-          });
-          // The modal now owns token minting — the engine stands down.
-          setModalActive(true);
-          setCaptchaVisible(true);
+          // FIX B: the rejected attempt's param presence decides id reuse —
+          // carried a param ⇒ §19.16 parity spread (same ids); token-less ⇒
+          // parkTurnForCaptcha regenerates them before the verified retry.
+          parkTurnForCaptcha({ ...spec, sentWithParam: !!captchaVerifyParam });
         },
         onError: (error) => {
           console.error('[chat] stream error:', error);
@@ -434,7 +526,7 @@ export default function ChatScreen() {
       // Persist whatever we have — a failed turn must still survive a reload.
       await persistTurn();
     }
-  }, [applyMessages, persistTurn]);
+  }, [applyMessages, persistTurn, parkTurnForCaptcha]);
 
   /** Captcha solved → reset the parked bubble and retry the SAME turn. */
   const handleCaptchaSolved = useCallback(async (captchaVerifyParam: string | Record<string, unknown>) => {
@@ -562,21 +654,16 @@ export default function ChatScreen() {
       // runStream owns the SSE lifecycle, error routing, the captcha
       // challenge flow (R1 §14 / R2 §6.3) and turn persistence.
       // FIX 3: the mint ran in parallel with createChat; await it before
-      // starting the stream. Null still proceeds — the server-demand
-      // recovery path (FRONTEND_CAPTCHA_REQUIRED → modal → retry) is
-      // untouched.
+      // starting the stream.
       const captchaToken = await captchaTokenPromise;
-      if (captchaToken) {
-        console.log('[chat] pre-fetched captcha token — attaching (BN parity)');
-      } else {
-        console.log('[chat-api] no captcha token available after wait — sending without param');
-      }
 
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
-      captchaAttemptsRef.current = 0;
-
-      await runStream({
+      // FIX A (never token-less): the web mints a fresh param before EVERY
+      // send (BN parity, R1 §19.17) — a token-less first send is an
+      // off-contract flow with no parity guarantee (Task 11), and its
+      // verified retry 500s in-stream (INTERNAL_ERROR, 2/2 on device).
+      // sentWithParam records the attempt's param state for FIX B id
+      // regeneration if a later verified attempt is rejected.
+      const spec: TurnSpec = {
         activeChatId,
         activeSessionId: activeSessionId!,
         activeModel,
@@ -586,7 +673,29 @@ export default function ChatScreen() {
         assistantId,
         agentMode: isAgentMode,
         cfg,
-      }, controller, captchaToken ?? undefined);
+        sentWithParam: !!captchaToken,
+      };
+
+      if (!captchaToken) {
+        // FIX A: DO NOT call streamChatCompletion — route into the SAME
+        // parked-turn + challenge-modal machinery as the in-stream
+        // FRONTEND_CAPTCHA_REQUIRED demand: the turn parks, the modal opens
+        // (TRACELESS auto-solves), and the verified retry carries the param.
+        console.log('[chat-api] no captcha token after wait — parking turn and requesting solve before send');
+        // The mint timeout is this turn's first captcha demand — count it
+        // toward the >3 retry cap so a broken mint cannot loop forever.
+        captchaAttemptsRef.current = 1;
+        setIsStreaming(false);
+        parkTurnForCaptcha(spec);
+        return;
+      }
+
+      console.log('[chat] pre-fetched captcha token — attaching (BN parity)');
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      captchaAttemptsRef.current = 0;
+
+      await runStream(spec, controller, captchaToken);
 
     } catch (err) {
       console.error('[chat] send error:', err);
@@ -606,7 +715,7 @@ export default function ChatScreen() {
       // Persist whatever we have — a failed turn must still survive a reload.
       await persistTurn();
     }
-  }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream]);
+  }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream, parkTurnForCaptcha]);
 
   const handleStop = useCallback(() => {
     abortControllerRef.current?.abort();

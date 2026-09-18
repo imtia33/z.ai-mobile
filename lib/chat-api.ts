@@ -171,6 +171,13 @@ export async function streamChatCompletion(
         : `object keys=${Object.keys(captchaVerifyParam).join(',')}`;
     console.log(`[chat-api] outgoing captcha_verify_param: ${desc}`);
   }
+  // FIX B: one identity line per OUTGOING attempt (first send, token-less
+  // park retries, param-carrying §19.16 retries) so the device log can be
+  // correlated with the server-side turn state on INTERNAL_ERROR.
+  console.log(
+    `[chat-api] attempt: chat=${body.chat_id} user=${body.current_user_message_id ?? 'none'} ` +
+      `assistant=${body.id} param=${captchaVerifyParam ? 'present' : 'absent'}`,
+  );
 
   const sortedPayload = buildSortedPayload(ts, requestId, userId);
   const signature = computeXSignature(sortedPayload, prompt, ts);
@@ -420,6 +427,15 @@ function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: () => 
       if (errObj) {
         const code = errObj.code ?? 'unknown';
         const msg = errObj.detail ?? errObj.message ?? errObj.content ?? 'in-stream error';
+        // FIX C: capture the RAW error payload BEFORE collapsing to
+        // `[code] message` — providerCode/extra/trace fields ride the raw
+        // JSON and were previously lost to the logs (the INTERNAL_ERROR
+        // forensics gap, Task 10 4d).
+        try {
+          console.warn(`[chat-api] sse error raw: ${JSON.stringify(errObj).slice(0, 600)}`);
+        } catch {
+          // non-serializable payload — the collapsed log below still fires
+        }
         // R2 §6.3 error routing: CAPTCHA codes go to the captcha flow (open
         // challenge → retry with captcha_verify_param), everything else is a
         // terminal error. Falls back to onError when no handler is wired.
