@@ -97,6 +97,20 @@ export interface ChatData {
   files: MessageFile[];
   originalChatId?: string;
   branchPointMessageId?: string;
+  // ── Create-time-only fields (R3 §2.2 + §7.9) ────────────────────────────
+  // The web's create payload (tse) carries these; the server stores `type`
+  // on the outer Chat record (Chat.type: 'default' | 'intern' |
+  // 'general_agent') and the list endpoint's `type=agent` filter matches it.
+  // WITHOUT `type: 'general_agent'` at create time an agent-mode chat is
+  // filed as `default` and NEVER shows up in the agent history listing —
+  // exactly the "agent chat history fetch is missing" symptom.
+  /** Chat type: 'general_agent' for agent-mode chats (R3 §7.9:
+   * `type: o() === "intern" ? "intern" : o() === "agent" ? "general_agent" : "default"`). */
+  type?: string;
+  /** Capability flags (R5 §2.3): agent scene flags, e.g. ['general_agent']. */
+  flags?: string[];
+  /** Create timestamp (web sends Date.now() — ms). */
+  timestamp?: number;
 }
 
 export interface Chat {

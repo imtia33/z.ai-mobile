@@ -82,6 +82,9 @@ interface Props {
   // mode toggle (chat ↔ agent) — ChatModeToggle port
   isAgentMode?: boolean;
   onToggleMode?: () => void;
+  /** Once a chat has started the mode is locked (user directive, same rule
+   * as modelLocked): the toggle renders disabled until a new chat. */
+  modeLocked?: boolean;
   // per-mode config (sliders sheet)
   config: ChatConfig;
   onConfigChange: (patch: Partial<ChatConfig>) => void;
@@ -119,6 +122,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
   selectedModel, modelName, modelLocked = false, onModelSelect,
   isAgentMode = false,
   onToggleMode,
+  modeLocked = false,
   config, onConfigChange,
   onAttachPick,
   attachments,
@@ -345,13 +349,22 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
               isAgentMode={isAgentMode}
             />
 
-            {/* ChatModeToggle port — agent-active vs chat-inactive visual states */}
+            {/* ChatModeToggle port — agent-active vs chat-inactive visual states.
+             * modeLocked: a chat has started — mode cannot change (user
+             * directive); disabled + dimmed, same semantics as the model lock. */}
             <Pressable
-              onPress={onToggleMode}
+              onPress={modeLocked ? undefined : onToggleMode}
+              disabled={modeLocked}
               hitSlop={3}
               accessibilityRole="switch"
-              accessibilityState={{ checked: isAgentMode }}
-              accessibilityLabel={isAgentMode ? 'Agent mode enabled — switch to chat mode' : 'Chat mode enabled — switch to agent mode'}
+              accessibilityState={{ checked: isAgentMode, disabled: modeLocked }}
+              accessibilityLabel={
+                modeLocked
+                  ? 'Mode is locked for this chat — start a new chat to switch'
+                  : isAgentMode
+                    ? 'Agent mode enabled — switch to chat mode'
+                    : 'Chat mode enabled — switch to agent mode'
+              }
               style={({ pressed }) => [
                 iconBtn(),
                 {
@@ -362,6 +375,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                       : btnBg,
                   borderWidth: isAgentMode ? 1 : 0,
                   borderColor: isAgentMode ? 'rgba(64, 153, 255, 0.4)' : 'transparent',
+                  opacity: modeLocked ? 0.45 : 1,
                 },
               ]}
             >

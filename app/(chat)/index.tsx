@@ -172,6 +172,12 @@ export default function ChatScreen() {
       setChatId(chat.id);
       setSessionId(chat.id);
       setChatTitle(chat.title || 'New Chat');
+      // R5 §7.5 (verbatim web behavior): on chat load the mode is RESTORED
+      // from the chat record's type — general_agent → agent, otherwise chat.
+      // This keeps the composer toggle, the drawer selector and the open
+      // chat's type in sync when browsing agent history.
+      const restoredAgentMode = chat.type === 'general_agent' || chat.type === 'intern';
+      setIsAgentMode(restoredAgentMode);
       const modelId = cd.models?.[0] ?? modelRef.current;
       modelRef.current = modelId;
       setSelectedModel(modelId);
@@ -861,6 +867,11 @@ export default function ChatScreen() {
 
       if (!activeChatId) {
         console.log('[chat] creating new chat...');
+        // R3 §7.9 create-payload parity: agent-mode chats MUST be filed as
+        // type 'general_agent' (with the scene flags) — the list endpoint's
+        // type=agent filter matches on this, so WITHOUT it agent-mode chats
+        // land in the default bucket and the agent history listing is empty
+        // (the "agent chat history fetch is missing" root cause).
         const chat = await createChat({
           title: 'New Chat',
           models: [activeModel],
@@ -869,6 +880,9 @@ export default function ChatScreen() {
           currentId: null,
           history: { currentId: null, messages: {} },
           files: [],
+          ...(isAgentMode
+            ? { type: 'general_agent', flags: [cfg.agentScene], timestamp: Date.now() }
+            : { type: 'default', timestamp: Date.now() }),
         });
         activeChatId = chat.id;
         activeSessionId = chat.id; // session_id == chat_id for default type
@@ -946,6 +960,19 @@ export default function ChatScreen() {
     setSelectedModelName(modelName);
   }, []);
 
+  /** Drawer header selector (chat ⇄ agent) — SAME state the composer toggle
+   * flips, so the two stay synced (user directive). The drawer re-filters
+   * through the mode prop round-trip; only reachable when no chat is active
+   * (modeLocked), so this never mutates a running conversation. */
+  const handleHistoryModeChange = useCallback((next: 'chat' | 'agent') => {
+    setIsAgentMode(next === 'agent');
+  }, []);
+
+  /** A chat has started the moment its first message is on screen — model
+   * AND mode are then locked everywhere (composer toggle/picker + drawer
+   * selector) until New chat resets the screen. */
+  const chatStarted = messages.length > 0 || !!chatId;
+
   const handleAttachPick = useCallback((_source: AttachSource) => {
     // R6 file pipeline lands in a later phase; the picker surface is wired.
   }, []);
@@ -1016,10 +1043,11 @@ export default function ChatScreen() {
           isStreaming={isStreaming}
           selectedModel={selectedModel}
           modelName={selectedModelName}
-          modelLocked={messages.length > 0}
+          modelLocked={chatStarted}
           onModelSelect={handleModelSelect}
           isAgentMode={isAgentMode}
           onToggleMode={() => setIsAgentMode(!isAgentMode)}
+          modeLocked={chatStarted}
           config={config}
           onConfigChange={patchConfig}
           onAttachPick={handleAttachPick}
@@ -1038,6 +1066,8 @@ export default function ChatScreen() {
         onNewChat={handleNewChat}
         activeChatId={chatId ?? undefined}
         mode={isAgentMode ? 'agent' : 'chat'}
+        onModeChange={handleHistoryModeChange}
+        modeLocked={chatStarted}
         onOpenSettings={() => {
           historyDrawerRef.current?.close();
           setTimeout(() => settingsSheetRef.current?.present(), 280);

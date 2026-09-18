@@ -86,6 +86,14 @@
  *   activeChatId?: string — highlights the open chat, like Amplify's
  *        urlId === item.urlId active state.
  *   mode?: 'chat' | 'agent' — conversation-mode filter (default 'chat').
+ *   onModeChange?(next) — header SELECTOR taps (chat ⇄ agent). The parent
+ *        owns the mode state (it IS the composer's agent-mode flag), so the
+ *        drawer selector and the input's mode toggle stay synced through the
+ *        same source of truth: composer → mode prop → list filter, selector
+ *        → onModeChange → composer state → mode prop.
+ *   modeLocked? — when a chat has started, mode/model cannot change
+ *        (user directive): the selector renders disabled until the parent
+ *        resets via New chat.
  */
 import React, {
   forwardRef,
@@ -148,6 +156,12 @@ interface ChatHistoryDrawerProps {
   activeChatId?: string;
   /** Conversation-mode filter (default 'chat'): 'agent' → type=agent chats. */
   mode?: HistoryMode;
+  /** Header selector tap (chat ⇄ agent) — the parent flips its agent-mode
+   * flag; this drawer just re-filters via the `mode` prop round-trip. */
+  onModeChange?: (next: HistoryMode) => void;
+  /** True once a chat has started — mode is then locked (user directive:
+   * "when a chat has started you cannot change the model or the mode"). */
+  modeLocked?: boolean;
   /** Opens the settings sheet — the screen closes the drawer first, then
    * presents the sheet (round 10: the user bar moved into this footer). */
   onOpenSettings?: () => void;
@@ -168,7 +182,7 @@ function computePanelWidth(windowWidth: number): number {
 }
 
 export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDrawerProps>(
-  ({ onOpenChat, onNewChat, activeChatId, mode: modeProp, onOpenSettings }, ref) => {
+  ({ onOpenChat, onNewChat, activeChatId, mode: modeProp, onModeChange, modeLocked, onOpenSettings }, ref) => {
     const colorScheme = useColorScheme();
     const isDark = colorScheme === 'dark';
 
@@ -570,35 +584,89 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                   <BrandLogo sizeVariant="md" />
                 </Pressable>
 
-                {/* Mode chip (user directive: history reflects the selected
-                    mode) — agent = R5 §7 scene purple family, chat = accent
-                    blue. Subtle, header-row placement per the directive. */}
+                {/* Mode SELECTOR (user directive: "we should be able to
+                    select agent mode or chat mode in the sidebar drawer as
+                    well / that selector should be linked to agent mode chat
+                    mode in the chat input as well / so that the change stays
+                    synced") — two-segment control. Tapping flips the PARENT's
+                    mode flag (onModeChange); the list re-filters through the
+                    `mode` prop round-trip, and the composer toggle reflects
+                    the same flag (single source of truth). Locked once a
+                    chat has started (modeLocked) — matches the composer's
+                    model/mode lock; New chat unlocks. */}
                 <View
+                  accessibilityRole="tablist"
+                  accessibilityLabel="History mode: chat or agent"
                   style={{
                     flexDirection: 'row',
                     alignItems: 'center',
-                    gap: 4,
-                    paddingHorizontal: 8,
-                    paddingVertical: 4,
+                    padding: 2,
                     borderRadius: 999,
-                    backgroundColor:
-                      mode === 'agent' ? 'rgba(137,69,233,0.14)' : 'rgba(59,130,246,0.12)',
+                    backgroundColor: rowBg,
+                    borderWidth: 1,
+                    borderColor,
+                    opacity: modeLocked ? 0.45 : 1,
                   }}
                 >
-                  <Icon
-                    name={mode === 'agent' ? 'robot-outline' : 'message-text-outline'}
-                    size={13}
-                    color={mode === 'agent' ? '#8945E9' : accent}
-                  />
-                  <Text
-                    style={{
-                      fontSize: 11,
-                      fontWeight: '600',
-                      color: mode === 'agent' ? '#8945E9' : accent,
-                    }}
-                  >
-                    {mode === 'agent' ? 'Agent chats' : 'Chat chats'}
-                  </Text>
+                  {(['chat', 'agent'] as const).map((m) => {
+                    const active = mode === m;
+                    const segColor = m === 'agent' ? '#8945E9' : accent;
+                    return (
+                      <Pressable
+                        key={m}
+                        onPress={() => {
+                          if (modeLocked || active) return;
+                          onModeChange?.(m);
+                        }}
+                        disabled={modeLocked}
+                        accessibilityRole="tab"
+                        accessibilityState={{ selected: active, disabled: !!modeLocked }}
+                        accessibilityLabel={
+                          m === 'agent'
+                            ? 'Show agent chat history'
+                            : 'Show chat history'
+                        }
+                        style={({ pressed }) => ({
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 4,
+                          paddingHorizontal: 9,
+                          paddingVertical: 5,
+                          borderRadius: 999,
+                          backgroundColor: active
+                            ? m === 'agent'
+                              ? 'rgba(137,69,233,0.14)'
+                              : 'rgba(59,130,246,0.12)'
+                            : pressed
+                              ? textColor + '14'
+                              : 'transparent',
+                        })}
+                      >
+                        <Icon
+                          name={m === 'agent' ? 'robot-outline' : 'message-text-outline'}
+                          size={13}
+                          color={active ? segColor : mutedColor}
+                        />
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '600',
+                            color: active ? segColor : mutedColor,
+                          }}
+                        >
+                          {m === 'agent' ? 'Agent' : 'Chat'}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                  {modeLocked && (
+                    <Icon
+                      name="lock-outline"
+                      size={12}
+                      color={mutedColor}
+                      style={{ marginHorizontal: 6 }}
+                    />
+                  )}
                 </View>
               </View>
 
@@ -688,9 +756,11 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                 // Menu.client.tsx:479–483 — empty copy depends on whether the
                 // list itself is empty or the search found no matches.
                 <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
-                  <Text style={{ fontSize: 14, color: mutedColor }}>
+                  <Text style={{ fontSize: 14, color: mutedColor, textAlign: 'center' }}>
                     {chats.length === 0 && pinned.length === 0
-                      ? 'No previous conversations'
+                      ? mode === 'agent'
+                        ? 'No agent conversations yet'
+                        : 'No previous conversations'
                       : 'No matches found'}
                   </Text>
                 </View>
