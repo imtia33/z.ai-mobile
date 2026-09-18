@@ -319,8 +319,35 @@ const GLM_DATA_LABEL: Record<string, string | undefined> = {
  *  from the bundle's marked extensions (glm_block i_e @1086414, details
  *  K3e @1083727): tags are scanned left-to-right, unknown text passes
  *  through as markdown, unparsable glm_block JSON is dropped (the web
- *  renders a parse-error dot — we skip silently). */
-export function parseLegacySegments(content: string): LegacySegment[] {
+ *  renders a parse-error dot — we skip silently).
+ *
+ *  Task 31 memoization: FlatList windowing re-parses rows on remount.
+ *  Completed content (allowCache=true) parses once per string in a bounded
+ *  LRU-ish map; streaming content (grows every flush) skips the cache. */
+const legacySegmentsCache = new Map<string, LegacySegment[]>();
+const LEGACY_CACHE_MAX = 300;
+
+export function parseLegacySegments(content: string, allowCache = false): LegacySegment[] {
+  if (allowCache) {
+    const hit = legacySegmentsCache.get(content);
+    if (hit) {
+      legacySegmentsCache.delete(content);
+      legacySegmentsCache.set(content, hit); // refresh recency
+      return hit;
+    }
+  }
+  const parsed = parseLegacySegmentsUncached(content);
+  if (allowCache) {
+    legacySegmentsCache.set(content, parsed);
+    if (legacySegmentsCache.size > LEGACY_CACHE_MAX) {
+      const oldest = legacySegmentsCache.keys().next().value;
+      if (oldest !== undefined) legacySegmentsCache.delete(oldest);
+    }
+  }
+  return parsed;
+}
+
+function parseLegacySegmentsUncached(content: string): LegacySegment[] {
   if (!content || (!content.includes('<glm_block') && !content.includes('<details'))) {
     return [{ kind: 'md', text: content }];
   }

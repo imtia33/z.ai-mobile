@@ -1,154 +1,269 @@
 /**
- * MarkdownTable — HeroUI `<Table>` default look, rebuilt natively for the
- * markdown surface.
+ * MarkdownTable — HeroUI `<Table>` DEFAULT look, rebuilt natively for the
+ * markdown surface. v2: column alignment is exact because every cell is
+ * given an explicit pixel width computed once from the measured card width.
  *
- * Provenance (node_modules/@heroui/theme/dist — table tv() slots, defaults
- * radius=lg · shadow=sm · fullWidth · no stripes · align=start):
- *   wrapper  "p-4 z-0 flex flex-col gap-4 shadow-small bg-content1 overflow-auto"
- *            + radius lg (14px)          → card: bgDepth2, r=14, p-3*
- *   thead    "[&>tr]:first:rounded-lg after:h-[5px]" → header band r=8 + 5px gap
- *   th       "px-3 h-10 bg-default-100 text-foreground-500 text-tiny font-semibold
- *             first:rounded-s-lg last:rounded-e-lg whitespace-nowrap"
- *                                     → header cells: 12px semibold muted,
- *                                       bgDepth3 band, px-12/py-11, 1-line
- *   td       "py-2 px-3 text-small font-normal whitespace-normal"
- *                                     → body cells: 14px, px-12/py-8, wraps
- *   No default zebra/dividers (isStriped=false) — rows float on the card.
+ * PROVENANCE — node_modules/@heroui/theme/dist/components/table.js, slot
+ * classes with defaultVariants { layout:auto, shadow:sm, radius:lg,
+ * color:default, isCompact:false, hideHeader:false, isStriped:false,
+ * fullWidth:true, align:start } (read verbatim from the dist, no guessing):
+ *
+ *   wrapper: "p-4 z-0 flex flex-col relative justify-between gap-4
+ *             shadow-small bg-content1 overflow-auto" + radius lg →
+ *             rounded-large = 14px (theme plugin radius scale).
+ *   thead:   "[&>tr]:first:rounded-lg after:content-[''] after:table-row
+ *             after:h-[5px]" → gray band with 8px ends + a 5px spacer row.
+ *   th:      "px-3 h-10 text-start align-middle bg-default-100
+ *             whitespace-nowrap text-foreground-500 text-tiny font-semibold
+ *             first:rounded-s-lg last:rounded-e-lg" →
+ *             40px-tall cells, 12px horizontal padding, 12px/16px semibold
+ *             muted text, single line (nowrap).
+ *   td:      "py-2 px-3 relative align-middle whitespace-normal text-small
+ *             font-normal" (NO color class — inherits the surface's primary
+ *             text ink) → 14px/20px normal text, 12/8 padding, wraps,
+ *             vertically centered (align-middle).
+ *   tr:      "group/tr" only — NO dividers, NO zebra in the default variant.
+ *
+ * Tailwind values behind the classes: px-3=12, py-2=8, h-10=40, p-4=16,
+ * h-[5px]=5, text-tiny=12/16, text-small=14/20 (theme font-size scale).
+ * shadow-small ≈ tailwind shadow-sm → iOS shadow(0,1,2,5%)/Android elev 2.
  *
  * Token mapping (HeroUI semantic → Amplify surface tokens, same palette as
  * every other markdown block):
- *   bg-content1      → tokens.bgDepth2      (card surface)
- *   bg-default-100   → tokens.bgDepth3      (header band)
- *   text-foreground-500 → tokens.textSecondary (th)
- *   text-foreground  → tokens.textPrimary   (td)
- *   shadow-small     → iOS shadow / Android elevation 1 (+ hairline border —
- *                      the card must read against bgDepth1 in LIGHT theme
- *                      where content1 and background are both white)
+ *   bg-content1        → tokens.bgDepth2 (card surface)
+ *   bg-default-100     → tokens.bgDepth3 (header band)
+ *   text-foreground-500→ tokens.textSecondary (th ink)
+ *   td inherited ink   → tokens.textPrimary
  *
- * *p-4→12 adaptation: HeroUI's 16px wrapper padding is desktop-tuned; on a
- * phone the table already sits inside the 16px message rail, so 12px keeps
- * the same inset hierarchy without eating half the column budget.
- *
- * Column sizing: HTML `<table>` auto-layout doesn't exist in RN, so columns
- * take flex weights from the caller (max character length per column,
- * clamped) — a zero-measurement approximation of auto layout. Each column
- * keeps minWidth 88 and the whole card scrolls horizontally when the sum
- * overflows (HeroUI wrapper is overflow-auto).
+ * COLUMN SIZING — the actual fix for "columns are not alligned": HTML
+ * table-auto does not exist in RN, and flex weights collapse to minWidth
+ * inside a horizontal ScrollView (unbounded parent → flex has no free space
+ * to distribute), which is what shredded v1. v2 measures the card's inner
+ * width (onLayout) and computes EXPLICIT pixel widths per column from the
+ * caller's char metrics:
+ *   natural   = min(longestCell, 48)·charW + 24   (px-3 both sides)
+ *   minContent= min(longestWord, 48)·charW + 24   (longest word never breaks)
+ *   Σnatural ≤ W  → stretch proportionally to exactly W (table w-full fill)
+ *   Σmin ≤ W < Σnatural → water-fill squeeze with minContent floors (HTML
+ *                         wraps long cells; columns never under their
+ *                         longest word)
+ *   Σmin > W  → keep naturals; the card's overflow-auto scrolls horizontally
+ * Rows missing cells (ragged GFM input) are padded so the grid stays
+ * rectangular. Identical widths on th and every td row ⇒ perfect alignment.
  */
-import React, { memo } from 'react';
+import React, { memo, useCallback, useMemo, useState } from 'react';
 import { Platform, ScrollView, StyleSheet, View, useColorScheme } from 'react-native';
 
 import { getAmplifyTokens, type AmplifyTokens } from './amplifyTokens';
 
 export interface MarkdownTableProps {
-  /** Per-column flex weight — max cell character length (caller-computed). */
+  /** Longest CELL character count per column (caller-computed). */
   colWeights: number[];
+  /** Longest WORD character count per column — the min-content floor. */
+  colWordWeights: number[];
   /** Header row cells (caller-rendered Texts with textAlign applied). */
   headerCells: React.ReactNode[];
   /** Body rows, each an array of caller-rendered Texts. */
   rows: React.ReactNode[][];
 }
 
+/** px-3 → 12 + 12 */
+const CELL_PAD_X = 24;
+/** Average advance width of the 14px body face (SF/Roboto) in px/char. */
+const CHAR_W = 7.4;
+/** Cells longer than this stop widening their column and wrap instead —
+ *  the same behavior as HTML auto layout under pressure. */
+const MAX_CONTRIB_CHARS = 48;
+/** Absolute floor so a 1-char column can never collapse below its padding. */
+const MIN_COL_W = 64;
+
+function measureColumns(
+  colWeights: number[],
+  colWordWeights: number[],
+  availW: number,
+): { widths: number[]; overflow: boolean } {
+  const n = Math.max(colWeights.length, 1);
+  const natural: number[] = new Array(n);
+  const minContent: number[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const cell = Math.min(colWeights[i] ?? 0, MAX_CONTRIB_CHARS);
+    const word = Math.min(colWordWeights[i] ?? 0, MAX_CONTRIB_CHARS);
+    const nat = Math.max(cell * CHAR_W + CELL_PAD_X, MIN_COL_W);
+    const min = Math.max(word * CHAR_W + CELL_PAD_X, MIN_COL_W);
+    natural[i] = Math.max(nat, min);
+    minContent[i] = Math.min(min, nat);
+  }
+
+  let totalNatural = 0;
+  let totalMin = 0;
+  for (let i = 0; i < n; i++) {
+    totalNatural += natural[i];
+    totalMin += minContent[i];
+  }
+
+  // Pre-measure (availW=0) or genuinely overflowing table → keep naturals;
+  // the horizontal ScrollView carries the overflow (HeroUI wrapper
+  // overflow-auto), and every column keeps at least its min-content.
+  if (availW <= 0 || totalMin > availW) {
+    return { widths: natural, overflow: true };
+  }
+
+  // Fits with room to spare → stretch proportionally to exactly fill the
+  // card (HeroUI table slot: min-w-full w-full, fullWidth default).
+  if (totalNatural <= availW) {
+    return { widths: natural.map((w) => (w / totalNatural) * availW), overflow: false };
+  }
+
+  // Squeeze: water-fill down to availW with minContent floors — long cells
+  // wrap (td whitespace-normal), words never break mid-glyph.
+  const widths = natural.slice();
+  let remaining = availW;
+  let pool: number[] = [];
+  for (let i = 0; i < n; i++) pool.push(i);
+  for (let iter = 0; iter <= n && pool.length > 0; iter++) {
+    let poolNatural = 0;
+    for (const i of pool) poolNatural += natural[i];
+    if (poolNatural <= 0) break;
+    let clampedAny = false;
+    const nextPool: number[] = [];
+    for (const i of pool) {
+      const share = (natural[i] / poolNatural) * remaining;
+      if (share <= minContent[i]) {
+        widths[i] = minContent[i];
+        remaining -= minContent[i];
+        clampedAny = true;
+      } else {
+        widths[i] = share;
+        nextPool.push(i);
+      }
+    }
+    pool = nextPool;
+    if (!clampedAny) break;
+  }
+  return { widths, overflow: false };
+}
+
 function makeStyles(tokens: AmplifyTokens) {
   return StyleSheet.create({
-    // HeroUI wrapper: bg-content1 + rounded-large + shadow-small (p-3*)
+    // HeroUI wrapper: p-4 + bg-content1 + rounded-large(14) + shadow-small
     card: {
       backgroundColor: tokens.bgDepth2,
       borderRadius: 14,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: tokens.border,
-      overflow: 'hidden',
-      padding: 12,
+      padding: 16, // p-4 — the exact HeroUI wrapper padding
       ...Platform.select({
         ios: {
           shadowColor: '#000000',
-          shadowOpacity: 0.06,
-          shadowRadius: 5,
-          shadowOffset: { width: 0, height: 2 },
+          shadowOpacity: 0.05,
+          shadowRadius: 2,
+          shadowOffset: { width: 0, height: 1 },
         },
-        android: { elevation: 1 },
+        android: { elevation: 2 },
         default: {},
       }),
     },
-    // HeroUI thead: [&>tr]:first:rounded-lg — gray band with 8px corners
+    // Clip the header band's rounded ends inside the horizontal scroller.
+    tableZone: {
+      overflow: 'hidden',
+      borderRadius: 8, // thead [&>tr]:first:rounded-lg
+    },
+    // th: bg-default-100 band — first:rounded-s-lg / last:rounded-e-lg ends
     headerRow: {
       flexDirection: 'row',
       backgroundColor: tokens.bgDepth3,
       borderRadius: 8,
       overflow: 'hidden',
     },
-    // thead after:table-row h-[5px] — the 5px gap between header and body
+    // thead after:table-row h-[5px]
     headerGap: {
       height: 5,
     },
-    cell: {
+    th: {
+      // h-10 (40px) with align-middle; px-3 handled per-cell width budget
+      height: 40,
+      justifyContent: 'center',
+      paddingHorizontal: 12,
+    },
+    td: {
+      // py-2 px-3 + align-middle
+      paddingVertical: 8,
       paddingHorizontal: 12,
       justifyContent: 'center',
     },
-    headerCell: {
-      paddingVertical: 11, // th h-10 (40px) with 12px text
-    },
-    bodyCell: {
-      paddingVertical: 8, // td py-2
-    },
-    bodyRow: {
+    tr: {
       flexDirection: 'row',
     },
   });
 }
 
-function MarkdownTableImpl({ colWeights, headerCells, rows }: MarkdownTableProps) {
+function MarkdownTableImpl({ colWeights, colWordWeights, headerCells, rows }: MarkdownTableProps) {
   const colorScheme = useColorScheme();
   const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
   const tokens = getAmplifyTokens(isDark);
-  const s = makeStyles(tokens);
+  const s = useMemo(() => makeStyles(tokens), [tokens]);
 
-  if (headerCells.length === 0) return null;
+  // p-4 on both sides of the measured card → the width the columns share.
+  const [innerW, setInnerW] = useState(0);
+  const onCardLayout = useCallback((e: { nativeEvent: { layout: { width: number } } }) => {
+    const inner = Math.max(0, e.nativeEvent.layout.width - 32);
+    setInnerW((prev) => (Math.abs(prev - inner) > 0.5 ? inner : prev));
+  }, []);
 
-  const count = Math.max(headerCells.length, ...rows.map((r) => r.length));
-  const weight = (i: number) => Math.max(6, Math.min(42, colWeights[i] ?? 12));
+  const count = headerCells.length;
+
+  // Column metrics over the FULL grid (header + every body row), padded to
+  // the header's column count so ragged rows cannot skew the weights.
+  // (Hooks BEFORE any early return — rules-of-hooks.)
+  const cellWeights = useMemo(() => {
+    const w = colWeights.slice(0, count);
+    while (w.length < count) w.push(0);
+    return w;
+  }, [colWeights, count]);
+  const wordWeights = useMemo(() => {
+    const w = colWordWeights.slice(0, count);
+    while (w.length < count) w.push(0);
+    return w;
+  }, [colWordWeights, count]);
+
+  const { widths, overflow } = useMemo(
+    () => measureColumns(cellWeights, wordWeights, innerW),
+    [cellWeights, wordWeights, innerW],
+  );
+
+  const totalW = widths.reduce((a, b) => a + b, 0);
+
+  if (count === 0) return null;
 
   return (
-    <View style={s.card}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        <View style={{ minWidth: '100%' }}>
-          <View style={s.headerRow}>
-            {headerCells.map((node, i) => (
-              <View
-                key={`h-${i}`}
-                style={[
-                  s.cell,
-                  s.headerCell,
-                  i === 0 && { paddingLeft: 14 }, // first:rounded-s-lg inset feel
-                  i === count - 1 && { paddingRight: 14 },
-                  { flex: weight(i), minWidth: 88 },
-                ]}
-              >
-                {node}
-              </View>
-            ))}
-          </View>
-          <View style={s.headerGap} />
-          {rows.map((row, ri) => (
-            <View key={`r-${ri}`} style={s.bodyRow}>
-              {row.map((node, ci) => (
-                <View
-                  key={`r-${ri}-${ci}`}
-                  style={[
-                    s.cell,
-                    s.bodyCell,
-                    ci === 0 && { paddingLeft: 14 },
-                    ci === count - 1 && { paddingRight: 14 },
-                    { flex: weight(ci), minWidth: 88 },
-                  ]}
-                >
+    <View style={s.card} onLayout={onCardLayout}>
+      {innerW > 0 && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          nestedScrollEnabled
+          contentContainerStyle={overflow ? { width: Math.max(totalW, innerW) } : { width: innerW }}
+        >
+          <View style={s.tableZone}>
+            {/* thead — bg-default-100 band, 8px rounded ends, nowrap th */}
+            <View style={s.headerRow}>
+              {headerCells.map((node, i) => (
+                <View key={`h-${i}`} style={[s.th, { width: widths[i] }]}>
                   {node}
                 </View>
               ))}
             </View>
-          ))}
-        </View>
-      </ScrollView>
+            <View style={s.headerGap} />
+            {rows.map((row, ri) => (
+              <View key={`r-${ri}`} style={s.tr}>
+                {Array.from({ length: count }, (_, ci) => (
+                  <View key={`r-${ri}-${ci}`} style={[s.td, { width: widths[ci] }]}>
+                    {row[ci] ?? null}
+                  </View>
+                ))}
+              </View>
+            ))}
+          </View>
+        </ScrollView>
+      )}
     </View>
   );
 }

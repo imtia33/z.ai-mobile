@@ -166,7 +166,9 @@ function TextSegments({
   isStreaming: boolean;
   messageDone: boolean;
 }) {
-  const segments = useMemo(() => parseLegacySegments(content), [content]);
+  // Task 31 memoization: completed content parses once per string (bounded
+  // module cache in lib/blocks) — FlatList remounts skip the scan entirely.
+  const segments = useMemo(() => parseLegacySegments(content, messageDone), [content, messageDone]);
   if (!content) return null;
   return (
     <>

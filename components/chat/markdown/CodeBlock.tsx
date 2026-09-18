@@ -33,7 +33,7 @@
  * dependency — same keying, one level deeper for cross-message reuse).
  */
 import React, { memo, useEffect, useRef, useState } from 'react';
-import { Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { InteractionManager, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { highlightCode, type HighlightToken } from '@/lib/highlight';
@@ -54,18 +54,21 @@ const SHIKI_ITALIC = 1; // shiki FontStyle.Italic
 const SHIKI_BOLD = 2; // shiki FontStyle.Bold
 const SHIKI_UNDERLINE = 4; // shiki FontStyle.Underline
 
-/** Token cache shared across every message row. Bounded to keep memory sane. */
+/** Token cache shared across every message row. Bounded to keep memory sane.
+ *  THE ANTI-FLASH CONTRACT (user: "code blocks are unrendered when not
+ *  visible — highlight removed then re-applied"): FlatList windowing
+ *  unmounts rows on scroll; on remount the component's state starts at
+ *  null and the async effect repainted the PLAIN fallback for a frame
+ *  before colors returned. The initializer now reads the cache
+ *  SYNCHRONOUSLY — a remounted block paints its tokens in the first
+ *  commit, no plain-text flash, no re-highlight work. */
 const tokenCache = new Map<string, HighlightToken[][]>();
-const CACHE_MAX = 300;
+const CACHE_MAX = 600;
 
-function cacheGet(key: string): HighlightToken[][] | undefined {
-  const hit = tokenCache.get(key);
-  if (hit) {
-    // refresh recency
-    tokenCache.delete(key);
-    tokenCache.set(key, hit);
-  }
-  return hit;
+function cachePeek(key: string): HighlightToken[][] | undefined {
+  // Read-only lookup for render-time use (pure — no recency mutation, no
+  // stale writes). The async path refreshes order via cacheSet on completion.
+  return tokenCache.get(key);
 }
 
 function cacheSet(key: string, value: HighlightToken[][]) {
@@ -88,10 +91,6 @@ export interface CodeBlockProps {
 }
 
 function CodeBlockImpl({ code, lang = 'plaintext', closed = true, streaming = false }: CodeBlockProps) {
-  const [tokens, setTokens] = useState<HighlightToken[][] | null>(null);
-  const [copied, setCopied] = useState(false);
-  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
   const effectiveLang = normalizeLang(lang);
   const cacheKey = `${effectiveLang}::${code}`;
 
@@ -100,33 +99,53 @@ function CodeBlockImpl({ code, lang = 'plaintext', closed = true, streaming = fa
   // Amplify highlights whatever code it has once html resolves).
   const shouldHighlight = closed || !streaming;
 
+  // ANTI-FLASH (user: "code blocks are unrendered when not visible —
+  // highlight removed then re-applied"): FlatList windowing unmounts rows
+  // on scroll; the old code restarted at null state and repainted the PLAIN
+  // fallback for a frame before colors returned. Now the tokens are DERIVED:
+  //   tokens = (state for this exact code) ?? (module cache peek)
+  // so a remount paints its cached tokens in the FIRST commit — no
+  // setState-in-effect, no plain-text flash, no re-highlight work.
+  const [highlighted, setHighlighted] = useState<{ key: string; tokens: HighlightToken[][] } | null>(null);
+  const tokens: HighlightToken[][] | null = !shouldHighlight
+    ? null
+    : highlighted?.key === cacheKey
+      ? highlighted.tokens
+      : cachePeek(cacheKey) ?? null;
+
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   useEffect(() => {
-    if (!shouldHighlight) {
-      setTokens(null);
-      return;
-    }
-    const cached = cacheGet(cacheKey);
-    if (cached) {
-      setTokens(cached);
-      return;
-    }
+    if (!shouldHighlight) return;
+    if (cachePeek(cacheKey)) return; // render already picked the cache up
     let cancelled = false;
+    let idle: { cancel: () => void } | null = null;
     // Trailing debounce while an open fence grows during streaming.
     const delay = !closed && streaming ? 250 : 0;
     const timer = setTimeout(() => {
-      highlightCode(code, effectiveLang)
-        .then((result) => {
-          if (cancelled) return;
-          cacheSet(cacheKey, result);
-          setTokens(result);
-        })
-        .catch(() => {
-          // highlightCode already falls back to plain lines internally
-        });
+      // Cache misses run AFTER interactions settle (scroll gestures, stream
+      // flushes) — the native Oniguruma tokenizer is JSI/C++ (off-JS-UI
+      // regex execution) but the await + span tree still cost frames, so
+      // cold highlighting never competes with an active gesture.
+      const task = () => {
+        highlightCode(code, effectiveLang)
+          .then((result) => {
+            if (cancelled) return;
+            cacheSet(cacheKey, result);
+            setHighlighted({ key: cacheKey, tokens: result });
+          })
+          .catch(() => {
+            // highlightCode already falls back to plain lines internally
+          });
+      };
+      const interactionHandle = InteractionManager.runAfterInteractions(task);
+      idle = { cancel: () => interactionHandle.cancel() };
     }, delay);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      idle?.cancel();
     };
   }, [cacheKey, shouldHighlight, closed, streaming, code, effectiveLang]);
 
@@ -270,7 +289,10 @@ const styles = StyleSheet.create({
   codeLine: {
     fontFamily: MONO_FONT,
     fontSize: CODE_FONT_SIZE,
-    lineHeight: 20,
+    // User report: "reduce the space threshold in codeblocks — rowspace is
+    // quite gapped". 20 → 18 (≈1.38× of the 13px mono face; the Shiki web
+    // <pre> reads tighter than the old 1.54× rhythm).
+    lineHeight: 18,
     color: '#d4d4d4',
   },
   codePlain: {

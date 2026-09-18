@@ -50,6 +50,33 @@ import { RichContentWebView } from './RichContentWebView';
 import { getAmplifyTokens, MONO_FONT, CODE_FONT_SIZE, type AmplifyTokens } from './amplifyTokens';
 import { closeDisplayMath, parseBlocks, type Block, type Span, type ListItem, type TableAlign } from './parser';
 
+// ─── Parse memoization (module-level, bounded) ───────────────────────────
+// FlatList windowing unmounts rows on scroll and re-parses them on remount
+// (useMemo does not survive unmount). Completed messages parse ONCE per
+// content string here; streaming rows skip the cache — their content grows
+// every flush, so caching intermediate strings would bloat memory with no
+// reuse.
+
+const parseCache = new Map<string, Block[]>();
+const PARSE_CACHE_MAX = 400;
+
+function parseBlocksCached(content: string, allowCache: boolean): Block[] {
+  if (!allowCache) return parseBlocks(content);
+  const hit = parseCache.get(content);
+  if (hit) {
+    parseCache.delete(content);
+    parseCache.set(content, hit); // refresh recency
+    return hit;
+  }
+  const parsed = parseBlocks(content);
+  parseCache.set(content, parsed);
+  if (parseCache.size > PARSE_CACHE_MAX) {
+    const oldest = parseCache.keys().next().value;
+    if (oldest !== undefined) parseCache.delete(oldest);
+  }
+  return parsed;
+}
+
 export type MarkdownVariant = 'answer' | 'reasoning' | 'thought';
 
 export interface MarkdownRendererProps {
@@ -74,6 +101,10 @@ interface InlineCtx {
   tokens: AmplifyTokens;
   variant: MarkdownVariant;
   inlineCode: TextStyle;
+  /** Android paragraph-flow pill pieces (rounded inline code — see below). */
+  pillWrap: ViewStyle;
+  pillText: TextStyle;
+  paraFlow: ViewStyle;
   selectable: boolean;
   isDark: boolean;
 }
@@ -105,14 +136,18 @@ function renderSpans(spans: Span[], ctx: InlineCtx, keyPrefix: string): React.Re
         );
       case 'codespan':
         // :not(pre) > code — muted pill, $code-font-size 13px (answer) / 16px (reasoning)
-        // Android: nested-<Text> padding is ignored by the platform text
-        // renderer (long-standing RN limitation), so the pill's horizontal
-        // padding is synthesized with non-breaking spaces there; iOS keeps
-        // the real style padding. borderRadius + backgroundColor DO render
-        // on Android nested Texts — the rounded edges survive.
+        // Android: nested-<Text> padding AND borderRadius are both ignored
+        // by the platform span renderer (verified in RN 0.86 source —
+        // TextLayoutManager paints fragment backgrounds with the STOCK
+        // square BackgroundColorSpan; no radius span exists). The paragraph
+        // flow renderer below gives Android a REAL rounded pill View; this
+        // nested path only survives in contexts a View cannot join (headings,
+        // table cells, spans nested in emphasis) — padding there is
+        // synthesized with ONE non-breaking space per side (user: "reduce
+        // the padding a bit"). iOS keeps real padding + radius.
         return (
           <Text key={key} style={ctx.inlineCode}>
-            {Platform.OS === 'android' ? `\u00A0\u00A0${span.text}\u00A0\u00A0` : span.text}
+            {Platform.OS === 'android' ? `\u00A0${span.text}\u00A0` : span.text}
           </Text>
         );
       case 'math':
@@ -169,10 +204,35 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
     fontSize: codeFontSize,
     backgroundColor: tokens.inlineCodeBg,
     color: tokens.inlineCodeText,
-    // border-radius 5px (answer) / 6px (reasoning); padding 0.12em 0.38em / 0.2em 0.4em
+    // border-radius 5px (answer) / 6px (reasoning); padding trimmed 6→4 per
+    // user report ("reduce the padding a bit"). On Android this nested style
+    // only renders where the flow-pill cannot (see codespan case above).
     borderRadius: isAnswer ? 5 : 6,
     paddingVertical: isAnswer ? 2 : 3,
-    paddingHorizontal: isAnswer ? 6 : 6,
+    paddingHorizontal: 4,
+  };
+
+  // Android paragraph flow — real rounded inline-code pills. A paragraph
+  // containing codespans renders as a flexWrap row: text segments as Texts,
+  // each code span as a bordered-radius View pill (Views CAN round; nested
+  // Text spans cannot on Android). iOS never uses this (nested Text already
+  // rounds) — built unconditionally, mounted per-platform.
+  const pillWrap: ViewStyle = {
+    backgroundColor: tokens.inlineCodeBg,
+    borderRadius: isAnswer ? 5 : 6,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    justifyContent: 'center',
+  };
+  const pillText: TextStyle = {
+    fontFamily: MONO_FONT,
+    fontSize: codeFontSize,
+    color: tokens.inlineCodeText,
+  };
+  const paraFlow: ViewStyle = {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
   };
 
   const heading = (level: number, isFirst: boolean): TextStyle => ({
@@ -196,6 +256,9 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
   return {
     base,
     inlineCode,
+    pillWrap,
+    pillText,
+    paraFlow,
     blockMargin,
     heading,
     liGap,
@@ -229,6 +292,10 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
       ...base,
       flex: 1,
     } as TextStyle,
+    // Android flow wrapper for list items with inline-code pills
+    liFlow: {
+      flex: 1,
+    } as ViewStyle,
     liMathWrap: {
       flex: 1,
     } as ViewStyle,
@@ -269,6 +336,54 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
 
 type Styles = ReturnType<typeof makeStyles>;
 
+// ─── Android paragraph flow (rounded inline-code pills) ─────────────────
+
+function spansContainCode(spans: Span[]): boolean {
+  for (const span of spans) {
+    if (span.type === 'codespan') return true;
+    if ('children' in span && spansContainCode(span.children)) return true;
+  }
+  return false;
+}
+
+/**
+ * Paragraph/list-item renderer for content that contains inline code on
+ * Android: a flexWrap row where each codespan becomes a REAL View pill
+ * (borderRadius + background render perfectly on Views; nested-Text spans
+ * paint square stock BackgroundColorSpans). Text segments keep the
+ * paragraph's exact type style so line rhythm is unchanged.
+ */
+function renderFlowParagraph(
+  spans: Span[],
+  ctx: InlineCtx,
+  textStyle: TextStyle,
+  keyPrefix: string,
+): React.ReactNode {
+  const segments: React.ReactNode[] = [];
+  spans.forEach((span, i) => {
+    const key = `${keyPrefix}-f-${i}`;
+    if (span.type === 'codespan') {
+      if (!span.text) return;
+      segments.push(
+        <View key={key} style={ctx.pillWrap}>
+          <Text style={ctx.pillText} selectable={ctx.selectable}>
+            {span.text}
+          </Text>
+        </View>,
+      );
+      return;
+    }
+    if (span.type === 'text' && !span.text) return;
+    segments.push(
+      <Text key={key} style={textStyle} selectable={ctx.selectable}>
+        {renderSpans([span], ctx, key)}
+      </Text>,
+    );
+  });
+  if (segments.length === 0) return null;
+  return <View style={ctx.paraFlow}>{segments}</View>;
+}
+
 // ─── Block renderer ──────────────────────────────────────────────────────
 
 function renderListItem(
@@ -308,6 +423,12 @@ function renderListItem(
             fontSize={typeof s.base.fontSize === 'number' ? s.base.fontSize : undefined}
           />
         </View>
+      ) : Platform.OS === 'android' && spansContainCode(item.spans) ? (
+        // Android: rounded inline-code pills via the flow renderer (a View
+        // pill cannot nest inside Text — the item becomes a wrapping row).
+        <View style={s.liFlow}>
+          {renderFlowParagraph(item.spans, ctx, s.base, `${keyPrefix}-li-${index}`)}
+        </View>
       ) : (
         <Text style={s.liContent} selectable={ctx.selectable}>
           {renderSpans(item.spans, ctx, `${keyPrefix}-li-${index}`)}
@@ -327,23 +448,47 @@ function spansLength(spans: Span[]): number {
   return n;
 }
 
+/** Longest unbreakable word length of a span run — the table column
+ *  min-content floor (HTML table-auto never breaks a word to shrink a
+ *  column below its longest word). */
+function spansLongestWord(spans: Span[]): number {
+  let max = 0;
+  for (const span of spans) {
+    if ('children' in span) {
+      max = Math.max(max, spansLongestWord(span.children));
+    } else if (typeof span.text === 'string') {
+      for (const word of span.text.split(/\s+/)) {
+        if (word.length > max) max = word.length;
+      }
+    }
+  }
+  return max;
+}
+
 function renderTable(block: Extract<Block, { type: 'table' }>, s: Styles, ctx: InlineCtx, key: string): React.ReactNode {
   const textAlign = (align: TableAlign): TextStyle | null => {
     if (align === 'center') return { textAlign: 'center' };
     if (align === 'right') return { textAlign: 'right' };
     return null;
   };
-  // HTML table-auto approximation: each column's flex weight is its longest
-  // cell's character count (clamped inside MarkdownTable).
+  // HTML table-auto approximation: each column's natural width comes from
+  // its longest cell's character count and its FLOOR from the longest word
+  // (MarkdownTable water-fills both against the measured card width).
   const colWeights = Array.from({ length: block.header.length }, (_, ci) => {
     let max = spansLength(block.header[ci] ?? []);
     for (const row of block.rows) max = Math.max(max, spansLength(row[ci] ?? []));
+    return max;
+  });
+  const colWordWeights = Array.from({ length: block.header.length }, (_, ci) => {
+    let max = spansLongestWord(block.header[ci] ?? []);
+    for (const row of block.rows) max = Math.max(max, spansLongestWord(row[ci] ?? []));
     return max;
   });
   return (
     <View key={key} style={s.tableWrap}>
       <MarkdownTable
         colWeights={colWeights}
+        colWordWeights={colWordWeights}
         headerCells={block.header.map((cell, ci) => (
           <Text key={ci} style={[s.thText, textAlign(block.aligns[ci] ?? 'left')]} numberOfLines={1}>
             {renderSpans(cell, ctx, `${key}-h-${ci}`)}
@@ -470,11 +615,20 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
     }
   }, [content, streaming]);
 
-  const blocks = useMemo(() => parseBlocks(repaired), [repaired]);
+  const blocks = useMemo(() => parseBlocksCached(repaired, !streaming), [repaired, streaming]);
 
   const ctx: InlineCtx = useMemo(
-    () => ({ tokens, variant, inlineCode: s.inlineCode, selectable: !streaming, isDark }),
-    [tokens, variant, s.inlineCode, streaming, isDark],
+    () => ({
+      tokens,
+      variant,
+      inlineCode: s.inlineCode,
+      pillWrap: s.pillWrap,
+      pillText: s.pillText,
+      paraFlow: s.paraFlow,
+      selectable: !streaming,
+      isDark,
+    }),
+    [tokens, variant, s.inlineCode, s.pillWrap, s.pillText, s.paraFlow, streaming, isDark],
   );
 
   if (!content) return null;
@@ -545,6 +699,16 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
                     mutedColor={tokens.textSecondary}
                     fontSize={typeof s.base.fontSize === 'number' ? s.base.fontSize : undefined}
                   />
+                </View>
+              );
+            }
+            // Android: paragraphs carrying inline code render through the
+            // flow renderer so codespans become REAL rounded View pills
+            // (nested-Text backgrounds are square stock spans there).
+            if (Platform.OS === 'android' && spansContainCode(block.spans)) {
+              return (
+                <View key={i} style={!isLast ? { marginBottom: outerMargin } : undefined}>
+                  {renderFlowParagraph(block.spans, ctx, s.base, `p${i}`)}
                 </View>
               );
             }

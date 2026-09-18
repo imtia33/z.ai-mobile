@@ -19,7 +19,7 @@
  * screen (app/(chat)/settings.tsx); workspace "</>" button only when agent
  * mode AND a chat exists (showWorkspace).
  */
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -32,9 +32,12 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 
+import { Shimmer } from '@/components/chat/markdown/ThinkingPanel';
+
 import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatInputBar, type ChatInputBarRef } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
+import { ChatLoadingSkeleton } from '@/components/chat/ChatLoadingSkeleton';
 import { CaptchaModal } from '@/components/chat/CaptchaModal';
 import { CaptchaEngineView } from '@/components/chat/CaptchaEngineView';
 import {
@@ -58,6 +61,17 @@ import { DEFAULT_CONFIG, type ChatConfig } from '@/components/chat/ConfigSheet';
 import type { AttachSource } from '@/components/chat/AttachSheet';
 import type { Message, Model } from '@/lib/types';
 
+// Task 31 (incremental chat loading): the full server history lands in
+// `messages`, but the list renders only the LAST WINDOW at first — older
+// messages prepend when the reader reaches the top edge. The initial burst
+// commit therefore stays small even for thousand-message histories.
+const MESSAGE_WINDOW = 30;
+/** Scroll distance from the top edge that triggers prepending older msgs. */
+const TOP_LOAD_THRESHOLD_PX = 120;
+/** Cooldown after any data swap before top-edge loading re-arms — guards
+ *  against the mount-time y≈0 scroll events of a freshly swapped list. */
+const TOP_LOAD_GATE_MS = 900;
+
 export default function ChatScreen() {
   const router = useRouter();
   const { user, token } = useSession();
@@ -66,6 +80,10 @@ export default function ChatScreen() {
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  // Task 31: windowed rendering + chat-switch loading surface.
+  const [windowStart, setWindowStart] = useState(0);
+  const [chatLoading, setChatLoading] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [chatId, setChatId] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [selectedModel, setSelectedModel] = useState('glm-5.3');
@@ -84,6 +102,13 @@ export default function ChatScreen() {
   // the bottom; scrolled-up readers keep their position.
   const isNearBottomRef = useRef(true);
   const STICK_TO_BOTTOM_OFFSET_PX = 120;
+  // Task 31 top-edge loading state (refs so the scroll handler stays stable).
+  const loadingOlderRef = useRef(false);
+  const topLoadReadyAtRef = useRef(0);
+  const olderLoadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (olderLoadTimerRef.current) clearTimeout(olderLoadTimerRef.current);
+  }, []);
   const handleListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const distanceFromBottom = Math.max(
@@ -91,13 +116,45 @@ export default function ChatScreen() {
       contentSize.height - layoutMeasurement.height - contentOffset.y,
     );
     isNearBottomRef.current = distanceFromBottom <= STICK_TO_BOTTOM_OFFSET_PX;
-  }, []);
+    // Reached the top edge with older messages still parked? Prepend the
+    // next window. maintainVisibleContentPosition on the FlatList keeps the
+    // reader anchored to the same message (no jump). Gated by the cooldown
+    // so mount-time y≈0 events of a freshly swapped list cannot fire it.
+    // (windowStart flows in via closure — deps below; a ref mirror trips
+    // react-hooks/immutability once the value feeds a hook dep.)
+    if (
+      contentOffset.y <= TOP_LOAD_THRESHOLD_PX &&
+      !loadingOlderRef.current &&
+      Date.now() > topLoadReadyAtRef.current &&
+      windowStart > 0
+    ) {
+      loadingOlderRef.current = true;
+      setLoadingOlder(true);
+      setWindowStart((s) => Math.max(0, s - MESSAGE_WINDOW));
+      topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
+      if (olderLoadTimerRef.current) clearTimeout(olderLoadTimerRef.current);
+      olderLoadTimerRef.current = setTimeout(() => {
+        olderLoadTimerRef.current = null;
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }, 600);
+    }
+  }, [windowStart]);
   const handleContentSize = useCallback(() => {
     if (isNearBottomRef.current) {
       listRef.current?.scrollToEnd({ animated: false });
     }
   }, []);
   const historyDrawerRef = useRef<ChatHistoryDrawerRef>(null);
+  /** Stale-open sequence guard (Task 31): only the LATEST handleOpenChat
+   *  call may commit chat state — rapid chat switching cannot interleave. */
+  const openSeqRef = useRef(0);
+  /** Composer send guard while a chat is loading (messages are cleared — a
+   *  turn sent into the cleared buffer would race the incoming history). */
+  const chatLoadingRef = useRef(false);
+  useEffect(() => {
+    chatLoadingRef.current = chatLoading;
+  }, [chatLoading]);
   /** Composer imperative handle — limit-rollback restores the unsent text. */
   const inputBarRef = useRef<ChatInputBarRef>(null);
   /** /api/models catalog cache — resolves a chat's model NAME from its id
@@ -141,6 +198,13 @@ export default function ChatScreen() {
     });
   }, []);
   useEffect(() => { applyModelPreference('chat'); }, [applyModelPreference]);
+
+  /** Visible slice — the newest MESSAGE_WINDOW messages first, older ones
+   *  prepend at the top edge (Task 31). */
+  const visibleMessages = useMemo(
+    () => (windowStart > 0 ? messages.slice(windowStart) : messages),
+    [messages, windowStart],
+  );
 
   // ── Captcha challenge state (R1 §14 / R2 §6.3) ────────────────────────
   // When the stream demands FRONTEND_CAPTCHA_REQUIRED the turn is parked
@@ -225,6 +289,18 @@ export default function ChatScreen() {
   // a failed batch degrades to stubs/inline instead of killing the open.
   const handleOpenChat = useCallback(async (id: string) => {
     if (isStreaming) return;
+    // Stale-open guard: two rapid chat selections must not interleave —
+    // only the LATEST open may write messages/chat state.
+    const seq = ++openSeqRef.current;
+    // Task 31 (chat-switch UX): unrender the previous chat IMMEDIATELY and
+    // cover the list area with a skeleton — the user waits on a loading
+    // surface instead of staring at a frozen old conversation (and the
+    // swapped-in history no longer competes with the old rows' teardown).
+    const prevMessages = messagesRef.current;
+    setChatLoading(true);
+    applyMessages(() => []);
+    setWindowStart(0);
+    topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
     // Task 29-c (open-freeze): kick the Shiki engine + grammar loads NOW so
     // that CPU work overlaps the two network round-trips below (fetchChat +
     // batch) instead of firing from the first CodeBlock effect right after
@@ -234,6 +310,7 @@ export default function ChatScreen() {
     void preloadHighlighter();
     try {
       const chat = await fetchChat(id);
+      if (seq !== openSeqRef.current) return; // a newer open superseded this one
       const cd = chat.chat;
       const map: Record<string, Message> = { ...(cd.history?.messages ?? {}) };
       // Batch-fetch the real content for v2 chats (R3 M1). v1 inline chats
@@ -333,13 +410,28 @@ export default function ChatScreen() {
       // still written SYNCHRONOUSLY inside applyMessages (persistTurn contract
       // intact) and the final committed list is identical — only render
       // priority changes.
+      // Task 31: the swap renders ONLY the newest window (MESSAGE_WINDOW);
+      // startTransition keeps taps/typing responsive through the burst.
       React.startTransition(() => {
         applyMessages(() => list);
+        const nextWindowStart = Math.max(0, list.length - MESSAGE_WINDOW);
+        setWindowStart(nextWindowStart);
+        setChatLoading(false);
+        topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
       });
       const emptyAssistant = list.filter(m => m.role === 'assistant' && !m.content.trim()).length;
       console.log('[chat] opened chat:', chat.id, 'messages:', list.length, `(batched: ${batched}, type: ${chat.type}, emptyAssistant: ${emptyAssistant})`);
     } catch (e) {
       console.warn('[chat] open chat failed:', e);
+      if (seq === openSeqRef.current) {
+        setChatLoading(false);
+        // Restore the previous conversation — a failed open must not leave
+        // the screen empty after the optimistic unrender.
+        if (prevMessages.length > 0) {
+          applyMessages(() => prevMessages);
+          setWindowStart(Math.max(0, prevMessages.length - MESSAGE_WINDOW));
+        }
+      }
       showErrorToast(e, 'Could not open chat');
     }
   }, [isStreaming, applyMessages, ensureModelCatalog]);
@@ -356,6 +448,8 @@ export default function ChatScreen() {
     titleRef.current = 'New Chat';
     setChatTitle('New Chat');
     applyMessages(() => []);
+    setWindowStart(0);
+    setChatLoading(false);
     // Fresh chat — restore the mode's remembered model (lib/model-prefs).
     void applyModelPreference(isAgentMode ? 'agent' : 'chat');
   }, [isStreaming, applyMessages, isAgentMode, applyModelPreference]);
@@ -1006,6 +1100,10 @@ export default function ChatScreen() {
   }, []);
 
   const handleSend = useCallback(async (text: string) => {
+    if (chatLoadingRef.current) {
+      console.log('[chat] send ignored — chat is loading');
+      return;
+    }
     console.log('[chat] send:', text.substring(0, 50));
 
     // Model is stamped per turn; once messages exist it is locked in the UI
@@ -1232,7 +1330,12 @@ export default function ChatScreen() {
       {/* Message list — plain FlatList. The old HeroUI ScrollShadow +
           SVG-gradient shim rendered an OPAQUE dark band over the scrolled
           content (user report: "black part when I scroll") — removed. */}
-      {messages.length === 0 ? (
+      {chatLoading ? (
+        /* Task 31 (chat-switch UX): the skeleton covers the chat area the
+            moment a chat is selected — no frozen old content, no empty
+            flash, the wait is explicit. */
+        <ChatLoadingSkeleton />
+      ) : messages.length === 0 ? (
         <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40, paddingBottom: 24 }}>
           <Text style={{ fontSize: 22, fontWeight: '700', color: isDark ? '#f5f5f7' : '#0a0a0c', textAlign: 'center', marginBottom: 8 }}>
             How can I help you today?
@@ -1252,7 +1355,7 @@ export default function ChatScreen() {
            untouched. */
         <FlatList
           ref={listRef}
-          data={messages}
+          data={visibleMessages}
           keyExtractor={(item) => item.id}
           renderItem={renderMessage}
           style={{ flex: 1 }}
@@ -1262,6 +1365,19 @@ export default function ChatScreen() {
           onContentSizeChange={handleContentSize}
           onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
           keyboardShouldPersistTaps="handled"
+          // Task 31: keep the reader anchored when older messages prepend at
+          // the top edge (RN 0.86 VirtualizedList tracks the first visible
+          // item key and scrolls by the inserted height — no jump).
+          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+          ListHeaderComponent={
+            loadingOlder ? (
+              <View style={{ paddingVertical: 10, alignItems: 'center' }}>
+                <Shimmer duration={1}>
+                  <Text style={{ fontSize: 12, color: isDark ? '#9aa' : '#666' }}>Loading earlier messages…</Text>
+                </Shimmer>
+              </View>
+            ) : null
+          }
           initialNumToRender={6}
           maxToRenderPerBatch={8}
           updateCellsBatchingPeriod={50}

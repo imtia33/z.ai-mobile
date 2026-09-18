@@ -149,14 +149,11 @@ export interface ThinkingPanelProps {
   variant?: 'reasoning' | 'code_interpreter';
 }
 
-/** First non-empty line, markdown decorations stripped (web Tne). */
-function firstLineSummary(text: string): string {
-  for (const raw of text.split('\n')) {
-    const line = raw.replace(/^[#>\s`*-]+/, '').trim();
-    if (line.length > 0) return line.length > 90 ? `${line.slice(0, 89)}…` : line;
-  }
-  return '';
-}
+/** First non-empty line, markdown decorations stripped — REMOVED from the
+ *  collapsed header per user report ("I can partially see the reasoning
+ *  contents when collapsed — I want it visible ONLY in opened mode"): the
+ *  first-line preview WAS reasoning content leaking into the collapsed
+ *  state. Collapsed now renders header chrome only. */
 
 const CHEVRON_TIMING = { duration: 200, easing: Easing.out(Easing.cubic) };
 
@@ -176,8 +173,6 @@ function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'rea
     if (steps && steps.length > 0) return steps.filter((s) => typeof s === 'string' && s.length > 0);
     return typeof content === 'string' && content ? [content] : [];
   }, [steps, content]);
-
-  const summary = useMemo(() => firstLineSummary(stepList[0] ?? ''), [stepList]);
 
   // CRASH-SAFE rotation: withTiming runs INSIDE useDerivedValue (numeric
   // target); the style worklet reads the numeric .value and only THEN
@@ -214,12 +209,8 @@ function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'rea
       >
         <SparkleIcon color={tokens.textTertiary} />
         {label}
-        {/** Collapsed done state shows the first-line summary (web h8/Tne). */}
-        {!isOpen && !isStreaming && summary.length > 0 && (
-          <Text style={[styles.summary, { color: tokens.thoughtText }]} numberOfLines={1}>
-            {summary}
-          </Text>
-        )}
+        {/* (collapsed first-line summary REMOVED — user: reasoning content
+            must be visible only in the opened state) */}
         <Reanimated.View style={chevronStyle}>
           <ChevronIcon color={tokens.textTertiary} />
         </Reanimated.View>
@@ -273,13 +264,6 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 14,
     lineHeight: 20,
-  },
-  summary: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 16,
-    textAlign: 'right',
-    marginLeft: 8,
   },
   // web content wrapper: w-full overflow-hidden h-auto mb-4
   content: {
