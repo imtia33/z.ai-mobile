@@ -83,6 +83,11 @@ export default function ChatScreen() {
   const [isStreaming, setIsStreaming] = useState(false);
   // Task 31: windowed rendering + chat-switch loading surface.
   const [windowStart, setWindowStart] = useState(0);
+  // Round 35: the prepend anchor (maintainVisibleContentPosition) stays
+  // UNMOUNTED until the initial land-at-bottom is observed — see the
+  // arm block in handleListScroll. The web does the same: land first
+  // (scrollTop=scrollHeight once on open), anchor only in load-older.
+  const [mcpArmed, setMcpArmed] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [chatId, setChatId] = useState<string | null>(null);
@@ -117,6 +122,23 @@ export default function ChatScreen() {
       contentSize.height - layoutMeasurement.height - contentOffset.y,
     );
     isNearBottomRef.current = distanceFromBottom <= STICK_TO_BOTTOM_OFFSET_PX;
+    // Round 35 (web parity): MCP — the prepend anchor — arms only AFTER the
+    // initial anchor is OBSERVED. The web lands on the newest message with a
+    // single scrollTop=scrollHeight on open (bundle `ee()`), and only its
+    // load-older path re-anchors (scrollTop += heightDelta). With MCP mounted
+    // from the first frame, VirtualizedList pins the first visible (oldest)
+    // cell and counters every scrollToEnd — the user-reported "opens at the
+    // oldest messages, paginating toward the new ones" bug. Arming requires
+    // (a) the reader OBSERVED at the bottom and (b) the post-swap cooldown
+    // expired, so the mount burst can never re-anchor mid-flight.
+    if (
+      !mcpArmed &&
+      windowStart > 0 &&
+      Date.now() > topLoadReadyAtRef.current &&
+      distanceFromBottom <= STICK_TO_BOTTOM_OFFSET_PX
+    ) {
+      setMcpArmed(true);
+    }
     // Reached the top edge with older messages still parked? Prepend the
     // next window. maintainVisibleContentPosition on the FlatList keeps the
     // reader anchored to the same message (no jump). Gated by the cooldown
@@ -140,7 +162,7 @@ export default function ChatScreen() {
         setLoadingOlder(false);
       }, 600);
     }
-  }, [windowStart]);
+  }, [windowStart, mcpArmed]);
   const handleContentSize = useCallback(() => {
     if (isNearBottomRef.current) {
       listRef.current?.scrollToEnd({ animated: false });
@@ -301,6 +323,9 @@ export default function ChatScreen() {
     setChatLoading(true);
     applyMessages(() => []);
     setWindowStart(0);
+    // Round 35: a fresh open must land at the BOTTOM unopposed — the
+    // prepend anchor rearms only after the landing is observed.
+    setMcpArmed(false);
     topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
     // Task 29-c (open-freeze): kick the Shiki engine + grammar loads NOW so
     // that CPU work overlaps the two network round-trips below (fetchChat +
@@ -1369,15 +1394,16 @@ export default function ChatScreen() {
           // Task 31: keep the reader anchored when older messages prepend at
           // the top edge (RN 0.86 VirtualizedList tracks the first visible
           // item key and scrolls by the inserted height — no jump).
-          // Task 32 CRITICAL FIX (user: "I am at the first message when
-          // loaded but I should be bottom of the list seeing the newest
-          // message"): MCP is only active while a prepend window exists.
-          // With MCP always on, VirtualizedList anchors the FIRST visible
-          // cell (the oldest rendered message) during the initial burst and
-          // every onContentSizeChange scrollToEnd was countered by the
-          // anchor restore — the list landed (and stayed) at the top. With
-          // windowStart === 0 nothing ever prepends, so MCP is pure harm.
-          maintainVisibleContentPosition={windowStart > 0 ? { minIndexForVisible: 0 } : undefined}
+          // Task 32: MCP was disabled at windowStart===0 (nothing prepends).
+          // Round 35 (web parity — the ACTUAL fix for "I am at the first
+          // message when loaded"): MCP is also UNMOUNTED until the initial
+          // land-at-bottom is observed (mcpArmed). Mounted from the first
+          // frame, it pins the first visible (oldest) cell and counters
+          // every scrollToEnd during the burst — exactly the reported
+          // oldest-first behavior on any chat longer than one window.
+          maintainVisibleContentPosition={
+            windowStart > 0 && mcpArmed ? { minIndexForVisible: 0 } : undefined
+          }
           ListHeaderComponent={
             loadingOlder ? (
               <View style={{ paddingVertical: 10, alignItems: 'center' }}>
