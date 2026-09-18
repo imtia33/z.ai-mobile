@@ -34,9 +34,9 @@
  * MODE FILTER (user directive: "the chat history should reflect based on
  * agent mode selected or chat mode selected"):
  *   - `mode='chat'` (default)  → GET /chats/?page=N&type=default (R3 L1).
- *     `mode='agent'`           → GET /chats/?page=N&type=agent  (R3 L1
- *     documented values). Wire the prop to the composer's mode toggle at
- *     the integration site; index.tsx keeps working without passing it.
+ *     `mode='agent'`           → GET /chats/?page=N&type=general_agent —
+ *     LIVE-BUNDLE value (web's ["agentChatList"] query passes
+ *     "general_agent", NOT the doc's "agent" which 0-returns).
  *   - Pinned list: fetchPinnedChats() (R3 L2, full Chat[]) takes NO type
  *     param, so it is filtered client-side — agent keeps
  *     type === 'general_agent', chat keeps type === 'default'. Both
@@ -195,8 +195,10 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
 
     // ── Mode filter (R3 L1 type param + client-side pinned filter) ───────
     const mode: HistoryMode = modeProp ?? 'chat';
-    // R3 L1 documented `type` values: "default" = chat mode, "agent" = agent.
-    const chatType = mode === 'agent' ? 'agent' : 'default';
+    // LIVE-BUNDLE CORRECTION (worklog Task 24): the web's agent sidebar query
+    // is wc(token, page, "general_agent", channel) — the doc's "agent" value
+    // returns [] on the live API. The param matches Chat.type exactly.
+    const chatType = mode === 'agent' ? 'general_agent' : 'default';
 
     // ── Safe areas (see header note) ─────────────────────────────────────
     const insets = useSafeAreaInsets();

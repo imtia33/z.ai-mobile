@@ -23,6 +23,7 @@ import type {
   SSEEvent,
   Model,
   ChatCompletionData,
+  Message,
   MessageStatusHistory,
   MessageSource,
 } from './types';
@@ -83,6 +84,12 @@ export function classifyLimitError(code: unknown, message: string): LimitKind | 
 
 // ─── Chat list ──────────────────────────────────────────────────────────
 
+// R3 L1 `type` param — LIVE-BUNDLE CORRECTION (worklog Task 24): the web's
+// agent-mode sidebar query is `wc(token, page, "general_agent", channel)`
+// (bundle: queryFn of the ["agentChatList"] useInfiniteQuery) — the value
+// "agent" from the R3 doc's L1 row is an inference error and returns [] on
+// the live API. The server matches the param against the record's Chat.type
+// value exactly ("default" | "intern" | "general_agent").
 export async function fetchChats(page = 1, type = 'default'): Promise<ChatSummary[]> {
   return api.request<ChatSummary[]>(`/api/v1/chats/?page=${page}&type=${type}`, { auth: true });
 }
@@ -108,6 +115,28 @@ export async function createChat(chat: Partial<ChatData>, botId?: string): Promi
 
 export async function fetchChat(id: string): Promise<Chat> {
   return api.request<Chat>(`/api/v1/chats/${id}`, { auth: true });
+}
+
+/**
+ * POST /api/v1/chats/{id}/messages/batch (R3 M1) — the ONLY way message
+ * CONTENT reaches the client for message_version ≥ 2 chats (everything the
+ * web saved since the v2 storage migration). GET /chats/{id} returns only
+ * id-stubs in `chat.history.messages` (id/parentId/childrenIds, no content)
+ * and an empty `chat.messages` array — exactly the "opened chat: messages: 0"
+ * device symptom. The web hydrates by batching Object.keys(history.messages)
+ * (bundle Kr → Hr → hse) and merging the `{[id]: Message}` response over the
+ * stub map. For v1 (inline) chats the server answers `data: {}` — harmless.
+ */
+export async function fetchChatMessages(
+  id: string,
+  ids: string[],
+): Promise<Record<string, Message>> {
+  if (ids.length === 0) return {}; // server 400s on empty ids — skip (web: In walk yields [])
+  const res = await api.request<{ data?: Record<string, Message> }>(
+    `/api/v1/chats/${id}/messages/batch`,
+    { method: 'POST', auth: true, body: { ids } },
+  );
+  return res?.data ?? {};
 }
 
 export async function updateChat(id: string, chat: Partial<ChatData>): Promise<Chat> {

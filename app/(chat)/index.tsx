@@ -45,7 +45,7 @@ import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/histo
 import { SettingsSheet, type SettingsSheetRef } from '@/components/settings/SettingsScreen';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
-import { createChat, streamChatCompletion, updateChat, fetchChat, type LimitKind } from '@/lib/chat-api';
+import { createChat, streamChatCompletion, updateChat, fetchChat, fetchChatMessages, type LimitKind } from '@/lib/chat-api';
 import { showErrorToast, showToast } from '@/lib/toast';
 import { uuidv4 } from '@/lib/uuid';
 import { DEFAULT_CONFIG, type ChatConfig } from '@/components/chat/ConfigSheet';
@@ -144,12 +144,31 @@ export default function ChatScreen() {
   // the currentId leaf up via parentId → linear display list. Hydration MUST
   // land in messagesRef (via applyMessages) BEFORE any persistTurn so the
   // next full-replace write contains the server history (4-e F2/F3 guard).
+  //
+  // v2 STORAGE (web Kr → Hr → hse parity, worklog Task 24): GET returns only
+  // ID-STUBS in chat.history.messages (no content) and an empty messages
+  // array — content arrives exclusively via POST /chats/{id}/messages/batch
+  // keyed by Object.keys(history.messages). Batch-merge BEFORE the walk;
+  // a failed batch degrades to stubs/inline instead of killing the open.
   const handleOpenChat = useCallback(async (id: string) => {
     if (isStreaming) return;
     try {
       const chat = await fetchChat(id);
       const cd = chat.chat;
-      const map: Record<string, Message> = cd.history?.messages ?? {};
+      const map: Record<string, Message> = { ...(cd.history?.messages ?? {}) };
+      // Batch-fetch the real content for v2 chats (R3 M1). v1 inline chats
+      // answer data:{} — harmless; empty keys skip the call (server 400s).
+      const stubIds = Object.keys(map);
+      let batched = 0;
+      if (stubIds.length > 0) {
+        try {
+          const data = await fetchChatMessages(id, stubIds);
+          Object.assign(map, data);
+          batched = Object.keys(data).length;
+        } catch (e) {
+          console.warn('[chat] messages batch failed (continuing with stubs/inline):', e);
+        }
+      }
       let list: Message[] = [];
       let cur: string | null = cd.currentId ?? cd.messages?.[cd.messages.length - 1]?.id ?? null;
       if (cur && map[cur]) {
@@ -184,7 +203,7 @@ export default function ChatScreen() {
       const lastAssistant = [...list].reverse().find(m => m.role === 'assistant');
       if (lastAssistant?.modelName) setSelectedModelName(lastAssistant.modelName);
       applyMessages(() => list);
-      console.log('[chat] opened chat:', chat.id, 'messages:', list.length);
+      console.log('[chat] opened chat:', chat.id, 'messages:', list.length, `(batched: ${batched}, type: ${chat.type})`);
     } catch (e) {
       console.warn('[chat] open chat failed:', e);
       showErrorToast(e, 'Could not open chat');
