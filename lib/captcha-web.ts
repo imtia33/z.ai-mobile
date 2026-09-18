@@ -162,6 +162,27 @@ export function buildBridgeJS(sessionToken: string | null): string {
    * sees this, the page can take page-context completion requests
    * (window.__rnSendChat) even if AliyunCaptcha.js never boots. */
   post({ type:'bridge_ready', message: String(location.href).slice(0,120) });
+  /* FE-VERSION SCRAPE — once per page load: after the page loads, fetch the
+   * root HTML and scrape the deployed bundle version (prod-fe-*). A stale
+   * bundled X-FE-Version constant gets 426-class rejections; the live value
+   * is posted via the bridge, stored by lib/captcha-engine.ts (getFeVersion)
+   * and used by BOTH send transports. Guarded by a flag so the load event
+   * and any re-injection can never double-scrape within one document. */
+  try {
+    var scrapeFe = function(){
+      if (window.__rnFeVersionScraped) return;
+      window.__rnFeVersionScraped = true;
+      fetch(location.origin + '/', { credentials:'include' })
+        .then(function(r){ return r.text(); })
+        .then(function(t){
+          var m = t.match(/prod-fe-[0-9][0-9.]*/);
+          if (m) post({ type:'fe_version', version: m[0] });
+        })
+        .catch(function(){});
+    };
+    if (document.readyState === 'complete') scrapeFe();
+    else window.addEventListener('load', scrapeFe);
+  } catch(e){}
 })();
 `;
 }
@@ -244,7 +265,10 @@ export function buildSendChatJS(): string {
           'Accept-Language': String(meta.acceptLanguage || 'en-US'),
           'X-FE-Version': String(meta.feVersion || ''),
           'X-Signature': String(meta.sig || ''),
-          'Accept': 'text/event-stream'
+          'Accept': 'text/event-stream',
+          /* Parity header observed on working web clients (risk-engine region
+           * hint) — matches the native fallback transport in chat-api. */
+          'x-region': 'overseas'
         };
         if (devId) headers['X-Device-ID'] = devId;
         post2({ type:'send_debug', text:'page-context fetch ' + String(meta.url || '').slice(0, 90) + ' deviceId=' + (devId ? 'present' : 'absent') });
@@ -315,6 +339,14 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
   window.__rnCaptchaBooted = true;
   var AUTO_SHOW = ${autoShow};
   var RN_TOKEN = ${tokenJson};
+
+  /* F5: mint lifecycle flag. A traceless auto-pass NEVER shows a popup —
+   * that IS the normal success, not a wedged mint. Settled = this mint
+   * attempt reached a terminal state (success OR a real captcha_error); the
+   * popup probes must stop second-guessing it. Without this they fired a
+   * false 'popup never appeared' captcha_error at 5.5s, making the engine
+   * reload MID-MINT and manufacturing stale-token / dead-bridge windows. */
+  window.__rnMintSettled = false;
 
   /* ---- cookie harvest (session parity, see lib/cookie-jar.ts) ------- */
   function harvestCookies(){
@@ -487,20 +519,39 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
     } catch(e){ return false; }
   }
 
+  /* F5: probe timers are tracked so a settled mint cancels the rest — no
+   * zombie probe may post captcha_error after success. */
+  var probeTimers = [];
+  function clearProbes(){
+    for (var i = 0; i < probeTimers.length; i++) clearTimeout(probeTimers[i]);
+    probeTimers = [];
+  }
+  function settleMint(){
+    try { window.__rnMintSettled = true; } catch(e){}
+    clearProbes();
+  }
   function scheduleProbes(){
+    clearProbes();
     [1200, 2800, 5500].forEach(function(t){
-      setTimeout(function(){
+      probeTimers.push(setTimeout(function(){
+        /* F5: a settled mint (traceless auto-pass OR an already-reported
+         * error) is terminal — probes never override it with the false
+         * 'popup never appeared' captcha_error. */
+        if (window.__rnMintSettled) return;
         var anyVisible = probePopup();
         if (!anyVisible && t === 5500) {
+          settleMint();
           post({ type:'captcha_error', message:'popup never appeared after trigger click — see net/probe logs' });
         }
-      }, t);
+      }, t));
     });
   }
 
   /* BN() parity: (re)init the SDK with the site's exact config, then click
    * the hidden trigger — the web does this sequence before EVERY send. */
   function startChallenge(){
+    /* F5: each mint attempt starts fresh — probes are meaningful again. */
+    try { window.__rnMintSettled = false; } catch(e){}
     ensureElements();
     var sceneId = location.hostname === 'chat.z.ai' ? 'didk33e0' : 'xswyjefn';
     try {
@@ -526,16 +577,20 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
             post({ type:'log', level:'boot', text:'success param: ' + desc });
           } catch(e1){}
           if (captchaVerifyParam == null || captchaVerifyParam === '') {
+            settleMint(); /* F5: mint attempt concluded (error) — stop the probes */
             post({ type:'captcha_error', message:'captcha success fired without a verify param' });
             return;
           }
           harvestCookies();
+          settleMint(); /* F5: mint reached terminal SUCCESS — stop the probes */
           post({ type:'captcha_success', captchaVerifyParam: captchaVerifyParam });
         },
         fail: function (err) {
+          settleMint(); /* F5: mint attempt concluded (error) — stop the probes */
           post({ type:'captcha_error', message:'captcha fail: ' + (typeof err === 'object' ? JSON.stringify(err).slice(0, 200) : String(err).slice(0, 200)) });
         },
         onError: function (err) {
+          settleMint(); /* F5: mint attempt concluded (error) — stop the probes */
           post({ type:'captcha_error', message:'captcha onError: ' + (typeof err === 'object' ? JSON.stringify(err).slice(0, 200) : String(err).slice(0, 200)) });
         },
         getInstance: function (instance) {

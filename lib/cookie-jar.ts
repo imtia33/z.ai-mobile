@@ -67,6 +67,13 @@ export function getCookieHeader(): string | null {
   return pairs.join('; ');
 }
 
+/** True when the jar currently holds at least one tracked z.ai cookie —
+ * fingerprint parity input: `cookie_enabled` is reported 'true' only when
+ * the session really has cookies to send (see lib/fingerprint.ts). */
+export function hasCookies(): boolean {
+  return jar.size > 0;
+}
+
 /** Diagnostics. */
 export function jarSnapshot(): string {
   return getCookieHeader() ?? '(empty)';

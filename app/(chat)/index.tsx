@@ -134,6 +134,12 @@ export default function ChatScreen() {
     configRef.current = config;
   }, [config]);
 
+  // F8 (modalActive leak): if this screen unmounts while the challenge modal
+  // is open, the engine's modalActive flag would stay true forever — every
+  // later send would resolve token-less (engine stands down while the modal
+  // "owns" minting). Clear it on unmount.
+  useEffect(() => () => setModalActive(false), []);
+
   // Single writer for messages — keeps messagesRef in sync synchronously.
   const applyMessages = useCallback((fn: (prev: Message[]) => Message[]) => {
     const next = fn(messagesRef.current);

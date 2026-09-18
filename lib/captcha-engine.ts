@@ -49,7 +49,9 @@ export interface EngineEvent {
     | 'send_status'
     | 'send_chunk'
     | 'send_done'
-    | 'send_error';
+    | 'send_error'
+    /** X-FE-Version scraped from the live page's root HTML (FE-VERSION parity). */
+    | 'fe_version';
   level?: string;
   text?: string;
   captchaVerifyParam?: string;
@@ -67,6 +69,8 @@ export interface EngineEvent {
   reqId?: string;
   /** HTTP status of the page-context fetch. */
   status?: number;
+  /** X-FE-Version scraped from the live page's root HTML (fe_version). */
+  version?: string;
 }
 
 interface PendingRequest {
@@ -75,8 +79,13 @@ interface PendingRequest {
   kicked: boolean;
 }
 
-const CACHE_TTL_MS = 100_000; // single-use token stays fresh ~100s
 const CHALLENGE_RETRY_MS = 300_000; // re-test the risk engine every 5 min
+/** FRESH-TOKEN GUARD — the operative cache-drain bound: Aliyun verify params
+ * are SINGLE-USE ("each token can only be verified once — reuse returns
+ * F008"). A cached token older than this is discarded and re-minted instead
+ * of replayed; mints are cheap and a stale/over-age param is a guaranteed
+ * server reject. Replaces the legacy 100s cache TTL as the drain threshold. */
+const FRESH_TOKEN_MAX_AGE_MS = 60_000;
 
 let engineReady = false;
 /** True once the page's bridge (+ __rnSendChat transport) reports installed.
@@ -90,12 +99,24 @@ let engineReady = false;
  * mint context → server reject. */
 let pageBridgeReady = false;
 let pending: PendingRequest | null = null;
+/** The in-flight mint promise (F3 dedupe): concurrent callers await THIS
+ * instead of getting an instant null while a mint is already running. */
+let pendingPromise: Promise<string | null> | null = null;
 let kickHandler: (() => void) | null = null;
 let reloadHandler: (() => void) | null = null;
 let cachedToken: string | null = null;
 let cachedAt = 0;
 let challengeMode = false;
 let challengeSince = 0;
+/** Latest X-FE-Version scraped from the live z.ai page's root HTML. Null
+ * until the first scrape lands; callers fall back to the bundled ZAI_FE_VERSION.
+ * Survives engine restarts — the site version does not change per reload. */
+let zaiFeVersion: string | null = null;
+
+/** Live X-FE-Version from the engine page (null until scraped once). */
+export function getFeVersion(): string | null {
+  return zaiFeVersion;
+}
 /** True while the visible CaptchaModal owns token minting — the engine stands
  * down (no pre-warm, no background mints, instant nulls) so only ONE captcha
  * session runs at a time, exactly like the web (one BN() at a time). */
@@ -114,9 +135,12 @@ export function setEngineHandlers(handlers: { kick: () => void; reload: () => vo
 // HttpOnly+session cookies, the ARMS _arms_uid device identity, Chrome UA and
 // browser-set Origin/Referer. The SSE body is streamed back as send_chunk
 // events and fed into chat-api's shared parser. Native XHR remains the
-// fallback whenever the page cannot take the request BEFORE a response starts
-// (engine not ready, injection lost, watchdog) — never after, so a request
-// that already reached the server can never be duplicated.
+// fallback ONLY when the page cannot take the request before anything was
+// injected (engine not ready, bridge down, injection returned ok:false) —
+// every post-injection timeout/error settles as 'fail' (surface the error,
+// no native resend): the request may already be in flight server-side and a
+// page-minted captcha_verify_param is SINGLE-USE — a native duplicate would
+// consume it in the wrong context and poison the session.
 
 interface ActiveSend {
   reqId: string;
@@ -220,13 +244,18 @@ export function webviewSendStream(opts: WebViewSendOptions): Promise<'completed'
       resolve,
       detach,
     };
-    // No HTTP status within 12s of the send = page wedged/reloaded → the
-    // request most likely never left → native fallback.
+    // F2: no HTTP status within 12s of the send = page wedged/reloaded. The
+    // injections DID depart (an injection failure already settled 'preflight'
+    // below), so the fetch may still be in flight server-side → settle 'fail'
+    // (surface the error, NO native resend). A native duplicate here would
+    // double-spend the same single-use captcha_verify_param (Aliyun F008) and
+    // consume it in the wrong browser context (server: "Captcha verification
+    // failed") — web parity: a dead page fetch surfaces an error.
     activeSend.watchdog = setTimeout(() => {
       const s = activeSend;
       if (s && s.reqId === reqId && !s.gotStatus) {
-        console.log('[captcha-engine] send watchdog — no page response, preflight fail');
-        settleSend('preflight');
+        console.log('[captcha-engine] send watchdog — no page response after injection; failing (no native resend)');
+        settleSend('fail', new Error('Page send timed out before any response — it may still be in flight; please retry.'));
       }
     }, 12_000);
     signal?.addEventListener?.('abort', onAbort);
@@ -341,6 +370,13 @@ export function handleEngineEvent(raw: string): void {
         // and a remount would kill an active SSE request.
         if (!activeSend) {
           pageBridgeReady = false; // the page about to be replaced loses the bridge
+          // F4: the cached token belongs to the OLD document — draining it
+          // into the reload's dead bridge would push the next send onto the
+          // native fallback WITH the param (forbidden). Mirror
+          // markEngineRestarted so the fresh page re-mints from scratch.
+          cachedToken = null;
+          cachedAt = 0;
+          engineReady = false;
           try {
             reloadHandler?.();
           } catch {}
@@ -398,22 +434,66 @@ export function handleEngineEvent(raw: string): void {
         settleSend('done');
       }
       return;
+    case 'fe_version':
+      // FE-VERSION parity: the live page's deployed bundle version, scraped
+      // once per page load (buildBridgeJS). Consumed via getFeVersion() by
+      // BOTH transports in lib/chat-api.ts so a stale bundled constant can
+      // never trip the server's version gate (426-class responses).
+      if (msg.version && msg.version !== zaiFeVersion) {
+        zaiFeVersion = msg.version;
+        console.log('[captcha-engine] X-FE-Version scraped from live page:', zaiFeVersion);
+      }
+      return;
     case 'send_error': {
       const s = activeSend;
       if (s && s.reqId === msg.reqId && !s.settled) {
         const m = msg.message ?? 'page fetch failed';
         if (s.aborted || m === '__ABORTED__') {
           settleSend('done');
-        } else if (!s.gotStatus) {
-          console.log('[captcha-engine] page send failed pre-status — native fallback:', m);
-          settleSend('preflight');
         } else {
+          // F2: post-injection page error (any status) — the fetch was issued
+          // by the page (or died with it) and may have reached the server.
+          // Settle 'fail' to surface the error; NEVER route the caller to a
+          // native resend with the same single-use captcha param.
+          console.log('[captcha-engine] page send failed — surfacing error (no native resend):', m);
           settleSend('fail', new Error(m));
         }
       }
       return;
     }
   }
+}
+
+/** F3: await an in-flight mint started by another caller. Each caller's own
+ * timeout still applies — if it elapses first the caller gets null (the
+ * shared mint keeps running; its result still lands in the cache). If the
+ * shared mint resolves null/fails, every waiter gets null. */
+function awaitSharedMint(shared: Promise<string | null>, timeoutMs: number): Promise<string | null> {
+  return new Promise<string | null>((resolve) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (!done) {
+        done = true;
+        resolve(null);
+      }
+    }, timeoutMs);
+    shared.then(
+      (token) => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          resolve(token);
+        }
+      },
+      () => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          resolve(null);
+        }
+      },
+    );
+  });
 }
 
 /**
@@ -425,19 +505,33 @@ export function handleEngineEvent(raw: string): void {
  *      when Aliyun auto-passes the risk check;
  *   3. null — send without a token; the reactive modal path covers it.
  *
- * Deduped: concurrent callers share the in-flight mint.
+ * Deduped: concurrent callers share the in-flight mint (each wrapped with
+ * its own timeout; a null/failing shared mint yields null to all).
  */
 export function requestCaptchaToken(timeoutMs = 3500): Promise<string | null> {
-  if (pending) return Promise.resolve(null);
+  // F3: honor the dedupe contract — join the in-flight mint instead of
+  // answering null while someone else's mint is already running.
+  if (pendingPromise) return awaitSharedMint(pendingPromise, timeoutMs);
   // The visible modal owns minting while it is open — don't double-run.
   if (modalActive) return Promise.resolve(null);
   // 1. Single-use cache hit — drain and immediately re-mint in background.
-  if (cachedToken && Date.now() - cachedAt < CACHE_TTL_MS) {
-    const token = cachedToken;
+  // F4 gate: never drain when the page bridge is down — the token's consume
+  // context IS the page; a dead bridge would push the send to the (now
+  // forbidden) native fallback with the param attached.
+  if (cachedToken && isPageBridgeReady()) {
+    const ageMs = Date.now() - cachedAt;
+    if (ageMs <= FRESH_TOKEN_MAX_AGE_MS) {
+      const token = cachedToken;
+      cachedToken = null;
+      cachedAt = 0;
+      scheduleBackgroundMint(250);
+      return Promise.resolve(token);
+    }
+    // FRESH-TOKEN GUARD: single-use param older than 60s — discard and
+    // re-mint instead of replaying a stale token the server would reject.
+    console.log(`[captcha-engine] cached token stale (${Math.round(ageMs / 1000)}s) — discarding, re-minting`);
     cachedToken = null;
     cachedAt = 0;
-    scheduleBackgroundMint(250);
-    return Promise.resolve(token);
   }
   // 2b. Challenge mode: the engine's risk session is being asked to slide.
   // Don't stall the send — but periodically test whether the score recovered.
@@ -449,7 +543,7 @@ export function requestCaptchaToken(timeoutMs = 3500): Promise<string | null> {
     console.log('[captcha-engine] challenge retry window elapsed — attempting mint');
   }
   // 2a. On-demand mint.
-  return new Promise<string | null>((resolve) => {
+  const mint = new Promise<string | null>((resolve) => {
     pending = { resolve, timer: setTimeout(() => resolvePending(null), timeoutMs), kicked: false };
     if (engineReady) {
       pending.kicked = true;
@@ -457,6 +551,16 @@ export function requestCaptchaToken(timeoutMs = 3500): Promise<string | null> {
     }
     // else: the captcha_ready handler kicks when the page finishes booting.
   });
+  pendingPromise = mint;
+  void mint.then(
+    () => {
+      if (pendingPromise === mint) pendingPromise = null;
+    },
+    () => {
+      if (pendingPromise === mint) pendingPromise = null;
+    },
+  );
+  return mint;
 }
 
 /** Engine page restarted (crash/reload) — ready state and cached risk context

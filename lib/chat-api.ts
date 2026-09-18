@@ -8,7 +8,7 @@ import { uuidv4 } from './uuid';
 import { buildCompletionsQuery } from './fingerprint';
 import { getCookieHeader } from './cookie-jar';
 import { getDeviceId } from './device-id';
-import { isPageBridgeReady, webviewSendStream } from './captcha-engine';
+import { getFeVersion, isPageBridgeReady, webviewSendStream } from './captcha-engine';
 import {
   buildSortedPayload,
   computeXSignature,
@@ -157,9 +157,13 @@ export async function streamChatCompletion(
 
   // R1 §19.16: captcha-verified retry merges the Aliyun token into the body
   // exactly as the bundle does (`{ ...payload, captcha_verify_param: oc }`).
+  // F7: build from signedBody, not body — the signature is computed over the
+  // TRIMMED signature_prompt, so the wire body must carry the same trimmed
+  // string (a divergence here is a signature-mismatch reject waiting to
+  // happen on captcha retries).
   const finalBody: ChatCompletionRequest = captchaVerifyParam
-    ? { ...body, captcha_verify_param: captchaVerifyParam }
-    : body;
+    ? { ...signedBody, captcha_verify_param: captchaVerifyParam }
+    : signedBody;
   if (captchaVerifyParam) {
     const desc =
       typeof captchaVerifyParam === 'string'
@@ -217,16 +221,20 @@ export async function streamChatCompletion(
   // ── Transport 1: page-context fetch (auth-parity) ──────────────────
   // The engine page (same document that minted the captcha token) issues
   // the POST itself and streams SSE chunks back through the bridge.
-  // Preflight failure (engine not ready / wedged / busy) falls through to
-  // native XHR — a request that already reached the server is never
-  // duplicated.
+  // Preflight failure (engine not ready / bridge down / busy) falls through
+  // to native XHR — a request that already reached the server is never
+  // duplicated. F1: with a captcha_verify_param attached, a preflight
+  // failure NEVER falls back natively — the param is single-use and was
+  // minted in the page's context; consuming it from a native XHR is a
+  // guaranteed "Captcha verification failed" reject. It routes to the
+  // captcha modal/retry flow instead.
   if (!signal?.aborted) {
     const outcome = await webviewSendStream({
       url,
       bodyJson: JSON.stringify(finalBody),
       signature,
       token,
-      feVersion: ZAI_FE_VERSION,
+      feVersion: getFeVersion() ?? ZAI_FE_VERSION,
       acceptLanguage: 'en-US',
       signal,
       onChunk: feed,
@@ -234,6 +242,21 @@ export async function streamChatCompletion(
       onFail: fail,
     });
     if (outcome === 'completed') {
+      return;
+    }
+    if (captchaVerifyParam) {
+      // F1: never send natively with a page-minted captcha token.
+      console.log(
+        '[chat-api] page transport unavailable with captcha param — routing to captcha modal instead of native fallback (single-use token would be consumed in wrong context)',
+      );
+      if (callbacks.onCaptchaRequired) {
+        callbacks.onCaptchaRequired(
+          'FRONTEND_CAPTCHA_REQUIRED',
+          'Page transport unavailable for the verified send — complete the security check to retry.',
+        );
+        return;
+      }
+      fail(new Error('Captcha-verified send could not use the page transport (no captcha handler wired)'));
       return;
     }
     console.log(
@@ -250,7 +273,13 @@ export async function streamChatCompletion(
   xhr.setRequestHeader('Authorization', `Bearer ${token}`);
   xhr.setRequestHeader('Content-Type', 'application/json');
   xhr.setRequestHeader('Accept-Language', 'en-US');
-  xhr.setRequestHeader('X-FE-Version', ZAI_FE_VERSION);
+  // Parity header observed on working web clients (risk-engine region hint)
+  // — matches the page-context transport in lib/captcha-web.ts.
+  xhr.setRequestHeader('x-region', 'overseas');
+  // FE-VERSION parity: prefer the value scraped from the live page (see
+  // lib/captcha-engine.ts getFeVersion) — a stale constant gets 426-class
+  // rejections. Falls back to the bundled constant until the first scrape.
+  xhr.setRequestHeader('X-FE-Version', getFeVersion() ?? ZAI_FE_VERSION);
   xhr.setRequestHeader('X-Signature', signature);
   xhr.setRequestHeader('Accept', 'text/event-stream');
   // R1 §15: X-Device-ID rides every chat-completions request (bundle's wy()

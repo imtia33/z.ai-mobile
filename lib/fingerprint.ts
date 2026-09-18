@@ -19,6 +19,7 @@
 import { Platform, Dimensions, PixelRatio } from 'react-native';
 import { NativeModules } from 'react-native';
 import { CAPTCHA_USER_AGENT } from './captcha-web';
+import { hasCookies } from './cookie-jar';
 
 export interface FingerprintInput {
   /** ONE timestamp shared by query `timestamp`, sortedPayload and signature_timestamp. */
@@ -111,7 +112,12 @@ export function buildFingerprintParams(input: FingerprintInput): Record<string, 
     timezone_offset: String(-now.getTimezoneOffset()),
     local_time: formatLocalTime(now),
     utc_time: now.toUTCString(),
-    cookie_enabled: 'false',
+    // Parity (working clients): the web reports navigator.cookieEnabled —
+    // truthful true only when a cookie jar actually exists. We have one
+    // (lib/cookie-jar.ts) once any z.ai session/WAF cookie was captured from
+    // the app's responses or the captcha WebViews; a fresh install keeps
+    // 'false'. Claiming cookies we cannot send is a risk signal mismatch.
+    cookie_enabled: hasCookies() ? 'true' : 'false',
     screen_width: String(screenW),
     screen_height: String(screenH),
     screen_resolution: `${screenW}x${screenH}`,
