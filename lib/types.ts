@@ -44,6 +44,16 @@ export interface MessageStatusHistory {
   [key: string]: unknown;
 }
 
+/** Server-stored assistant message content block (live-bundle verified):
+ * {type:"text",content:string} | {type:"reasoning",content:string} |
+ * {type:"tool_calls",content:[...],results?}. The web renders text blocks
+ * as the markdown body and reasoning blocks as the thinking panel. */
+export interface ContentBlock {
+  type: string;
+  content?: unknown;
+  [key: string]: unknown;
+}
+
 export interface Message {
   id: string;
   parentId: string | null;
@@ -66,7 +76,7 @@ export interface Message {
   sources?: MessageSource[];
   statusHistory?: MessageStatusHistory[];
   code_executions?: MessageSource[];
-  content_blocks?: unknown[];
+  content_blocks?: ContentBlock[];
   extra?: {
     im_context?: unknown;
     interrupt_resume?: unknown;

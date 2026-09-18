@@ -162,8 +162,9 @@ interface ChatHistoryDrawerProps {
   /** True once a chat has started — mode is then locked (user directive:
    * "when a chat has started you cannot change the model or the mode"). */
   modeLocked?: boolean;
-  /** Opens the settings sheet — the screen closes the drawer first, then
-   * presents the sheet (round 10: the user bar moved into this footer). */
+  /** Opens the settings screen (app/(chat)/settings.tsx) — the screen
+   * closes the drawer first, then pushes the route (round 11: settings is
+   * a REAL screen, not a sheet; the user bar lives in this footer). */
   onOpenSettings?: () => void;
 }
 
@@ -594,7 +595,8 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                     mode flag (onModeChange); the list re-filters through the
                     `mode` prop round-trip, and the composer toggle reflects
                     the same flag (single source of truth). Locked once a
-                    chat has started (modeLocked) — matches the composer's
+                    chat has started (modeLocked — dimmed + disabled, no lock
+                    glyph per user directive) — matches the composer's
                     model/mode lock; New chat unlocks. */}
                 <View
                   accessibilityRole="tablist"
@@ -661,14 +663,6 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                       </Pressable>
                     );
                   })}
-                  {modeLocked && (
-                    <Icon
-                      name="lock-outline"
-                      size={12}
-                      color={mutedColor}
-                      style={{ marginHorizontal: 6 }}
-                    />
-                  )}
                 </View>
               </View>
 

@@ -23,6 +23,7 @@ export default function ChatLayout() {
     >
       <Tabs.Screen name="index" />
       <Tabs.Screen name="workspace" />
+      <Tabs.Screen name="settings" />
     </Tabs>
   );
 }

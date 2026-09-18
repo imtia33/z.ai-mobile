@@ -36,15 +36,15 @@
  * Trigger: the existing pill look is preserved inside Select.Trigger
  * variant="unstyled" (no stock trigger chrome) — Z tile, model name
  * (Select.Value), animated Select.TriggerIndicator chevron (replaces the
- * static chevron icon), lock icon when locked.
+ * static chevron icon), dimmed when locked (no lock glyph — user directive).
  *
  * Props contract (kept byte-compatible — ChatInputBar renders this with
  * selectedModel/modelName/locked/onSelect and app/(chat)/index.tsx keeps
  * working UNCHANGED):
  *   - selectedModel / modelName : seeded from /api/config default_models
  *     ("glm-5.3") by index.tsx — the Select value mirrors them.
- *   - locked : mid-conversation lock — renders the read-only chip (lock
- *     icon + dimmed) and never mounts the Select, so it cannot open; the
+ *   - locked : mid-conversation lock — renders the read-only chip (dimmed,
+ *     no lock glyph) and never mounts the Select, so it cannot open; the
  *     Select path also passes isDisabled as defense-in-depth.
  *   - onSelect(modelId, modelName) : unchanged signature, fired from the
  *     Select's onValueChange.
@@ -199,8 +199,9 @@ export function ModelPicker({
   // context and THROW "Select compound components cannot be rendered
   // outside the Select component" when rendered standalone — the device
   // crash that fired the moment a turn completed and the model locked.
-  // The locked chip is inert (nothing to open), so plain Text + lock icon
-  // render the same visual without touching Select's context.
+  // The locked chip is inert (nothing to open), so plain Text renders the
+  // same visual without touching Select's context. User directive: no lock
+  // glyph — the dimmed pill alone signals the disabled state.
   if (locked) {
     return (
       <View
@@ -214,7 +215,6 @@ export function ModelPicker({
         >
           {modelName || 'Model'}
         </Text>
-        <Icon name="lock-outline" size={12} color={mutedColor} />
       </View>
     );
   }

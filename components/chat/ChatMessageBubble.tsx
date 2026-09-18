@@ -5,15 +5,16 @@
  *
  * [FORM] anatomy map (see reviews/build-6c-messages.md for the full table):
  *
- *   UserMessage        row, right-aligned; username label (11px medium
- *                      textSecondary) + 20px avatar ABOVE the bubble; bubble
- *                      = bg depth-2, 1px border, radius 16 / top-right 2px
- *                      (rounded-2xl rounded-tr-sm), px 14 py 10, max-w 85%;
- *                      image attachments (≤250px) then content.
+ *   UserMessage        row, right-aligned; NO header row (username label +
+ *                      avatar removed — user directive, the bubble alone
+ *                      renders); bubble = bg depth-2, 1px border, radius 16 /
+ *                      top-right 2px (rounded-2xl rounded-tr-sm), px 14 py 10,
+ *                      max-w 85%; image attachments (≤250px) then content.
  *
- *   AssistantMessage   flat (no bubble), full width:
+ *   AssistantMessage   flat (no bubble), full width (model identity header
+ *                      REMOVED — user directive; the model is shown in the
+ *                      composer instead):
  *     ┌──────────────────────────────────────────────┐
- *     │ [◇] GLM-5.3                                  │ ← model identity header
  *     │ ▾ Thinking…            (ThinkingPanel)       │ ← collapsible, shimmer
  *     │ [icon] status row      (StatusHistoryGroup)  │ ← ToolInvocation style
  *     │ <markdown body>        (MarkdownRenderer)    │ ← Amplify scss typography
@@ -22,8 +23,8 @@
  *     └──────────────────────────────────────────────┘
  *
  * [API] every field consumed is a documented z.ai message field:
- *   content, files, sources, statusHistory, error, model/modelName
- *   (R3 §2.6), thinkingContent (R2 §5.3 thinking phase — see follow-up note).
+ *   content, files, sources, statusHistory, error (R3 §2.6),
+ *   thinkingContent (R2 §5.3 thinking phase — see follow-up note).
  *
  * Streaming-safe memoization (stable renderItem contract for index.tsx):
  *   - keyExtractor MUST stay message.id (FlatList keys = message ids).
@@ -47,7 +48,6 @@ import {
 } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
-import { useSession } from '@/lib/session';
 import type { Message, MessageFile, MessageSource } from '@/lib/types';
 import { MarkdownRenderer } from './markdown/MarkdownRenderer';
 import { ThinkingPanel, Shimmer } from './markdown/ThinkingPanel';
@@ -77,29 +77,14 @@ function openSource(url: string) {
 // ─── User message (Amplify UserMessage.tsx) ──────────────────────────────
 
 function UserMessageView({ message, tokens, styles }: { message: Message; tokens: ReturnType<typeof getAmplifyTokens>; styles: Styles }) {
-  const { user } = useSession();
   const files = message.files ?? [];
   const images = files.filter(isImageFile);
   const otherFiles = files.filter((f) => !isImageFile(f));
 
-  const username = user?.name || 'You';
-  const avatarUrl = typeof user?.profile_image_url === 'string' && /^https?:\/\//.test(user.profile_image_url)
-    ? user.profile_image_url
-    : null;
-  const initial = (username || 'Y').charAt(0).toUpperCase();
-
   return (
     <View style={styles.userRoot}>
-      {/* header row — username label + avatar (justify-end) */}
-      <View style={styles.userHeader}>
-        <Text style={[styles.userLabel, { color: tokens.textSecondary }]}>{username}</Text>
-        {avatarUrl ? (
-          <Image source={{ uri: avatarUrl }} style={[styles.userAvatar, { borderColor: tokens.border }]} />
-        ) : (
-          // i-ph:user-circle-fill fallback
-          <MaterialCommunityIcons name="account-circle" size={20} color={tokens.textSecondary} />
-        )}
-      </View>
+      {/* (header row — username label + avatar — REMOVED per user directive:
+          "remove user name and profile icon from user bubbles") */}
 
       {/* bubble — bg depth-2, border, rounded-2xl rounded-tr-sm, px-3.5 py-2.5 */}
       <View style={[styles.userBubble, { backgroundColor: tokens.bgDepth2, borderColor: tokens.border }]}>
@@ -172,20 +157,17 @@ function AssistantMessageView({
 }) {
   const hasThinking = typeof message.thinkingContent === 'string' && message.thinkingContent.length > 0;
   const hasStatuses = !!message.statusHistory && message.statusHistory.length > 0;
-  const modelName = message.modelName || message.model || 'Assistant';
+  // (model identity header removed per user directive — the composer shows
+  // the model; server records carry no modelName anyway — index.tsx resolves
+  // the composer display name from the /api/models catalog).
   // Errors are toast-only (user directive, round 10): no error card is
   // rendered in the chat — failures surface through toasts only. Historical
   // messages that carry an error object simply show their content.
 
   return (
     <View style={styles.assistantRoot}>
-      {/* model identity header (text-sm textSecondary mb-2 row slot) */}
-      <View style={styles.assistantHeader}>
-        <MaterialCommunityIcons name="brain" size={18} color={tokens.textSecondary} />
-        <Text style={[styles.assistantModelName, { color: tokens.textSecondary }]} numberOfLines={1}>
-          {modelName}
-        </Text>
-      </View>
+      {/* (model identity header — brain icon + model name — REMOVED per user
+          directive; the model is shown in the composer instead) */}
 
       {/* collapsible Thinking panel — ONLY when reasoning content exists.
           (Wiring phase==='thinking' deltas into Message.thinkingContent in
@@ -254,33 +236,13 @@ function makeStyles(tokens: ReturnType<typeof getAmplifyTokens>) {
   return StyleSheet.create({
     // ── user (UserMessage.tsx) ──
     userRoot: {
-      // flex flex-col items-end gap-1 w-full pt-2 pb-1
+      // flex flex-col items-end gap-1 w-full pt-2 pb-1 (header row removed —
+      // user directive; bubble starts the row)
       alignItems: 'flex-end',
       gap: 4,
       paddingTop: 8,
       paddingBottom: 4,
       width: '100%',
-    },
-    userHeader: {
-      // flex items-center gap-1.5 mb-0.5 justify-end
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'flex-end',
-      gap: 6,
-      marginBottom: 2,
-      maxWidth: '85%',
-    },
-    userLabel: {
-      // text-[11px] font-medium
-      fontSize: 11,
-      fontWeight: '500',
-    },
-    userAvatar: {
-      // w-5 h-5 rounded-full border
-      width: 20,
-      height: 20,
-      borderRadius: 10,
-      borderWidth: 1,
     },
     userBubble: {
       // flex flex-col gap-2 bg depth-2 border px-3.5 py-2.5 max-w-[85%]
@@ -336,17 +298,6 @@ function makeStyles(tokens: ReturnType<typeof getAmplifyTokens>) {
       // group relative overflow-hidden w-full (+ Messages.client py-3 rail)
       width: '100%',
       paddingVertical: 12,
-    },
-    assistantHeader: {
-      // text-sm textSecondary mb-2 header row slot + model identity
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-      marginBottom: 8,
-    },
-    assistantModelName: {
-      fontSize: 14,
-      flexShrink: 1,
     },
     pendingRow: {
       flexDirection: 'row',

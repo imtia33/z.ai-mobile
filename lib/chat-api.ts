@@ -20,6 +20,7 @@ import type {
   ChatData,
   ChatSummary,
   ChatCompletionRequest,
+  ContentBlock,
   SSEEvent,
   Model,
   ChatCompletionData,
@@ -137,6 +138,36 @@ export async function fetchChatMessages(
     { method: 'POST', auth: true, body: { ids } },
   );
   return res?.data ?? {};
+}
+
+/**
+ * Server assistant messages keep the answer in `content_blocks` with
+ * `content: ""` (live bundle: the web renders text blocks as the body and
+ * copies via content_blocks.filter(b=>b.type==='text').map(b=>b.content)
+ * .join('\n'); reasoning blocks feed the thinking panel). Normalize so the
+ * content-based renderer shows them. content_blocks is KEPT so a later
+ * updateChat full-replace writes the server shape back (idempotent).
+ * Text blocks join with '\n\n' (paragraph break) — the web renders each
+ * block as a separate markdown segment; a blank line is the safe
+ * equivalent for one flattened string.
+ */
+export function normalizeServerMessage(m: Message): Message {
+  if (m.role !== 'assistant' || (typeof m.content === 'string' && m.content.length > 0)) return m;
+  const blocks = Array.isArray(m.content_blocks) ? m.content_blocks : [];
+  if (blocks.length === 0) return m;
+  const text = blocks
+    .filter((b): b is ContentBlock & { content: string } => b?.type === 'text' && typeof b.content === 'string' && b.content.length > 0)
+    .map(b => b.content)
+    .join('\n\n');
+  const thinking = blocks
+    .filter((b): b is ContentBlock & { content: string } => b?.type === 'reasoning' && typeof b.content === 'string' && b.content.length > 0)
+    .map(b => b.content)
+    .join('\n\n');
+  return {
+    ...m,
+    ...(text ? { content: text } : {}),
+    ...(thinking && !m.thinkingContent ? { thinkingContent: thinking } : {}),
+  };
 }
 
 export async function updateChat(id: string, chat: Partial<ChatData>): Promise<Chat> {

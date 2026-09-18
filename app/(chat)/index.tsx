@@ -15,9 +15,9 @@
  * keyboard (KeyboardAvoidingView); model is locked once the conversation has
  * messages; messages sit in a HeroUI ScrollShadow; per-mode config (thinking,
  * reasoning, web search / agent scene cascade) lives in the sliders sheet;
- * settings moved out of the header into the user popup → 70% bottom sheet
- * (SettingsSheet); workspace "</>" button only when agent mode AND a chat
- * exists (showWorkspace).
+ * settings moved out of the header into the user popup → the REAL /settings
+ * screen (app/(chat)/settings.tsx); workspace "</>" button only when agent
+ * mode AND a chat exists (showWorkspace).
  */
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
@@ -42,15 +42,15 @@ import {
   setSilentTokenHandler,
 } from '@/lib/captcha-engine';
 import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/history/ChatHistoryDrawer';
-import { SettingsSheet, type SettingsSheetRef } from '@/components/settings/SettingsScreen';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
-import { createChat, streamChatCompletion, updateChat, fetchChat, fetchChatMessages, type LimitKind } from '@/lib/chat-api';
+import { createChat, streamChatCompletion, updateChat, fetchChat, fetchChatMessages, fetchModels, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
+import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
 import { showErrorToast, showToast } from '@/lib/toast';
 import { uuidv4 } from '@/lib/uuid';
 import { DEFAULT_CONFIG, type ChatConfig } from '@/components/chat/ConfigSheet';
 import type { AttachSource } from '@/components/chat/AttachSheet';
-import type { Message } from '@/lib/types';
+import type { Message, Model } from '@/lib/types';
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -71,9 +71,49 @@ export default function ChatScreen() {
   const abortControllerRef = useRef<AbortController | null>(null);
   const listRef = useRef<FlatList>(null);
   const historyDrawerRef = useRef<ChatHistoryDrawerRef>(null);
-  const settingsSheetRef = useRef<SettingsSheetRef>(null);
   /** Composer imperative handle — limit-rollback restores the unsent text. */
   const inputBarRef = useRef<ChatInputBarRef>(null);
+  /** /api/models catalog cache — resolves a chat's model NAME from its id
+   * when opening history (server records carry no modelName). */
+  const modelCatalogRef = useRef<Model[] | null>(null);
+  const ensureModelCatalog = useCallback(async () => {
+    if (modelCatalogRef.current) return;
+    try {
+      const res = await fetchModels();
+      modelCatalogRef.current = res.data ?? [];
+    } catch {
+      // catalog is display-only here — id fallback is fine
+    }
+  }, []);
+  useEffect(() => { void ensureModelCatalog(); }, [ensureModelCatalog]);
+
+  // Per-mode model preference (lib/model-prefs) — mirrored as refs so the
+  // handleModelSelect callback can record a pick without re-creating on
+  // every message/mode change.
+  const chatStartedRef = useRef(false);
+  const isAgentModeRef = useRef(false);
+  useEffect(() => {
+    chatStartedRef.current = messages.length > 0 || !!chatId;
+  }, [messages, chatId]);
+  useEffect(() => {
+    isAgentModeRef.current = isAgentMode;
+  }, [isAgentMode]);
+
+  /** Apply the stored per-mode preference (new chats only — an opened
+   * chat's own model always wins over it). setState runs in the promise
+   * continuation (react-hooks/set-state-in-effect — never synchronously in
+   * the mount effect body). NOTE: no direct modelRef.current write here —
+   * the existing selectedModel→modelRef sync effect owns that (a direct
+   * write in a hook-arg callback trips react-hooks/immutability). */
+  const applyModelPreference = useCallback((mode: 'chat' | 'agent') => {
+    void loadPreferredModel(mode).then((pref) => {
+      if (pref && pref.id) {
+        setSelectedModel(pref.id);
+        setSelectedModelName(pref.name);
+      }
+    });
+  }, []);
+  useEffect(() => { applyModelPreference('chat'); }, [applyModelPreference]);
 
   // ── Captcha challenge state (R1 §14 / R2 §6.3) ────────────────────────
   // When the stream demands FRONTEND_CAPTCHA_REQUIRED the turn is parked
@@ -169,6 +209,8 @@ export default function ChatScreen() {
           console.warn('[chat] messages batch failed (continuing with stubs/inline):', e);
         }
       }
+      // Server records: assistant answers live in content_blocks (content "").
+      for (const k of Object.keys(map)) map[k] = normalizeServerMessage(map[k]);
       let list: Message[] = [];
       // Leaf pointer — the web walks from chat.history.currentId (INNER
       // history object, bundle Kr: `const is = Xa.history.currentId`), which
@@ -209,7 +251,7 @@ export default function ChatScreen() {
         }
         list = chain;
       } else {
-        list = [...(cd.messages ?? [])];
+        list = (cd.messages ?? []).map(normalizeServerMessage);
       }
       // Ensure childrenIds chain links are bidirectional.
       list = list.map((m, i) => ({
@@ -227,18 +269,27 @@ export default function ChatScreen() {
       // chat's type in sync when browsing agent history.
       const restoredAgentMode = chat.type === 'general_agent' || chat.type === 'intern';
       setIsAgentMode(restoredAgentMode);
-      const modelId = cd.models?.[0] ?? modelRef.current;
+      const lastAssistant = [...list].reverse().find(m => m.role === 'assistant');
+      // Web parity (bundle: models.find(m => m.id === msg.model)): the chat's
+      // effective model = chat record models[0] → last assistant message's
+      // model id → keep current. Display name resolves from the /api/models
+      // catalog (server records carry no modelName) with the message's own
+      // modelName and the raw id as fallbacks — otherwise an old GLM-5.2 chat
+      // shows the default GLM-5.3 in the composer (user-reported bug).
+      const modelId = cd.models?.[0] ?? lastAssistant?.model ?? modelRef.current;
       modelRef.current = modelId;
       setSelectedModel(modelId);
-      const lastAssistant = [...list].reverse().find(m => m.role === 'assistant');
-      if (lastAssistant?.modelName) setSelectedModelName(lastAssistant.modelName);
+      const catalogName = modelCatalogRef.current?.find(m => m.id.toLowerCase() === modelId.toLowerCase())?.name;
+      setSelectedModelName(catalogName ?? lastAssistant?.modelName ?? modelId);
+      if (!modelCatalogRef.current) void ensureModelCatalog();
       applyMessages(() => list);
-      console.log('[chat] opened chat:', chat.id, 'messages:', list.length, `(batched: ${batched}, type: ${chat.type})`);
+      const emptyAssistant = list.filter(m => m.role === 'assistant' && !m.content.trim()).length;
+      console.log('[chat] opened chat:', chat.id, 'messages:', list.length, `(batched: ${batched}, type: ${chat.type}, emptyAssistant: ${emptyAssistant})`);
     } catch (e) {
       console.warn('[chat] open chat failed:', e);
       showErrorToast(e, 'Could not open chat');
     }
-  }, [isStreaming, applyMessages]);
+  }, [isStreaming, applyMessages, ensureModelCatalog]);
 
   // Amplify ProjectSidebar empty-chat guard: reset in place, never push a
   // second empty chat; no-op when the current chat is already empty.
@@ -252,7 +303,9 @@ export default function ChatScreen() {
     titleRef.current = 'New Chat';
     setChatTitle('New Chat');
     applyMessages(() => []);
-  }, [isStreaming, applyMessages]);
+    // Fresh chat — restore the mode's remembered model (lib/model-prefs).
+    void applyModelPreference(isAgentMode ? 'agent' : 'chat');
+  }, [isStreaming, applyMessages, isAgentMode, applyModelPreference]);
 
   // Post-stream persistence (review 3-f P0): the z.ai server chat MUST be
   // updated after every turn. Timestamps use unix SECONDS per R3 §2.6.
@@ -1007,7 +1060,28 @@ export default function ChatScreen() {
   const handleModelSelect = useCallback((modelId: string, modelName: string) => {
     setSelectedModel(modelId);
     setSelectedModelName(modelName);
+    // Preference tracking (user directive): a pick on a NOT-yet-started chat
+    // is remembered per mode; opened history chats do NOT touch the pref.
+    if (!chatStartedRef.current) {
+      void savePreferredModel(isAgentModeRef.current ? 'agent' : 'chat', { id: modelId, name: modelName });
+    }
   }, []);
+
+  /** A chat has started the moment its first message is on screen — model
+   * AND mode are then locked everywhere (composer toggle/picker + drawer
+   * selector) until New chat resets the screen. Moved above the mode
+   * handlers so their useCallback deps can read it. */
+  const chatStarted = messages.length > 0 || !!chatId;
+
+  /** Composer mode toggle (chat ⇄ agent). Fresh chat only: restore the
+   * mode's remembered model (lib/model-prefs) — an active conversation
+   * never changes model/mode (locked). */
+  const handleToggleMode = useCallback(() => {
+    const next = !isAgentMode;
+    setIsAgentMode(next);
+    // Fresh chat only: restore the mode's remembered model.
+    if (!chatStarted) void applyModelPreference(next ? 'agent' : 'chat');
+  }, [isAgentMode, chatStarted, applyModelPreference]);
 
   /** Drawer header selector (chat ⇄ agent) — SAME state the composer toggle
    * flips, so the two stay synced (user directive). The drawer re-filters
@@ -1015,12 +1089,8 @@ export default function ChatScreen() {
    * (modeLocked), so this never mutates a running conversation. */
   const handleHistoryModeChange = useCallback((next: 'chat' | 'agent') => {
     setIsAgentMode(next === 'agent');
-  }, []);
-
-  /** A chat has started the moment its first message is on screen — model
-   * AND mode are then locked everywhere (composer toggle/picker + drawer
-   * selector) until New chat resets the screen. */
-  const chatStarted = messages.length > 0 || !!chatId;
+    if (!chatStarted) void applyModelPreference(next);
+  }, [chatStarted, applyModelPreference]);
 
   const handleAttachPick = useCallback((_source: AttachSource) => {
     // R6 file pipeline lands in a later phase; the picker surface is wired.
@@ -1095,7 +1165,7 @@ export default function ChatScreen() {
           modelLocked={chatStarted}
           onModelSelect={handleModelSelect}
           isAgentMode={isAgentMode}
-          onToggleMode={() => setIsAgentMode(!isAgentMode)}
+          onToggleMode={handleToggleMode}
           modeLocked={chatStarted}
           config={config}
           onConfigChange={patchConfig}
@@ -1107,7 +1177,7 @@ export default function ChatScreen() {
       {/* Chat history sidebar — Amplify ProjectSidebar port (build-6d/7-d),
           filtered by the selected mode (user directive 7-d). The user bar
           lives in the drawer FOOTER now (moved from the header); opening
-          Settings closes the drawer first so the sheet presents above the
+          Settings closes the drawer first so the screen pushes above the
           base screen. */}
       <ChatHistoryDrawer
         ref={historyDrawerRef}
@@ -1119,13 +1189,12 @@ export default function ChatScreen() {
         modeLocked={chatStarted}
         onOpenSettings={() => {
           historyDrawerRef.current?.close();
-          setTimeout(() => settingsSheetRef.current?.present(), 280);
+          router.push('/(chat)/settings');
         }}
       />
 
-      {/* Settings — 70% bottom sheet (user directive: the /settings route is
-          gone; opened from the header user popup's Settings item). */}
-      <SettingsSheet ref={settingsSheetRef} />
+      {/* Settings — REAL screen (user directive): lives at app/(chat)/settings.tsx
+          (pushed from the header user popup's Settings item); no sheet here. */}
 
       {/* Hidden BN()-parity captcha engine (R1 §19.17): a permanent
           off-screen WebView running the real chat.z.ai page + Aliyun SDK —
