@@ -38,7 +38,7 @@ import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
 import { CaptchaModal } from '@/components/chat/CaptchaModal';
 import { CaptchaEngineView } from '@/components/chat/CaptchaEngineView';
 import {
-  isChallengeMode,
+  isMintPending,
   requestCaptchaToken,
   setModalActive,
   setSilentTokenHandler,
@@ -144,6 +144,12 @@ export default function ChatScreen() {
   }, []);
   // Unmount hygiene: never leave the fallback timer running past the screen.
   useEffect(() => () => clearCaptchaFallback(), [clearCaptchaFallback]);
+
+  /** Task 20 FIX 1c: latest handleCaptchaSolved, assigned by effect below.
+   * parkTurnForCaptcha (declared earlier in this component) drives background
+   * mint recovery THROUGH this ref — a direct useCallback dependency would
+   * create an unresolvable cycle (park → solved → runStream → park). */
+  const retryParkedTurnRef = useRef<((token: string | Record<string, unknown>) => void) | null>(null);
 
   // Latest-value refs so post-stream persistence always sees the final state
   // regardless of closure staleness (review 3-f: double data-loss fix).
@@ -384,6 +390,17 @@ export default function ChatScreen() {
    * engine auto-solves; the UI surfaces ONLY when a real interactive
    * challenge renders (challenge_visible → engine fullscreen) or after a
    * 25s stall (recovery modal fallback).
+   *
+   * Task 20 FIX 1c — the park DRIVES recovery instead of passively waiting
+   * (forensics: with the boot deadlock nothing ever minted, so a passive
+   * park meant guaranteed 25s dead air + modal):
+   *   (i)  drain the cache first (1.5s) — a fresh token retries right away;
+   *   (ii) otherwise start a background engine mint (30s, NOT awaited for
+   *        UI); on a token, if the turn is still parked, retry it via
+   *        handleCaptchaSolved (idempotent via captchaTurnRef, so a token
+   *        racing the recovery modal or a duplicate delivery is safe).
+   * The 25s fallback timer stays armed as the LAST resort — the background
+   * mint usually wins long before.
    */
   const parkTurnForCaptcha = useCallback((spec: TurnSpec): void => {
     // FIX B: a token-less attempt is off-contract (web BN() mints before
@@ -397,12 +414,36 @@ export default function ChatScreen() {
       label: 'Verifying you are human…',
       description: 'Securing your connection — this only takes a moment.',
     });
-    // A challenge popup is ALREADY up in the engine page (challenge mode
-    // from an earlier mint) → surface the engine immediately.
-    if (isChallengeMode()) {
-      console.log('[chat] challenge already active — surfacing engine fullscreen now');
-      setCaptchaFullscreen(true);
-    }
+    // Task 20 FIX 2: NO fullscreen flip from the (possibly stale) challenge
+    // flag here — isChallengeMode() latched for 5 minutes after ANY challenge
+    // or observer false positive, so this flipped a blank engine page over
+    // the UI for sends that had no live challenge. Fullscreen now flips ONLY
+    // on a live challenge_visible event (handleChallengeVisible).
+    // (i) Immediate short drain: if the engine holds a FRESH cached token
+    // (minted between the send's 15s timeout and this park), retry now.
+    void requestCaptchaToken(1500).then((token) => {
+      if (token) {
+        if (captchaTurnRef.current) {
+          console.log('[chat] parked turn — fresh cached token drained, retrying immediately');
+          retryParkedTurnRef.current?.(token);
+        }
+        // Token with nothing parked: drop it (single-use hygiene, FIX 4 —
+        // never re-cache a delivered token). The drain already scheduled a
+        // background re-mint.
+        return;
+      }
+      if (!captchaTurnRef.current) return; // solved / retried meanwhile
+      // (ii) Background engine mint — NOT awaited for UI. On a token, retry
+      // the still-parked turn (handleCaptchaSolved's captchaTurnRef null-check
+      // makes a token that races the recovery modal a no-op).
+      console.log('[chat] parked turn — no cached token, driving background engine mint');
+      void requestCaptchaToken(30_000).then((bgToken) => {
+        if (bgToken && captchaTurnRef.current) {
+          console.log('[chat] background mint delivered — retrying parked turn');
+          retryParkedTurnRef.current?.(bgToken);
+        }
+      });
+    });
     // 25s recovery fallback: if the turn is STILL parked when this fires,
     // reopen the classic recovery modal (the old UX) — the engine may be
     // wedged with no silent solve coming. setModalActive ONLY here, when
@@ -414,6 +455,11 @@ export default function ChatScreen() {
       console.log('[chat] captcha fallback — turn still parked after 25s, opening recovery modal');
       setModalActive(true);
       setCaptchaVisible(true);
+      // Task 20 FIX 5: drop a stale blank fullscreen engine page behind the
+      // modal — the RN Modal is a separate native window the engine's
+      // zIndex overlay cannot cover, so a latched fullscreen would linger
+      // blank behind the recovery UI.
+      setCaptchaFullscreen(false);
     }, 25_000);
   }, [regenerateTurnIds, clearCaptchaFallback]);
 
@@ -602,6 +648,13 @@ export default function ChatScreen() {
     await runStream(spec, controller, captchaVerifyParam);
   }, [applyMessages, runStream, clearCaptchaFallback]);
 
+  // Task 20 FIX 1c: publish the latest handleCaptchaSolved for
+  // parkTurnForCaptcha's background-mint recovery (ref avoids the
+  // park → solved → runStream → park useCallback cycle).
+  useEffect(() => {
+    retryParkedTurnRef.current = handleCaptchaSolved;
+  }, [handleCaptchaSolved]);
+
   /** User closed the challenge without solving → fail the parked turn. */
   const handleCaptchaDismissed = useCallback(() => {
     setCaptchaVisible(false);
@@ -638,10 +691,18 @@ export default function ChatScreen() {
   /** A REAL interactive challenge just rendered inside the hidden engine
    * page (challenge_visible). Surface THAT WebView fullscreen — the user
    * solves it in-place, in the same page/session that will consume the
-   * token. The old CaptchaModal is fallback-only now. */
+   * token. The old CaptchaModal is fallback-only now.
+   *
+   * Task 20 FIX 5: flip ONLY when something is actually in flight — a
+   * parked turn OR an outstanding mint. challenge_visible with neither
+   * (engine-page DOM churn between mints) must not blindside the user
+   * with a fullscreen takeover; engine.ts still latches challengeMode on
+   * the event, and FIX 2 clears that latch on the next solve. */
   const handleChallengeVisible = useCallback(() => {
     console.log('[chat] challenge visible — surfacing engine fullscreen');
-    if (captchaTurnRef.current) setCaptchaFullscreen(true);
+    if (captchaTurnRef.current || isMintPending()) {
+      setCaptchaFullscreen(true);
+    }
   }, []);
 
   const handleSend = useCallback(async (text: string) => {

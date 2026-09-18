@@ -120,6 +120,13 @@ let cachedToken: string | null = null;
 let cachedAt = 0;
 let challengeMode = false;
 let challengeSince = 0;
+/** Task 20 FIX 1: captcha_ready now ALSO fires at idle boot (captcha-web.ts
+ * engine branch) AND from every mint's getInstance re-init. The boot-time
+ * pre-warm must therefore be scheduled ONCE per page generation — without
+ * this guard each mint's own captcha_ready would schedule another mint →
+ * infinite background mint loop (previously dead code: engineReady was never
+ * true). Reset in markEngineRestarted so a fresh page pre-warms again. */
+let prewarmed = false;
 /** Latest X-FE-Version scraped from the live z.ai page's root HTML. Null
  * until the first scrape lands; callers fall back to the bundled ZAI_FE_VERSION.
  * Survives engine restarts — the site version does not change per reload. */
@@ -155,6 +162,14 @@ export function setSilentTokenHandler(handler: ((captchaVerifyParam: string) => 
  * when parking a turn in this state (the popup is already up). */
 export function isChallengeMode(): boolean {
   return challengeMode;
+}
+
+/** Task 20 FIX 5: true while a mint request is outstanding (a waiter
+ * exists). Cheap flag read — the chat screen uses it so a challenge_visible
+ * surfaces the engine fullscreen when a mint is in flight even with no
+ * parked turn (the challenge belongs to that mint and needs a solver). */
+export function isMintPending(): boolean {
+  return pending !== null;
 }
 
 // ─── Page-context completion transport (auth-parity, msg-13) ────────────
@@ -390,28 +405,48 @@ export function handleEngineEvent(raw: string): void {
       if (pending && !pending.kicked) {
         pending.kicked = true;
         kickPage();
-      } else if (!pending && !challengeMode && !modalActive) {
+      } else if (!pending && !challengeMode && !modalActive && !prewarmed) {
         // Pre-warm: mint one token now so the first send is instant.
+        // Task 20: ONCE per page generation (see `prewarmed`) — captcha_ready
+        // also fires from every mint's getInstance re-init, and without the
+        // guard each mint would schedule the next → infinite mint loop.
+        prewarmed = true;
         scheduleBackgroundMint(600);
       }
       return;
     case 'captcha_success':
       if (msg.captchaVerifyParam) {
-        cachedToken = msg.captchaVerifyParam;
-        cachedAt = Date.now();
-        console.log('[captcha-engine] token minted (cached for next send)');
+        // Task 20 FIX 2: a solve just completed — the challenge is OVER.
+        // challengeMode was a 5-minute one-way latch (reset only by the 5-min
+        // elapse or a render-crash), so one challenge — or one observer false
+        // positive — locked sends out of mints for 5 minutes even after a
+        // clean auto-pass.
+        challengeMode = false;
         if (pending) {
+          // Task 20 FIX 4 (single-use hygiene): the token is delivered to the
+          // waiter and consumed by its send. Do NOT also cache a delivered
+          // token — caching it invited replaying a spent param (Aliyun F008).
+          console.log('[captcha-engine] token minted — delivered to pending waiter');
           resolvePending(msg.captchaVerifyParam);
-        } else if (!activeSend) {
-          // LATE AUTO-PASS (silent-solve UX, Task 16): nobody is waiting —
-          // the caller's mint timeout already resolved null and parked the
-          // turn (T4 stall: token landed but nobody retried). Cache (above)
-          // AND hand the token to the silent handler so the parked turn
-          // retries with zero UI. The token stays cached as a fallback.
-          console.log('[captcha-engine] late token with no waiter — silent retry path');
-          try {
-            silentTokenHandler?.(msg.captchaVerifyParam);
-          } catch {}
+          // The cache is now empty; keep the next send instant by re-minting
+          // in the background (same contract as the cache-hit drain path).
+          scheduleBackgroundMint(250);
+        } else {
+          // No waiter: cache it (the 60s fresh guard bounds its reuse) and,
+          // when no page-context send is active, hand it to the silent
+          // handler so a parked turn retries with zero UI (T4-stall class).
+          cachedToken = msg.captchaVerifyParam;
+          cachedAt = Date.now();
+          console.log('[captcha-engine] token minted (cached for next send)');
+          if (!activeSend) {
+            // LATE AUTO-PASS (silent-solve UX, Task 16): nobody is waiting —
+            // the caller's mint timeout already resolved null and parked the
+            // turn (T4 stall: token landed but nobody retried).
+            console.log('[captcha-engine] late token with no waiter — silent retry path');
+            try {
+              silentTokenHandler?.(msg.captchaVerifyParam);
+            } catch {}
+          }
         }
       }
       return;
@@ -616,7 +651,12 @@ export function requestCaptchaToken(timeoutMs = 3500): Promise<string | null> {
   // 2a. On-demand mint.
   const mint = new Promise<string | null>((resolve) => {
     pending = { resolve, timer: setTimeout(() => resolvePending(null), timeoutMs), kicked: false };
-    if (engineReady) {
+    if (pageBridgeReady) {
+      // Task 20 FIX 1: kick on pageBridgeReady, NOT engineReady — the old
+      // engineReady-only gate joined the boot deadlock (engineReady is set
+      // only by captcha_ready, which the idle page never posted). With the
+      // bridge up, kicking is safe even pre-SDK: the page's own
+      // __rnCaptchaRequestToken defers the actual init via ensureSDK.
       pending.kicked = true;
       kickPage();
     }
@@ -644,6 +684,7 @@ export function markEngineRestarted(): void {
   cachedToken = null;
   cachedAt = 0;
   challengeMode = false;
+  prewarmed = false; // fresh page → fresh idle-boot captcha_ready → one pre-warm
   if (pending) resolvePending(null);
   if (activeSend) {
     settleSend('fail', new Error('Captcha engine restarted mid-stream — please retry'));

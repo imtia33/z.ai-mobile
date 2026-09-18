@@ -560,6 +560,11 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
   var challengeSeen = false;
   var challengeDebounce = null;
   function nodeHasVisibleCaptcha(n){
+    /* Task 20 FIX 3: while a mint is SETTLED (success OR reported error) the
+     * popup DOM churns — SDK teardown, success toasts, post-success cleanup.
+     * None of it is a challenge; skip everything until the next mint
+     * re-arms the flag (startChallenge). Mirrors the probes' settled guard. */
+    try { if (window.__rnMintSettled) return false; } catch(e00){}
     if (!n || n.nodeType !== 1) return false;
     var list = [n];
     try {
@@ -574,7 +579,27 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
       if (!/captcha|aliyun/i.test(key)) continue;
       if (/^rn-/i.test(String(el.id || ''))) continue; /* our own off-screen nodes */
       if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'LINK') continue;
-      if (el.offsetWidth > 0 || el.offsetHeight > 0) return true;
+      /* Task 20 FIX 3: the error tip is ALWAYS mounted (probePopup excludes
+       * exactly these nodes) — it must never latch challenge mode. */
+      if (/aliyunCaptcha-common-error/i.test(key)) continue;
+      /* Task 20 FIX 3: a node inside any display:none ancestor is invisible
+       * no matter its own styles. The popup mounts near <body>, so a cheap
+       * capped walk is enough. */
+      var anc = el, hops = 0, hidden = false;
+      while (anc && anc !== document.body && hops < 8) {
+        try {
+          if (getComputedStyle(anc).display === 'none') { hidden = true; break; }
+        } catch(e3){ break; }
+        anc = anc.parentElement;
+        hops += 1;
+      }
+      if (hidden) continue;
+      /* Task 20 FIX 3: box test on getBoundingClientRect (the probes' ground
+       * truth) — offsetWidth/offsetHeight read 0 ONLY for display:none, so
+       * visibility:hidden / offscreen / opacity:0 nodes all false-positived. */
+      var rect = null;
+      try { rect = el.getBoundingClientRect(); } catch(e4){}
+      if (rect && rect.width > 0 && rect.height > 0) return true;
     }
     return false;
   }
@@ -672,17 +697,43 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
 
   window.__rnCaptchaRequestToken = function(){
     post({ type:'log', level:'engine', text:'token mint requested — re-init + trigger click' });
-    startChallenge();
+    if (window.initAliyunCaptcha) { startChallenge(); return; }
+    /* Task 20 FIX 1: requestCaptchaToken now kicks on pageBridgeReady, so a
+     * kick can arrive while AliyunCaptcha.js is still loading (up to 20s on a
+     * slow CDN). initAliyunCaptcha would throw ('initAliyunCaptcha threw') →
+     * captcha_error → null + engine reload. Defer via ensureSDK instead —
+     * the mint starts the moment the loader is up. */
+    ensureSDK(function(){ startChallenge(); }, 0);
   };
   window.__rnCaptchaProbe = function(){ probePopup(); };
 
   post({ type:'log', level:'boot', text:'bootstrap on ' + String(location.href).slice(0,120) + ' (autoShow=' + AUTO_SHOW + ')' });
   hideSiteUI();
-  ensureSDK(function(){
-    ensureElements();
-    if (AUTO_SHOW) setTimeout(startChallenge, 100);
-    else post({ type:'log', level:'engine', text:'engine idle — tokens mint on request' });
-  }, 0);
+  if (AUTO_SHOW) {
+    /* Visible-challenge flow (CaptchaModal webview): open the popup right
+     * after boot. Unchanged. */
+    ensureSDK(function(){
+      ensureElements();
+      setTimeout(startChallenge, 100);
+    }, 0);
+  } else {
+    /* Task 20 FIX 1 — BOOT DEADLOCK FIX: the engine page (autoShow:false)
+     * used to ONLY log 'engine idle' at boot. captcha_ready was posted solely
+     * from getInstance inside startChallenge (which runs only on a kick), and
+     * requestCaptchaToken refused to kick without engineReady — which only
+     * captcha_ready sets. Circular: no kick, no mint, no captcha_ready; every
+     * send stalled 15s → parked → 25s dead air → fallback modal (the modal's
+     * own autoShow:true webview masked the deadlock until c3c7248).
+     *
+     * captcha_ready now fires as soon as the SDK loader is up — it means
+     * 'ready to mint ON REQUEST'. We deliberately do NOT auto-click the
+     * trigger here: the idle page stays popup-free until __rnCaptchaRequestToken. */
+    ensureSDK(function(){
+      ensureElements();
+      post({ type:'log', level:'engine', text:'engine idle — tokens mint on request' });
+      post({ type:'captcha_ready' });
+    }, 0);
+  }
 })();
 `;
 }
