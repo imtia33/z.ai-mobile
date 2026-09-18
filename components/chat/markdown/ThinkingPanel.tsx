@@ -248,7 +248,8 @@ function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'rea
               contentContainerStyle={styles.chain}
             >
               {stepList.map((step, i) => (
-                <View key={i} style={[styles.step, i > 0 && { marginTop: 12 }]}>
+                // round-36 "reduce vertical line space": inter-step gap 12→6
+                <View key={i} style={[styles.step, i > 0 && { marginTop: 6 }]}>
                   {/* rail — web: flex flex-col items-center mx-2 → 1px 12% line */}
                   <View style={styles.railCol}>
                     <View style={[styles.rail, { backgroundColor: tokens.thoughtRail }]} />
@@ -270,25 +271,29 @@ function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'rea
 
 const styles = StyleSheet.create({
   root: {
-    marginTop: 4,
-    marginBottom: 8,
+    // round-36 "reduce vertical line space": outer rhythm halved 4/8 → 2/4
+    marginTop: 2,
+    marginBottom: 4,
   },
   // button: flex items-center gap-1 pl-1 — 44pt touch target via hitSlop
+  // (round-36 "reduce vertical line space": paddingVertical 6→3; hitSlop
+  // 10 keeps the target — 26px row + 20px slop = 46pt)
   trigger: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
     paddingLeft: 4,
-    paddingVertical: 6,
+    paddingVertical: 3,
   },
   // span: text-sm leading-5
   label: {
     fontSize: 14,
     lineHeight: 20,
   },
-  // web content wrapper: w-full overflow-hidden h-auto mb-4
+  // web content wrapper: w-full overflow-hidden h-auto mb-4 — round-36
+  // "reduce vertical line space" supersedes: marginBottom 16→8
   content: {
-    marginBottom: 16,
+    marginBottom: 8,
   },
   // web: max-h-[306px] overflow-y-auto scrollbar-none
   scroll: {

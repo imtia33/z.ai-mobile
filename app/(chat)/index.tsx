@@ -29,6 +29,7 @@ import {
   useColorScheme,
   type NativeSyntheticEvent,
   type NativeScrollEvent,
+  type LayoutChangeEvent,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 
@@ -72,6 +73,11 @@ const TOP_LOAD_THRESHOLD_PX = 120;
 /** Cooldown after any data swap before top-edge loading re-arms — guards
  *  against the mount-time y≈0 scroll events of a freshly swapped list. */
 const TOP_LOAD_GATE_MS = 900;
+/** Round 36 (landing latch) tolerance: a scroll event within this distance
+ *  of the bottom OBSERVES the landing (the web's `scrollHeight − scrollTop
+ *  <= clientHeight + 50` analogue), and content within viewport + this is
+ *  considered fitting — nothing to scroll, landing trivially satisfied. */
+const LAND_BOTTOM_EPS_PX = 80;
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -106,8 +112,22 @@ export default function ChatScreen() {
   // the latest message. Stick-to-bottom is now conditional — the list only
   // follows growth while the reader was already at (or within ~120px of)
   // the bottom; scrolled-up readers keep their position.
+  // Round 36 (landing latch): that conditioning also STRANDED short chats —
+  // during the open burst contentSize is an ESTIMATE (briefly smaller than
+  // the viewport, then jumping up and down) and one early scroll event can
+  // observe distanceFromBottom > 120 BEFORE the tail cells render, flipping
+  // isNearBottomRef false; every later onContentSizeChange then refuses to
+  // scroll and the reader is left near the TOP of a ≤-one-window chat.
+  // pendingLandRef is armed on every empty → populated swap and scrolls on
+  // EVERY content-size change until the bottom is OBSERVED (≤80px) or the
+  // content provably fits the viewport; afterwards Task 30-a is untouched.
   const isNearBottomRef = useRef(true);
   const STICK_TO_BOTTOM_OFFSET_PX = 120;
+  // Round 36: pendingLand = landing in progress (armed per populated mount);
+  // listViewportH = the FlatList's own height (onLayout) for the
+  // content-fits completion rule.
+  const pendingLandRef = useRef(false);
+  const listViewportHRef = useRef(0);
   // Task 31 top-edge loading state (refs so the scroll handler stays stable).
   const loadingOlderRef = useRef(false);
   const topLoadReadyAtRef = useRef(0);
@@ -121,6 +141,13 @@ export default function ChatScreen() {
       0,
       contentSize.height - layoutMeasurement.height - contentOffset.y,
     );
+    // Round 36: a scroll event that OBSERVES the bottom completes the
+    // landing latch (web analogue: scrollHeight − scrollTop <= clientHeight
+    // + 50). Runs before the isNearBottomRef update so the latch closes on
+    // the exact event that first proves the landing.
+    if (pendingLandRef.current && distanceFromBottom <= LAND_BOTTOM_EPS_PX) {
+      pendingLandRef.current = false;
+    }
     isNearBottomRef.current = distanceFromBottom <= STICK_TO_BOTTOM_OFFSET_PX;
     // Round 35 (web parity): MCP — the prepend anchor — arms only AFTER the
     // initial anchor is OBSERVED. The web lands on the newest message with a
@@ -163,10 +190,34 @@ export default function ChatScreen() {
       }, 600);
     }
   }, [windowStart, mcpArmed]);
-  const handleContentSize = useCallback(() => {
+  const handleContentSize = useCallback((_contentW: number, contentH: number) => {
+    // Round 36 (landing latch): while pending, scroll to the end on EVERY
+    // content-size change — the burst contentSize is an estimate that jumps
+    // up and down, and a single missed scrollToEnd strands the open near
+    // the top. isNearBottomRef is deliberately IGNORED here (an early
+    // estimate-jump may already have flipped it false before the tail
+    // cells rendered). The latch completes when a scroll event observes
+    // the bottom, or right here when the content provably fits the
+    // viewport (everything visible — landing trivially satisfied).
+    if (pendingLandRef.current) {
+      listRef.current?.scrollToEnd({ animated: false });
+      if (contentH <= listViewportHRef.current + LAND_BOTTOM_EPS_PX) {
+        pendingLandRef.current = false;
+      }
+      return;
+    }
+    // Task 30-a (post-landing): stick-to-bottom stays conditional — growth
+    // is followed only while the reader was already near the bottom.
     if (isNearBottomRef.current) {
       listRef.current?.scrollToEnd({ animated: false });
     }
+  }, []);
+  // Round 36: a real finger drag cancels the landing — the reader took
+  // over. Programmatic scrollToEnd never fires onScrollBeginDrag, so only
+  // genuine touches reach this; the landing never fights an impatient
+  // user mid-burst.
+  const handleScrollBeginDrag = useCallback(() => {
+    pendingLandRef.current = false;
   }, []);
   const historyDrawerRef = useRef<ChatHistoryDrawerRef>(null);
   /** Stale-open sequence guard (Task 31): only the LATEST handleOpenChat
@@ -442,6 +493,10 @@ export default function ChatScreen() {
         applyMessages(() => list);
         const nextWindowStart = Math.max(0, list.length - MESSAGE_WINDOW);
         setWindowStart(nextWindowStart);
+        // Round 36: empty → populated — arm the landing latch so the fresh
+        // FlatList mount lands on the newest message even when a burst
+        // estimate-jump flips isNearBottomRef before the tail cells render.
+        if (list.length > 0) pendingLandRef.current = true;
         setChatLoading(false);
         topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
       });
@@ -456,6 +511,9 @@ export default function ChatScreen() {
         if (prevMessages.length > 0) {
           applyMessages(() => prevMessages);
           setWindowStart(Math.max(0, prevMessages.length - MESSAGE_WINDOW));
+          // Round 36: the restore repopulates the list — re-arm the landing
+          // latch for the remounting FlatList.
+          pendingLandRef.current = true;
         }
       }
       showErrorToast(e, 'Could not open chat');
@@ -1164,6 +1222,10 @@ export default function ChatScreen() {
       modelIdx: 0,
     };
 
+    // Round 36: a FIRST send on a fresh chat mounts the FlatList (0 →
+    // populated) — arm the landing latch so the new turn is guaranteed on
+    // screen. Later sends keep the Task 30-a conditional stick-to-bottom.
+    const firstSend = messagesRef.current.length === 0;
     applyMessages(prev => {
       // Back-link the previous leaf's childrenIds to this new user message.
       const withBacklink = prev.length
@@ -1175,6 +1237,7 @@ export default function ChatScreen() {
         : prev;
       return [...withBacklink, userMsg, assistantMsg];
     });
+    if (firstSend) pendingLandRef.current = true;
     setIsStreaming(true);
 
     try {
@@ -1388,8 +1451,14 @@ export default function ChatScreen() {
           contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 16 }}
           onScroll={handleListScroll}
           scrollEventThrottle={16}
+          onScrollBeginDrag={handleScrollBeginDrag}
           onContentSizeChange={handleContentSize}
-          onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
+          onLayout={(e) => {
+            // Round 36: remember the viewport height for the landing latch's
+            // content-fits rule; the initial jump-to-bottom is kept.
+            listViewportHRef.current = e.nativeEvent.layout.height;
+            listRef.current?.scrollToEnd({ animated: false });
+          }}
           keyboardShouldPersistTaps="handled"
           // Task 31: keep the reader anchored when older messages prepend at
           // the top edge (RN 0.86 VirtualizedList tracks the first visible
@@ -1401,6 +1470,13 @@ export default function ChatScreen() {
           // frame, it pins the first visible (oldest) cell and counters
           // every scrollToEnd during the burst — exactly the reported
           // oldest-first behavior on any chat longer than one window.
+          // Round 36: the land itself is now a LATCH (pendingLandRef) — an
+          // unopposed scrollToEnd on EVERY content-size change of a freshly
+          // populated mount, running until the bottom is OBSERVED (≤80px)
+          // or the content fits the viewport; onScrollBeginDrag cancels it
+          // (user takeover). The mcpArmed anchor (and the Task 30-a
+          // conditional stick) only engage afterwards — the web's order:
+          // land on newest first, anchor only in load-older.
           maintainVisibleContentPosition={
             windowStart > 0 && mcpArmed ? { minIndexForVisible: 0 } : undefined
           }

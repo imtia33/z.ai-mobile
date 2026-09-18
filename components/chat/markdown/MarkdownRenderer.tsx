@@ -219,12 +219,18 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boo
   const isThought = variant === 'thought';
   const baseFontSize = isAnswer ? 17 : isThought ? 14 : 16; // .MarkdownContent font-size / blockquote text-sm
   const lineHeight = isAnswer ? 27 : isThought ? 24 : 25; // 1.6 / 1.55 / leading-6
-  const blockMargin = isAnswer ? 16 : isThought ? 12 : 10; // > *:not(:last-child) margin-block-end
+  // Round-36 user directive ("reduce vertical line space") supersedes the
+  // Amplify pixel-perfect values: web parity is .markdown-prose .thinking-block
+  // :where(p) margin-block 0 (thought 12→2, reasoning 10→4; 2/4 avoid visual
+  // paragraph fusion in RN) and a modest answer tightening 16→14.
+  const blockMargin = isAnswer ? 14 : isThought ? 2 : 4; // > *:not(:last-child) margin-block-end
   const headingScale = isAnswer ? HEADING_SCALE_ANSWER : isThought ? HEADING_SCALE_THOUGHT : HEADING_SCALE_REASONING;
   const headingTop = isAnswer ? 22 : isThought ? 12 : 16; // :is(h1..h6) margin-block-start
   const codeFontSize = isAnswer ? CODE_FONT_SIZE : isThought ? 12 : 16; // $code-font-size per scss
   const listIndent = isAnswer ? 27 : isThought ? 22 : 24; // ul padding-left 1.6em / 1.5em
-  const liGap = isAnswer ? 6 : 4; // li + li margin-block-start
+  // Round-36 "reduce vertical line space" supersedes for answer (web li
+  // margin-block 0): 6→3; non-answer variants keep 4.
+  const liGap = isAnswer ? 3 : 4; // li + li margin-block-start
 
   const base: TextStyle = {
     fontSize: baseFontSize,

@@ -199,10 +199,12 @@ function TextSegments({
   );
 }
 
-/** content_blocks pipeline — server-ordered segments. Task 32 chain
- *  grouping (Amplify chain-segments parity + the user's subagent rule):
- *  a run of CONSECUTIVE reasoning + tool_calls blocks forms ONE collapsible
- *  chain rendered by SubagentChain (Amplify chain-of-thought visual):
+/** content_blocks pipeline — server-ordered segments. Round-36 AGENT-SWARM
+ *  grouping (user model — supersedes the Task 32 Amplify merge-everything
+ *  parity; see groupChainSegments in lib/blocks.ts): each reasoning block +
+ *  its CONSECUTIVE tool_calls = ONE agent chain; a reasoning block after
+ *  tool usages starts a NEW agent chain, rendered by SubagentChain (Amplify
+ *  chain-of-thought visual):
  *    - reasoning + tools  → subagent chain, header "Subagent N working"
  *    - tools only (multi) → same chain visual, header = active tool label
  *    - tools only (single non-ask call) → flat ToolCallsGroup row (press →
@@ -471,10 +473,11 @@ function makeStyles(tokens: ReturnType<typeof getAmplifyTokens>) {
     // ── user (UserMessage.tsx) ──
     userRoot: {
       // flex flex-col items-end gap-1 w-full pt-2 pb-1 (header row removed —
-      // user directive; bubble starts the row)
+      // user directive; bubble starts the row) — round-36 "reduce vertical
+      // line space" supersedes: paddingTop 8→6 (paddingBottom 4 kept)
       alignItems: 'flex-end',
       gap: 4,
-      paddingTop: 8,
+      paddingTop: 6,
       paddingBottom: 4,
       width: '100%',
     },
@@ -531,17 +534,21 @@ function makeStyles(tokens: ReturnType<typeof getAmplifyTokens>) {
     },
     // ── assistant (AssistantMessage.tsx rail) ──
     assistantRoot: {
-      // group relative overflow-hidden w-full (+ Messages.client py-3 rail)
+      // group relative overflow-hidden w-full (+ Messages.client py-3 rail) —
+      // round-36 "reduce vertical line space" supersedes: paddingVertical
+      // 12→8 (24px between consecutive assistant messages was too loose)
       width: '100%',
-      paddingVertical: 12,
+      paddingVertical: 8,
     },
-    // copy-raw-markdown action row (Amplify assistant actions position)
+    // copy-raw-markdown action row (Amplify assistant actions position) —
+    // round-36 "reduce vertical line space" supersedes: marginTop 2→0,
+    // minHeight 32→24 (hitSlop top/bottom 8 keeps the touch target)
     copyRow: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: 5,
-      marginTop: 2,
-      minHeight: 32,
+      marginTop: 0,
+      minHeight: 24,
       alignSelf: 'flex-start',
     },
     copyLabel: {

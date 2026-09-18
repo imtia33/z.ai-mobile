@@ -682,35 +682,61 @@ export function hasRenderableBlocks(m: Message): boolean {
   return !!m.content_blocks && m.content_blocks.length > 0;
 }
 
-// ─── Chain grouping (Task 32 — Amplify chain-segments.ts parity) ─────────
+// ─── Chain grouping (round-36 AGENT-SWARM model — supersedes the Task 32
+//     Amplify chain-segments.ts merge-everything-consecutive parity) ──────
 //
-// Amplify's chain-segments.ts semantics, applied to z.ai content_blocks:
-// a run of CONSECUTIVE reasoning + tool_calls blocks forms ONE collapsible
-// chain; a non-empty text block BREAKS the run. The user's subagent rule:
+// The user's agent model (round 36), applied to z.ai content_blocks:
 //
-//   "when in the middle of the conversation we get a thought block aka
-//    reasoning content followed by one or multiple tool calls/usage this
-//    is a subagent"
+//   "one reasoning block followed by consecutive tool usage or commands is
+//    a single agent. If another reasoning block can be seen just after the
+//    tool usages, and after this reasoning there is more tool usage, then
+//    this is another agent running parallel."
 //
-// → a chain with reasoning AND tools is a SUBAGENT chain (header "Subagent
-// N working"); a tools-only run renders the same chain visual with its live
-// tool label; a reasoning-only run stays the z.ai ThoughtProcess panel.
+// → ONE agent chain = one reasoning block + every tool_calls block that
+//   follows it CONSECUTIVELY. A reasoning block that arrives AFTER tool
+//   usages starts a NEW agent, not a continuation of the same chain:
+//
+//     [R1,T,T,R2,T] → chain[R1,T,T] + chain[R2,T]   (TWO agents)
+//     [R1,R2,T]     → chain[R1,R2,T]                (one agent, two
+//                                                    reasoning steps —
+//                                                    reasoning-after-
+//                                                    REASONING is not a
+//                                                    boundary; only
+//                                                    reasoning-after-TOOLS
+//                                                    is)
+//     [R1,T,T,R2]   → chain[R1,T,T] + chain[R2]     (trailing reasoning-only
+//                                                    run → z.ai ThoughtProcess
+//                                                    panel downstream)
+//     [T1,T2]       → chain[T1,T2]                  (tools-only run, unchanged)
+//
+//   A non-empty text block still breaks the run, as before.
+//
+// NOTE (user, round 36): this is INTENTIONALLY NOT Amplify's behavior.
+// Amplify's chain-segments.ts merged every consecutive reasoning+tool run
+// into ONE chain because Amplify had no agent-swarm support ("we combined
+// everything consecutive into one"); z.ai's model is per-agent, so we split
+// at reasoning-after-tools instead. Each chain with reasoning AND tools is
+// a SUBAGENT chain (header "Subagent N working"); a tools-only run renders
+// the same chain visual with its live tool label.
 //
 // Serialization (user's consecutiveness rule, round 33 — see the serial
 // pass at the end of groupChainSegments): N is the chain's 1-based serial
-// within its CONSECUTIVE agent swarm. Normal response text (or any visible
-// non-chain block) is a break point → the next swarm RESTARTS at Subagent 1
-// instead of continuing the old swarm's count. Each message also starts
-// fresh (no cross-message counter).
+// within its CONSECUTIVE agent swarm — since round 36 a swarm is a run of
+// adjacent PER-AGENT chains. Normal response text (or any visible non-chain
+// block) is a break point → the next swarm RESTARTS at Subagent 1 instead
+// of continuing the old swarm's count. Each message also starts fresh (no
+// cross-message counter).
 
 export interface ChainGroup {
   kind: 'chain';
   parts: ContentBlock[];
   hasReasoning: boolean;
   hasTools: boolean;
-  /** 1-based serial within the chain's consecutive agent swarm — restarts
-   *  after every visible break (response text etc.), per message (null for
-   *  non-subagent chains). */
+  /** 1-based serial within the chain's consecutive agent swarm (round 36:
+   *  a swarm = a run of adjacent PER-AGENT chains — each chain is one
+   *  reasoning block + its consecutive tool_calls) — restarts after every
+   *  visible break (response text etc.), per message (null for non-subagent
+   *  chains). */
   subagentSerial: number | null;
 }
 
@@ -742,6 +768,16 @@ export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
 
   blocks.forEach((b, i) => {
     if (isChainPart(b)) {
+      // Round-36 agent boundary: a reasoning block that arrives AFTER the
+      // current run already used tools starts a NEW agent — flush the
+      // pending agent chain and begin a fresh one with this reasoning
+      // block ([R1,T,T,R2,T] = chain[R1,T,T] + chain[R2,T]). Consecutive
+      // reasoning blocks (no tools yet in the run) keep accumulating into
+      // the SAME pending agent ([R1,R2,T] = one agent, two reasoning
+      // steps) — reasoning-after-REASONING is not a boundary.
+      if (b.type === 'reasoning' && run.some((p) => isToolCallsBlock(p))) {
+        flushRun();
+      }
       if (run.length === 0) runStart = i;
       run.push(b);
       return;

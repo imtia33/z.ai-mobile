@@ -4,9 +4,11 @@
  * amplify project exactly as it is — pixel perfect").
  *
  * SOURCES (Amplify repo, researched verbatim):
- *   app/lib/chat/chain-segments.ts     — chain grouping semantics (a run of
- *     consecutive reasoning+tool parts; the user's subagent rule: reasoning
- *     followed by tool_calls IS a subagent).
+ *   app/lib/chat/chain-segments.ts     — chain grouping semantics (Amplify
+ *     merges every consecutive reasoning+tool part into ONE chain; round 36
+ *     SUPERSEDES that for z.ai: each reasoning block + its consecutive tools
+ *     is its OWN agent chain, a reasoning block after tools starts a new
+ *     agent — the user's agent-swarm model. See groupChainSegments).
  *   app/components/chat/copilot/ThinkingBox.tsx — header: brain icon 20px +
  *     shiny label 14px + caret (closed → rotate -90°, open → 0°, spring);
  *     auto-expand while streaming, auto-collapse when done, manual toggle
@@ -336,7 +338,8 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
 
 const styles = StyleSheet.create({
   root: {
-    marginBottom: 14, // .chatThinkingBox margin-bottom 14px
+    // .chatThinkingBox margin-bottom 14px — round-36 "reduce vertical line space" supersedes: 14→10
+    marginBottom: 10,
   },
   // headerButton: inline-flex align-center gap-6px, 14px label
   headerButton: {
@@ -391,19 +394,25 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     zIndex: 1,
   },
-  // reasoning step: 8/12/8/28 padding, 16px textSecondary
+  // reasoning step: 8/12/8/28 padding, 16px textSecondary — round-36 "reduce
+  // vertical line space" supersedes: vertical padding 8→4 (horizontal kept).
+  // Rail-mask math: row height = 4 + one 25px reasoning line + 4 = 33px
+  // (stepRow minHeight 36 applies anyway) ≥ lineBottom top:25 → the mask gap
+  // behind the 20px icon (top 7, band 7–27) stays correct; no rail change.
   reasoningBody: {
     paddingLeft: 28,
-    paddingTop: 8,
-    paddingBottom: 8,
+    paddingTop: 4,
+    paddingBottom: 4,
     paddingRight: 12,
   },
-  // tool step: 4px vertical padding, 28px left, status glyph right
+  // tool step: 4px vertical padding, 28px left, status glyph right — round-36
+  // "reduce vertical line space" supersedes: vertical padding 8→6 (row stays
+  // ≥ 6+20+6 = 32, clamped by stepRow minHeight 36 ≥ 25 → rail mask intact).
   toolBody: {
     flex: 1,
     paddingLeft: 28,
-    paddingTop: 8,
-    paddingBottom: 8,
+    paddingTop: 6,
+    paddingBottom: 6,
     paddingRight: 8,
     gap: 6,
   },
@@ -423,8 +432,9 @@ const styles = StyleSheet.create({
     top: 9,
   },
   askWrap: {
-    marginTop: 4,
-    marginBottom: 4,
+    // round-36 "reduce vertical line space": 4/4 → 2/2
+    marginTop: 2,
+    marginBottom: 2,
   },
 });
 
