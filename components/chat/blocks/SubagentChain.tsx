@@ -5,10 +5,10 @@
  *
  * SOURCES (Amplify repo, researched verbatim):
  *   app/lib/chat/chain-segments.ts     — chain grouping semantics (Amplify
- *     merges every consecutive reasoning+tool part into ONE chain; round 36
- *     SUPERSEDES that for z.ai: each reasoning block + its consecutive tools
- *     is its OWN agent chain, a reasoning block after tools starts a new
- *     agent — the user's agent-swarm model. See groupChainSegments).
+ *     merges every consecutive reasoning+tool part into ONE chain; round 38
+ *     RESTORED that merge for z.ai after round 36's per-agent split — the
+ *     user: "Subagent is not reasoning+tool usage. I think we can merge
+ *     them now"). See groupChainSegments.
  *   app/components/chat/copilot/ThinkingBox.tsx — header: brain icon 20px +
  *     shiny label 14px + caret (closed → rotate -90°, open → 0°, spring);
  *     auto-expand while streaming, auto-collapse when done, manual toggle
@@ -23,8 +23,13 @@
  *     "Working…" shimmer while active.
  *
  * z.ai ADAPTATIONS (explicit user directives):
- *   - Subagent chains (reasoning + tools) header = "Subagent N working"
- *     (shimmer while active) / "Subagent N" when done; N = 1-based serial.
+ *   - Round 38 SUBAGENT DETECTION (user: "Agent is more like tool.usage but
+ *     has delegate or some word in it"): a chain header reads "Subagent N
+ *     working" / "Subagent N" only when the merged run contains a DELEGATE
+ *     tool call (isDelegateCall — Task-style name or subagent_type arg;
+ *     web parity parsed_arguments.subagent_type). Chains without one use
+ *     the active tool's doing-label / "Used N tools"; reasoning steps ride
+ *     along inside the accordion either way.
  *   - Tools-only chains link consecutive tools with the same visual; header
  *     = the active tool's doing-label ("Searching the web") / "Used N tools".
  *   - Every tool row is PRESSABLE → HeroUI v3 modal with the call contents.

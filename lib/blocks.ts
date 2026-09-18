@@ -225,6 +225,24 @@ function pathArg(args: Record<string, unknown>): string {
 const WRITE_TOOL_RE = /(^|_)(write|save|create)_?file|^write$|writefile/i;
 const EDIT_TOOL_RE = /(^|_)(edit|patch|str_replace)/i;
 
+/**
+ * Round 38 — is this tool call a SUBAGENT DELEGATE dispatch? (user: "Agent
+ * is more like tool.usage but has delegate or some word in it. You can
+ * research in the raw files.")
+ *
+ * Web evidence (zipdocs/z.ai/index-BjHUnlhR.js): the subagent card reads
+ * `metadata.parsed_arguments.subagent_type` off the main agent's tool call,
+ * and the live stream tags subagent activity with scope:"subagent" +
+ * `subagent_type` / `task_id` / `delta_name`. So the marker lives in the
+ * tool USAGE: a Task-style NAME, or a `subagent_type` argument (the raw
+ * dispatch shape the user pasted: {description, prompt, subagent_type}).
+ */
+export function isDelegateCall(name: string, args?: Record<string, unknown>): boolean {
+  if (/task|delegate|dispatch|agent/i.test(name)) return true;
+  const t = args?.subagent_type;
+  return typeof t === 'string' && t.length > 0;
+}
+
 /** Human label for a call — mirrors the web's getDisplayValue chain
  *  (Oo[name].getDisplayValue → `k(name) + firstArg`). */
 export function describeToolCall(name: string, args: Record<string, unknown>): string {
@@ -258,8 +276,13 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
       return trunc(String(args.description ?? args.command ?? 'command'), 56);
     case 'WebFetch':
       return `Fetch ${hostOf(String(args.url ?? '')) || 'url'}`;
-    case 'Task':
-      return `Delegate → ${String(args.subagent_type ?? 'subagent')}`;
+    case 'Task': {
+      // Round 38: show WHAT the delegate does, from the usage args (same
+      // spirit as round-37 file names) — "Delegate → Explore · Map cells".
+      const type = String(args.subagent_type ?? 'subagent');
+      const desc = typeof args.description === 'string' ? args.description.trim() : '';
+      return desc ? `Delegate → ${type} · ${trunc(desc, 48)}` : `Delegate → ${type}`;
+    }
     case 'TodoWrite':
       return 'Update plan';
     case 'TodoRead':
@@ -715,61 +738,58 @@ export function hasRenderableBlocks(m: Message): boolean {
   return !!m.content_blocks && m.content_blocks.length > 0;
 }
 
-// ─── Chain grouping (round-36 AGENT-SWARM model — supersedes the Task 32
-//     Amplify chain-segments.ts merge-everything-consecutive parity) ──────
+// ─── Chain grouping (round-38 DELEGATE model — user: "we got the subagent
+//     detection completely wrong. Subagent is not reasoning+tool usage. I
+//     think we can merge them now. And use the other implementation before
+//     this where we separated thinking. Agent is more like tool.usage but
+//     has delegate or some word in it") ──────────────────────────────────
 //
-// The user's agent model (round 36), applied to z.ai content_blocks:
+// Merge-everything-consecutive is RESTORED (the Task 32 Amplify parity, and
+// the "other implementation before" round 36's per-agent split):
 //
-//   "one reasoning block followed by consecutive tool usage or commands is
-//    a single agent. If another reasoning block can be seen just after the
-//    tool usages, and after this reasoning there is more tool usage, then
-//    this is another agent running parallel."
+//   [R1,T,T,R2,T] → chain[R1,T,T,R2,T]   ONE merged chain again
+//   [R1,R2,T]     → chain[R1,R2,T]       one chain, two reasoning steps
+//   [T1,T2]       → chain[T1,T2]         tools-only run
+//   [R]           → chain[R]             reasoning-only → ThoughtProcess
+//                                        panel downstream
 //
-// → ONE agent chain = one reasoning block + every tool_calls block that
-//   follows it CONSECUTIVELY. A reasoning block that arrives AFTER tool
-//   usages starts a NEW agent, not a continuation of the same chain:
+// A non-empty text block breaks the run (renders as markdown).
 //
-//     [R1,T,T,R2,T] → chain[R1,T,T] + chain[R2,T]   (TWO agents)
-//     [R1,R2,T]     → chain[R1,R2,T]                (one agent, two
-//                                                    reasoning steps —
-//                                                    reasoning-after-
-//                                                    REASONING is not a
-//                                                    boundary; only
-//                                                    reasoning-after-TOOLS
-//                                                    is)
-//     [R1,T,T,R2]   → chain[R1,T,T] + chain[R2]     (trailing reasoning-only
-//                                                    run → z.ai ThoughtProcess
-//                                                    panel downstream)
-//     [T1,T2]       → chain[T1,T2]                  (tools-only run, unchanged)
-//
-//   A non-empty text block still breaks the run, as before.
-//
-// NOTE (user, round 36): this is INTENTIONALLY NOT Amplify's behavior.
-// Amplify's chain-segments.ts merged every consecutive reasoning+tool run
-// into ONE chain because Amplify had no agent-swarm support ("we combined
-// everything consecutive into one"); z.ai's model is per-agent, so we split
-// at reasoning-after-tools instead. Each chain with reasoning AND tools is
-// a SUBAGENT chain (header "Subagent N working"); a tools-only run renders
-// the same chain visual with its live tool label.
+// WHAT A SUBAGENT ACTUALLY IS (round 38, researched in the captured web
+// bundle zipdocs/z.ai/index-BjHUnlhR.js): the WEB detects subagents from the
+// TOOL USAGE, not from reasoning —
+//   * the main message's Task tool call carries `parsed_arguments
+//     .subagent_type` (the web subagent card reads exactly that field), and
+//   * the live stream marks subagent activity with `scope:"subagent"`
+//     deltas (`task_id` / `agent_id` / `delta_name` / `subagent_type` /
+//     `sub_tool_call_id`) and SUBAGENT_TOOL_CALL_START/UPDATE/COMPLETE
+//     phases.
+// → a chain is a SUBAGENT chain iff it contains a DELEGATE tool call
+//   (isDelegateCall: Task-style name or a `subagent_type` argument) —
+//   header "Subagent N working" / "Subagent N". Chains without one render
+//   the same accordion with their live tool label ("Searching the web" /
+//   "Used N tools"); reasoning steps ride along inside the accordion.
 //
 // Serialization (user's consecutiveness rule, round 33 — see the serial
 // pass at the end of groupChainSegments): N is the chain's 1-based serial
-// within its CONSECUTIVE agent swarm — since round 36 a swarm is a run of
-// adjacent PER-AGENT chains. Normal response text (or any visible non-chain
-// block) is a break point → the next swarm RESTARTS at Subagent 1 instead
-// of continuing the old swarm's count. Each message also starts fresh (no
-// cross-message counter).
+// within its CONSECUTIVE agent swarm. Normal response text (or any visible
+// non-chain block) is a break point → the next swarm RESTARTS at Subagent 1
+// instead of continuing the old swarm's count. Each message starts fresh
+// (no cross-message counter).
 
 export interface ChainGroup {
   kind: 'chain';
   parts: ContentBlock[];
   hasReasoning: boolean;
   hasTools: boolean;
-  /** 1-based serial within the chain's consecutive agent swarm (round 36:
-   *  a swarm = a run of adjacent PER-AGENT chains — each chain is one
-   *  reasoning block + its consecutive tool_calls) — restarts after every
-   *  visible break (response text etc.), per message (null for non-subagent
-   *  chains). */
+  /** Round 38: the run contains at least one DELEGATE tool call (Task-style
+   *  name or a `subagent_type` argument — the web's subagent marker). Only
+   *  delegate chains get a subagentSerial / "Subagent N" header. */
+  hasDelegate: boolean;
+  /** 1-based serial within the chain's consecutive agent swarm (round 38:
+   *  a swarm = consecutive delegate-containing chains; the count restarts
+   *  after every visible break (response text etc.), per message — null for
+   *  chains without a delegate call). */
   subagentSerial: number | null;
 }
 
@@ -790,9 +810,17 @@ export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
     if (run.length === 0) return;
     const hasReasoning = run.some((b) => b.type === 'reasoning');
     const hasTools = run.some((b) => isToolCallsBlock(b));
+    // Round 38: subagent marker = a delegate call inside the run (web
+    // parity: Task call with parsed_arguments.subagent_type).
+    const hasDelegate = run.some(
+      (b) =>
+        isToolCallsBlock(b) &&
+        Array.isArray(b.content) &&
+        b.content.some((c) => isDelegateCall(c?.function?.name ?? '', parseArgs(c))),
+    );
     out.push({
       kind: 'chain',
-      chain: { kind: 'chain', parts: run, hasReasoning, hasTools, subagentSerial: null },
+      chain: { kind: 'chain', parts: run, hasReasoning, hasTools, hasDelegate, subagentSerial: null },
       index: runStart,
     });
     run = [];
@@ -801,16 +829,9 @@ export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
 
   blocks.forEach((b, i) => {
     if (isChainPart(b)) {
-      // Round-36 agent boundary: a reasoning block that arrives AFTER the
-      // current run already used tools starts a NEW agent — flush the
-      // pending agent chain and begin a fresh one with this reasoning
-      // block ([R1,T,T,R2,T] = chain[R1,T,T] + chain[R2,T]). Consecutive
-      // reasoning blocks (no tools yet in the run) keep accumulating into
-      // the SAME pending agent ([R1,R2,T] = one agent, two reasoning
-      // steps) — reasoning-after-REASONING is not a boundary.
-      if (b.type === 'reasoning' && run.some((p) => isToolCallsBlock(p))) {
-        flushRun();
-      }
+      // Round-38 merge restored: every consecutive reasoning + tool_calls
+      // block joins ONE run (the round-36 reasoning-after-tools split is
+      // reverted — the user: "I think we can merge them now").
       if (run.length === 0) runStart = i;
       run.push(b);
       return;
@@ -833,21 +854,23 @@ export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
   //
   // → the count is PER SWARM, not per message and not global: each message
   // starts at Subagent 1 (fresh counter below — no cross-message state),
-  // consecutive subagent chains share one incrementing count, and any
+  // consecutive DELEGATE chains share one incrementing count, and any
   // VISIBLE non-chain content breaks consecutiveness so the next swarm
   // RESTARTS at 1. Breaks: real response text (non-whitespace), a
-  // reasoning-only ThoughtProcess panel, a tools-only row/chain. NOT
+  // reasoning-only ThoughtProcess panel, a non-delegate tool chain. NOT
   // breaks: blank/whitespace text blocks and unknown blocks that render
   // nothing (groupChainSegments → 'other' → null) — invisible residue
   // between two agent runs keeps them in the same swarm.
   let serial = 0;
   for (const g of out) {
     if (g.kind === 'chain') {
-      if (g.chain.hasReasoning && g.chain.hasTools) {
+      // Round 38: delegate-containing chains ARE the agents (web parity);
+      // reasoning+tools alone no longer makes a "Subagent".
+      if (g.chain.hasDelegate) {
         g.chain.subagentSerial = ++serial;
       } else {
-        // Reasoning-only (ThoughtProcess panel) or tools-only (flat row /
-        // tool-label chain) — visible separator → next swarm restarts.
+        // Reasoning-only (ThoughtProcess panel) or a plain tool chain —
+        // visible separator → next swarm restarts.
         serial = 0;
       }
       continue;
