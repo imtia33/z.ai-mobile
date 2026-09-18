@@ -100,6 +100,7 @@ import Reanimated, {
   useSharedValue,
 } from 'react-native-reanimated';
 import { ScrollShadow } from 'heroui-native';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Svg, {
   Defs,
   Ellipse,
@@ -589,7 +590,9 @@ function ScrollToBottomPill({
           { color: colors.textPrimary, transform: [{ translateY: bounce }] },
         ]}
       >
-        {'↓'}
+        {/* Unicode ↓ rendered as tofu on some Android fonts — real icon glyph
+            instead (user report: "the arrow ... does not render in android"). */}
+        <MaterialCommunityIcons name="arrow-down" size={15} color={colors.textPrimary} />
       </Animated.Text>
     </Pressable>
   );

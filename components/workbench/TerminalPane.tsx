@@ -375,7 +375,7 @@ export function TerminalPane({ chatId, workspaceId, flags, statusOk }: TerminalP
           value={runDraft}
           onChangeText={setRunDraft}
           onSubmitEditing={handleRunDraft}
-          placeholder="type a command → send via agent chat"
+          placeholder="type a command -> send via agent chat"
           placeholderTextColor={T.brightBlack}
           style={styles.composerInput}
           autoCapitalize="none"

@@ -28,7 +28,7 @@ import {
   toolGroupStats,
   type ToolCallsBlock,
 } from '@/lib/blocks';
-import { ToolIconChip, ToolStatusGlyph } from './ToolCallCard';
+import { ToolIconChip, ToolInlineLabel, ToolStatusGlyph } from './ToolCallCard';
 import { AskUserQuestionCard } from './AskUserQuestionCard';
 
 export interface ToolCallsGroupProps {
@@ -38,12 +38,16 @@ export interface ToolCallsGroupProps {
   /** AskUserQuestion submit/skip → routed to the send path (new user
    *  message, web interrupt_resume v1). */
   onAskSubmit?: (text: string) => void;
+  /** Hide the group's own "Ran N tools" header — used when this group is
+   *  a step inside a ToolProcessGroup accordion (single header upstream). */
+  compact?: boolean;
 }
 
 export const ToolCallsGroup = memo(function ToolCallsGroup({
   block,
   messageDone,
   onAskSubmit,
+  compact = false,
 }: ToolCallsGroupProps) {
   const [muted, separator] = useThemeColor(['muted', 'separator']);
   const calls = Array.isArray(block.content) ? block.content : [];
@@ -53,7 +57,7 @@ export const ToolCallsGroup = memo(function ToolCallsGroup({
 
   return (
     <View style={styles.group}>
-      {calls.length > 1 && (
+      {calls.length > 1 && !compact && (
         <View style={styles.headerRow}>
           <Text style={[styles.headerText, { color: muted }]}>
             Ran {calls.length} tool{calls.length === 1 ? '' : 's'}
@@ -134,9 +138,7 @@ const ToolCallRow = memo(function ToolCallRow({
         {!isLast && <View style={[styles.railLine, { backgroundColor: separator }]} />}
       </View>
       <View style={styles.bodyCol}>
-        <Text style={[styles.rowLabel, { color: muted }]} numberOfLines={1}>
-          {label}
-        </Text>
+        <ToolInlineLabel text={label} style={[styles.rowLabel, { color: muted }]} />
         {!!errorText && <ErrorLine text={errorText} />}
       </View>
       <ToolStatusGlyph loading={loading} status={result?.status} />

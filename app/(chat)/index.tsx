@@ -27,6 +27,8 @@ import {
   KeyboardAvoidingView,
   Platform,
   useColorScheme,
+  type NativeSyntheticEvent,
+  type NativeScrollEvent,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 
@@ -74,6 +76,27 @@ export default function ChatScreen() {
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const listRef = useRef<FlatList>(null);
+  // Task 30-a (thought-expand scroll jump): the old onContentSizeChange
+  // called scrollToEnd UNCONDITIONALLY, so expanding a collapsible block
+  // anywhere in history (thought panel, tool run) teleported the reader to
+  // the latest message. Stick-to-bottom is now conditional — the list only
+  // follows growth while the reader was already at (or within ~120px of)
+  // the bottom; scrolled-up readers keep their position.
+  const isNearBottomRef = useRef(true);
+  const STICK_TO_BOTTOM_OFFSET_PX = 120;
+  const handleListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const distanceFromBottom = Math.max(
+      0,
+      contentSize.height - layoutMeasurement.height - contentOffset.y,
+    );
+    isNearBottomRef.current = distanceFromBottom <= STICK_TO_BOTTOM_OFFSET_PX;
+  }, []);
+  const handleContentSize = useCallback(() => {
+    if (isNearBottomRef.current) {
+      listRef.current?.scrollToEnd({ animated: false });
+    }
+  }, []);
   const historyDrawerRef = useRef<ChatHistoryDrawerRef>(null);
   /** Composer imperative handle — limit-rollback restores the unsent text. */
   const inputBarRef = useRef<ChatInputBarRef>(null);
@@ -1234,7 +1257,9 @@ export default function ChatScreen() {
           renderItem={renderMessage}
           style={{ flex: 1 }}
           contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 16 }}
-          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
+          onScroll={handleListScroll}
+          scrollEventThrottle={16}
+          onContentSizeChange={handleContentSize}
           onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
           keyboardShouldPersistTaps="handled"
           initialNumToRender={6}

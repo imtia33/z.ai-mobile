@@ -617,7 +617,7 @@ function WorkspacePane({ t }: { t: Palette }) {
         />
         <SettingsRow
           label="When the limit is hit"
-          description='SSE error_type "user_limit_reached" (or rate_limit_short / global_limit_reached) → "Limit Sandbox Concurrency" modal → release a workspace → the client auto-retries (R8 §2.3–2.6).'
+          description='SSE error_type "user_limit_reached" (or rate_limit_short / global_limit_reached) -> "Limit Sandbox Concurrency" modal -> release a workspace -> the client auto-retries (R8 §2.3–2.6).'
           last
           control={<ValueText value="Modal + retry" t={t} />}
           t={t}

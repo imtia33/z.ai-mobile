@@ -32,7 +32,7 @@ import React, { memo, useMemo } from 'react';
 import {
   Image,
   Linking,
-  ScrollView,
+  Platform,
   StyleSheet,
   Text,
   View,
@@ -45,6 +45,7 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import remend from 'remend';
 
 import { CodeBlock } from './CodeBlock';
+import { MarkdownTable } from './MarkdownTable';
 import { RichContentWebView } from './RichContentWebView';
 import { getAmplifyTokens, MONO_FONT, CODE_FONT_SIZE, type AmplifyTokens } from './amplifyTokens';
 import { closeDisplayMath, parseBlocks, type Block, type Span, type ListItem, type TableAlign } from './parser';
@@ -104,9 +105,14 @@ function renderSpans(spans: Span[], ctx: InlineCtx, keyPrefix: string): React.Re
         );
       case 'codespan':
         // :not(pre) > code — muted pill, $code-font-size 13px (answer) / 16px (reasoning)
+        // Android: nested-<Text> padding is ignored by the platform text
+        // renderer (long-standing RN limitation), so the pill's horizontal
+        // padding is synthesized with non-breaking spaces there; iOS keeps
+        // the real style padding. borderRadius + backgroundColor DO render
+        // on Android nested Texts — the rounded edges survive.
         return (
           <Text key={key} style={ctx.inlineCode}>
-            {span.text}
+            {Platform.OS === 'android' ? `\u00A0\u00A0${span.text}\u00A0\u00A0` : span.text}
           </Text>
         );
       case 'math':
@@ -227,26 +233,21 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant) {
       flex: 1,
     } as ViewStyle,
     tableWrap: { marginBottom: blockMargin } as ViewStyle,
+    // HeroUI table type scale (node_modules table tv()): th = text-tiny
+    // 12px font-semibold text-foreground-500; td = text-small 14px normal.
+    // Absolute sizes (variant-independent) — the HeroUI look is constant.
     thText: {
-      ...base,
-      fontSize: Math.round(baseFontSize * 0.92), // table { font-size: 0.92em }
-      lineHeight: Math.round(baseFontSize * 0.92 * 1.35),
-      fontWeight: '600', // th { font-weight: 600 }
-      color: tokens.textPrimary,
+      fontSize: 12,
+      lineHeight: 16,
+      fontWeight: '600',
+      letterSpacing: 0.2,
+      color: tokens.textSecondary,
     } as TextStyle,
     tdText: {
-      ...base,
-      fontSize: Math.round(baseFontSize * 0.92),
-      lineHeight: Math.round(baseFontSize * 0.92 * 1.35),
+      fontSize: 14,
+      lineHeight: 19,
       color: tokens.textPrimary,
     } as TextStyle,
-    cell: {
-      paddingHorizontal: 12, // th,td { padding: 8px 12px } (reasoning: 6px 16px)
-      paddingVertical: isAnswer ? 8 : 6,
-      borderWidth: 1,
-      borderColor: tokens.border,
-      backgroundColor: tokens.bgDepth2,
-    } as ViewStyle,
     image: {
       width: '100%',
       height: 200,
@@ -316,40 +317,46 @@ function renderListItem(
   );
 }
 
+/** Visible character length of a span run — drives table column weights. */
+function spansLength(spans: Span[]): number {
+  let n = 0;
+  for (const span of spans) {
+    if ('children' in span) n += spansLength(span.children);
+    else if (typeof span.text === 'string') n += span.text.length;
+  }
+  return n;
+}
+
 function renderTable(block: Extract<Block, { type: 'table' }>, s: Styles, ctx: InlineCtx, key: string): React.ReactNode {
-  const cellAlign = (align: TableAlign): TextStyle | null => {
+  const textAlign = (align: TableAlign): TextStyle | null => {
     if (align === 'center') return { textAlign: 'center' };
     if (align === 'right') return { textAlign: 'right' };
     return null;
   };
+  // HTML table-auto approximation: each column's flex weight is its longest
+  // cell's character count (clamped inside MarkdownTable).
+  const colWeights = Array.from({ length: block.header.length }, (_, ci) => {
+    let max = spansLength(block.header[ci] ?? []);
+    for (const row of block.rows) max = Math.max(max, spansLength(row[ci] ?? []));
+    return max;
+  });
   return (
     <View key={key} style={s.tableWrap}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-        <View>
-          {/* header */}
-          <View style={{ flexDirection: 'row' }}>
-            {block.header.map((cell, ci) => (
-              <View key={ci} style={s.cell}>
-                <Text style={[s.thText, cellAlign(block.aligns[ci] ?? 'left')]}>
-                  {renderSpans(cell, ctx, `${key}-h-${ci}`)}
-                </Text>
-              </View>
-            ))}
-          </View>
-          {/* body — tr:nth-child(2n) zebra (header is row 1) */}
-          {block.rows.map((row, ri) => (
-            <View key={ri} style={{ flexDirection: 'row', backgroundColor: ri % 2 === 0 ? s.cell.backgroundColor : 'transparent' }}>
-              {row.map((cell, ci) => (
-                <View key={ci} style={[s.cell, { backgroundColor: 'transparent' }]}>
-                  <Text style={[s.tdText, cellAlign(block.aligns[ci] ?? 'left')]}>
-                    {renderSpans(cell, ctx, `${key}-r${ri}-${ci}`)}
-                  </Text>
-                </View>
-              ))}
-            </View>
-          ))}
-        </View>
-      </ScrollView>
+      <MarkdownTable
+        colWeights={colWeights}
+        headerCells={block.header.map((cell, ci) => (
+          <Text key={ci} style={[s.thText, textAlign(block.aligns[ci] ?? 'left')]} numberOfLines={1}>
+            {renderSpans(cell, ctx, `${key}-h-${ci}`)}
+          </Text>
+        ))}
+        rows={block.rows.map((row, ri) =>
+          row.map((cell, ci) => (
+            <Text key={ci} style={[s.tdText, textAlign(block.aligns[ci] ?? 'left')]} selectable={ctx.selectable}>
+              {renderSpans(cell, ctx, `${key}-r${ri}-${ci}`)}
+            </Text>
+          )),
+        )}
+      />
     </View>
   );
 }

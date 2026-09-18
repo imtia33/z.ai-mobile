@@ -292,12 +292,13 @@ const styles = StyleSheet.create({
   chain: {
     width: '100%',
   },
-  // thinking-block: w-full flex pl-1 gap-2 max-w-4/5
+  // thinking-block: w-full flex pl-1 gap-2 — the web capture caps at
+  // max-w-4/5, but the user overrode it ("thought block does not have full
+  // width needs full width dont limit it") → full-bleed.
   step: {
     flexDirection: 'row',
     paddingLeft: 4,
     gap: 8,
-    maxWidth: '80%',
   },
   // rail column: flex flex-col items-center mx-2
   railCol: {

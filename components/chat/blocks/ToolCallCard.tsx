@@ -13,7 +13,7 @@
  *   - motion: FadeIn/FadeOut 200ms on entering rows.
  */
 import React, { memo } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle } from 'react-native';
 import { PressableFeedback, Spinner, Surface, useThemeColor } from 'heroui-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Reanimated, { FadeIn, FadeOut } from 'react-native-reanimated';
@@ -89,6 +89,48 @@ export const ToolStatusGlyph = memo(function ToolStatusGlyph({
 });
 ToolStatusGlyph.displayName = 'ToolStatusGlyph';
 
+/**
+ * Inline tool label that swaps unicode arrows (→) for real icon glyphs.
+ * describeToolCall() composes summaries like "Delegate → subagent"; on some
+ * Android devices U+2192 renders as tofu inside the app font stack (user
+ * report: "the arrow ... does not render in android — detect it and use
+ * arrow actually"). Splitting on '→' and inserting an arrow-right icon
+ * gives a guaranteed glyph with the same visual meaning.
+ */
+export const ToolInlineLabel = memo(function ToolInlineLabel({
+  text,
+  style,
+}: {
+  text: string;
+  style?: StyleProp<TextStyle>;
+}) {
+  if (!text.includes('→')) {
+    return (
+      <Text style={style} numberOfLines={1}>
+        {text}
+      </Text>
+    );
+  }
+  const flat = StyleSheet.flatten(style);
+  const fontSize = typeof flat?.fontSize === 'number' ? flat.fontSize : 13;
+  const iconSize = Math.max(11, Math.round(fontSize - 2));
+  // MaterialCommunityIcons color prop is string-only (ColorValue's
+  // OpaqueColorValue variant comes from theme tokens).
+  const iconColor = typeof flat?.color === 'string' ? flat.color : undefined;
+  const parts = text.split('→');
+  return (
+    <Text style={style} numberOfLines={1}>
+      {parts.map((part, i) => (
+        <React.Fragment key={i}>
+          {i > 0 && <MaterialCommunityIcons name="arrow-right" size={iconSize} color={iconColor} />}
+          {part}
+        </React.Fragment>
+      ))}
+    </Text>
+  );
+});
+ToolInlineLabel.displayName = 'ToolInlineLabel';
+
 export function openUrl(url: string): void {
   if (/^https?:\/\//i.test(url)) {
     Linking.openURL(url).catch(() => {});
@@ -137,9 +179,7 @@ export const ToolCallCard = memo(function ToolCallCard({
       <View style={styles.headerRow}>
         <ToolIconChip name={name} tone={getToolMeta(name).tone} />
         <View style={styles.headerText}>
-          <Text style={styles.label} numberOfLines={1}>
-            {summary}
-          </Text>
+          <ToolInlineLabel text={summary} style={styles.label} />
           {!!subtitle && (
             <Text style={[styles.subtitle, { color: muted }]} numberOfLines={1}>
               {subtitle}

@@ -49,11 +49,12 @@ import {
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import type { ContentBlock, Message, MessageFile, MessageSource } from '@/lib/types';
-import { hasRenderableBlocks, isToolCallsBlock, parseLegacySegments } from '@/lib/blocks';
+import { hasRenderableBlocks, isToolCallsBlock, parseLegacySegments, type ToolCallsBlock } from '@/lib/blocks';
 import { MarkdownRenderer } from './markdown/MarkdownRenderer';
 import { ThinkingPanel, Shimmer } from './markdown/ThinkingPanel';
 import { StatusHistoryGroup } from './markdown/StatusChips';
 import { ToolCallsGroup } from './blocks/ToolCallsGroup';
+import { ToolProcessGroup } from './blocks/ToolProcessGroup';
 import { GlmSegmentView } from './blocks/GlmBlockCards';
 import { getAmplifyTokens } from './markdown/amplifyTokens';
 
@@ -117,7 +118,9 @@ function UserMessageView({ message, tokens, styles }: { message: Message; tokens
           </View>
         ))}
         {!!message.content && (
-          <Text style={styles.userText}>{message.content}</Text>
+          <Text style={styles.userText} selectable>
+            {message.content}
+          </Text>
         )}
       </View>
     </View>
@@ -192,7 +195,10 @@ function TextSegments({
  *  markdown body). Anything unknown is skipped forward-compatibly.
  *  Consecutive reasoning blocks are chain-grouped into ONE ThinkingPanel
  *  with rail steps (web thinking_chain_container grouping — one header,
- *  contiguous 1px-rail rows; avoids a stack of separate headers). */
+ *  contiguous 1px-rail rows; avoids a stack of separate headers).
+ *  Task 30-f: consecutive tool_calls blocks likewise collapse into ONE
+ *  ToolProcessGroup accordion ("like thought process which can be opened
+ *  for extraction") — a lone single-call run stays a flat row. */
 function BlocksPipeline({
   blocks,
   isStreaming,
@@ -207,6 +213,7 @@ function BlocksPipeline({
   const groups = useMemo(() => {
     type Group =
       | { kind: 'reasoning'; steps: string[] }
+      | { kind: 'tools'; blocks: ToolCallsBlock[]; index: number }
       | { kind: 'block'; block: ContentBlock; index: number };
     const out: Group[] = [];
     blocks.forEach((b, i) => {
@@ -214,6 +221,12 @@ function BlocksPipeline({
         const last = out[out.length - 1];
         if (last && last.kind === 'reasoning') last.steps.push(b.content);
         else out.push({ kind: 'reasoning', steps: [b.content] });
+        return;
+      }
+      if (isToolCallsBlock(b)) {
+        const last = out[out.length - 1];
+        if (last && last.kind === 'tools') last.blocks.push(b);
+        else out.push({ kind: 'tools', blocks: [b], index: i });
         return;
       }
       out.push({ kind: 'block', block: b, index: i });
@@ -226,6 +239,28 @@ function BlocksPipeline({
       {groups.map((g) => {
         if (g.kind === 'reasoning') {
           return <ThinkingPanel key={`chain-${g.steps[0].slice(0, 16)}-${g.steps.length}`} steps={g.steps} isStreaming={isStreaming} />;
+        }
+        if (g.kind === 'tools') {
+          const only = g.blocks.length === 1 ? g.blocks[0] : null;
+          const onlyCalls = only && Array.isArray(only.content) ? only.content : [];
+          const isSingleFlat =
+            g.blocks.length === 1 &&
+            onlyCalls.length === 1 &&
+            onlyCalls[0]?.function?.name !== 'AskUserQuestion';
+          // A lone single-call run renders exactly as before (flat row) —
+          // an accordion around one action is pure friction.
+          if (isSingleFlat && only) {
+            return <ToolCallsGroup key={`blk-${g.index}`} block={only} messageDone={messageDone} onAskSubmit={onAskSubmit} />;
+          }
+          return (
+            <ToolProcessGroup
+              key={`tools-${g.index}`}
+              blocks={g.blocks}
+              messageDone={messageDone}
+              isStreaming={isStreaming}
+              onAskSubmit={onAskSubmit}
+            />
+          );
         }
         const b = g.block;
         const i = g.index;
@@ -407,9 +442,11 @@ function makeStyles(tokens: ReturnType<typeof getAmplifyTokens>) {
       flexShrink: 1,
     },
     userText: {
-      // prose-sm leading-relaxed → 14px / 1.625
-      fontSize: 14,
-      lineHeight: 23,
+      // prose-sm leading-relaxed, bumped 14→16 per user report ("user
+      // message fonts needs to be a bit bigger"); selectable = long-press
+      // select-and-copy without any native clipboard module.
+      fontSize: 16,
+      lineHeight: 25,
       color: tokens.textPrimary,
     },
     // ── assistant (AssistantMessage.tsx rail) ──
