@@ -39,10 +39,30 @@ import {
   setSendHandlers,
 } from '@/lib/captcha-engine';
 
-export function CaptchaEngineView() {
+export interface CaptchaEngineViewProps {
+  /** Silent-solve UX (Task 16): when true the engine WebView — normally a
+   * 1×1/opacity-0.01 off-screen surface — becomes an interactive fullscreen
+   * overlay so the user can solve a REAL challenge in-place. ONLY the
+   * mounting position/size changes; the WebView instance (key/epoch) is
+   * untouched, so the page session (cookies, storage, mint context, any
+   * in-flight popup) is preserved across the switch. */
+  fullscreen?: boolean;
+  /** Forwarded into setEngineHandlers: the engine page reported a real
+   * challenge rendering (challenge_visible event from captcha-web.ts). */
+  onChallengeVisible?: () => void;
+}
+
+export function CaptchaEngineView({ fullscreen = false, onChallengeVisible }: CaptchaEngineViewProps) {
   const webviewRef = useRef<WebView>(null);
   const [epoch, setEpoch] = useState(0);
   const sessionToken = useCaptchaSessionToken();
+
+  // Latest-ref so the (once-registered) engine handler always calls the
+  // current prop — the setEngineHandlers effect intentionally has no deps.
+  const onChallengeVisibleRef = useRef(onChallengeVisible);
+  useEffect(() => {
+    onChallengeVisibleRef.current = onChallengeVisible;
+  }, [onChallengeVisible]);
 
   // Register the module → view control handlers. setState happens only from
   // later callbacks (reload requests), never synchronously during the effect.
@@ -54,6 +74,7 @@ export function CaptchaEngineView() {
         );
       },
       reload: () => setEpoch((e) => e + 1),
+      onChallengeVisible: () => onChallengeVisibleRef.current?.(),
     });
     // Page-context completion transport (auth-parity): chat-api hands the
     // request to the page via these injections.
@@ -77,18 +98,32 @@ export function CaptchaEngineView() {
 
   return (
     <View
-      pointerEvents="none"
-      style={{
-        position: 'absolute',
-        width: 1,
-        height: 1,
-        opacity: 0.01,
-        overflow: 'hidden',
-        bottom: 0,
-        left: 0,
-      }}
-      importantForAccessibility="no-hide-descendants"
-      accessibilityElementsHidden
+      pointerEvents={fullscreen ? 'auto' : 'none'}
+      style={
+        fullscreen
+          ? {
+              // Interactive fullscreen overlay: opaque, topmost, touchable.
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              right: 0,
+              bottom: 0,
+              zIndex: 100,
+              elevation: 100,
+              backgroundColor: '#ffffff',
+            }
+          : {
+              position: 'absolute',
+              width: 1,
+              height: 1,
+              opacity: 0.01,
+              overflow: 'hidden',
+              bottom: 0,
+              left: 0,
+            }
+      }
+      importantForAccessibility={fullscreen ? 'auto' : 'no-hide-descendants'}
+      accessibilityElementsHidden={!fullscreen}
     >
       <WebView
         key={epoch}
@@ -114,7 +149,13 @@ export function CaptchaEngineView() {
           setEpoch((e) => e + 1);
         }}
         onError={(e) => console.log('[captcha-engine][error]', e.nativeEvent.description?.slice(0, 160))}
-        style={{ position: 'absolute', left: -4000, top: 0, width: 360, height: 640, backgroundColor: '#ffffff' }}
+        style={
+          fullscreen
+            ? // Fill the overlay — the off-screen -4000px offset is DISABLED
+              // here so the WebView (and the challenge inside it) is usable.
+              { flex: 1, width: '100%', height: '100%', backgroundColor: '#ffffff' }
+            : { position: 'absolute', left: -4000, top: 0, width: 360, height: 640, backgroundColor: '#ffffff' }
+        }
         {...(Platform.OS === 'android' ? { androidLayerType: 'none' as const } : {})}
       />
     </View>

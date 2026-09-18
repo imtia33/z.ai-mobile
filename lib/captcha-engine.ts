@@ -41,6 +41,11 @@ export interface EngineEvent {
     | 'captcha_success'
     | 'captcha_error'
     | 'popup_state'
+    /** A REAL interactive challenge just rendered in the (hidden) engine
+     * page (MutationObserver on the SDK's popup DOM, captcha-web.ts). The
+     * chat screen surfaces the engine WebView fullscreen for in-place
+     * solving (silent-solve UX, Task 16). */
+    | 'challenge_visible'
     | 'cookies'
     /** The page's own ARMS _arms_uid (R1 §15.3) — native requests adopt it. */
     | 'device_id'
@@ -104,6 +109,13 @@ let pending: PendingRequest | null = null;
 let pendingPromise: Promise<string | null> | null = null;
 let kickHandler: (() => void) | null = null;
 let reloadHandler: (() => void) | null = null;
+/** Invoked on 'challenge_visible' — CaptchaEngineView forwards it to the
+ * chat screen, which flips the engine WebView fullscreen (in-place solve). */
+let challengeVisibleHandler: (() => void) | null = null;
+/** Invoked on a captcha_success with NO waiter (late auto-pass after the
+ * park timeout — the T4-stall class: token landed but nobody retried).
+ * Registered by the chat screen so the parked turn retries silently. */
+let silentTokenHandler: ((captchaVerifyParam: string) => void) | null = null;
 let cachedToken: string | null = null;
 let cachedAt = 0;
 let challengeMode = false;
@@ -123,9 +135,26 @@ export function getFeVersion(): string | null {
 let modalActive = false;
 
 /** Registered by CaptchaEngineView on mount; nulled on unmount. */
-export function setEngineHandlers(handlers: { kick: () => void; reload: () => void } | null) {
+export function setEngineHandlers(
+  handlers: { kick: () => void; reload: () => void; onChallengeVisible?: () => void } | null,
+) {
   kickHandler = handlers ? handlers.kick : null;
   reloadHandler = handlers ? handlers.reload : null;
+  challengeVisibleHandler = handlers ? (handlers.onChallengeVisible ?? null) : null;
+}
+
+/** Registered by the chat screen (silent-solve UX): a token minted with NO
+ * pending waiter (the mint outlived the caller's timeout — the turn parked)
+ * is forwarded here so the parked turn can retry without any UI. */
+export function setSilentTokenHandler(handler: ((captchaVerifyParam: string) => void) | null): void {
+  silentTokenHandler = handler;
+}
+
+/** True while the engine's risk session is stuck on a REAL (visible)
+ * challenge — the chat screen surfaces the engine fullscreen immediately
+ * when parking a turn in this state (the popup is already up). */
+export function isChallengeMode(): boolean {
+  return challengeMode;
 }
 
 // ─── Page-context completion transport (auth-parity, msg-13) ────────────
@@ -147,6 +176,11 @@ interface ActiveSend {
   gotStatus: boolean;
   settled: boolean;
   aborted: boolean;
+  /** Per-send stream stats (Task 16): chunk count + total chunk-text size,
+   * logged once when the stream settles 'done' (one line per stream). */
+  chunks: number;
+  bytes: number;
+  startedAt: number;
   onChunk: (text: string) => void;
   onDone: () => void;
   onFail: (err: Error) => void;
@@ -181,6 +215,11 @@ function settleSend(mode: 'done' | 'fail' | 'preflight', err?: Error): void {
   activeSend = null;
   s.detach();
   if (mode === 'done') {
+    if (s.chunks > 0) {
+      console.log(
+        `[captcha-engine] stream stats: ${s.chunks} chunks, ${s.bytes} bytes, ${Date.now() - s.startedAt}ms`,
+      );
+    }
     s.resolve('completed');
     s.onDone();
   } else if (mode === 'fail') {
@@ -238,6 +277,9 @@ export function webviewSendStream(opts: WebViewSendOptions): Promise<'completed'
       gotStatus: false,
       settled: false,
       aborted: false,
+      chunks: 0,
+      bytes: 0,
+      startedAt: Date.now(),
       onChunk: opts.onChunk,
       onDone: opts.onDone,
       onFail: opts.onFail,
@@ -358,7 +400,19 @@ export function handleEngineEvent(raw: string): void {
         cachedToken = msg.captchaVerifyParam;
         cachedAt = Date.now();
         console.log('[captcha-engine] token minted (cached for next send)');
-        resolvePending(msg.captchaVerifyParam);
+        if (pending) {
+          resolvePending(msg.captchaVerifyParam);
+        } else if (!activeSend) {
+          // LATE AUTO-PASS (silent-solve UX, Task 16): nobody is waiting —
+          // the caller's mint timeout already resolved null and parked the
+          // turn (T4 stall: token landed but nobody retried). Cache (above)
+          // AND hand the token to the silent handler so the parked turn
+          // retries with zero UI. The token stays cached as a fallback.
+          console.log('[captcha-engine] late token with no waiter — silent retry path');
+          try {
+            silentTokenHandler?.(msg.captchaVerifyParam);
+          } catch {}
+        }
       }
       return;
     case 'captcha_error':
@@ -396,6 +450,21 @@ export function handleEngineEvent(raw: string): void {
         console.log('[captcha-engine] slider demanded — challenge mode on (retry in 5 min)');
       }
       return;
+    case 'challenge_visible':
+      // A REAL interactive challenge just rendered in the hidden engine page
+      // (MutationObserver, beats the interval probes by seconds). Same
+      // terminal signal as the popup_state panelFound path: challenge mode
+      // on — AND the chat screen surfaces THIS webview fullscreen so the
+      // user solves it in-place (no second mint context).
+      console.log('[captcha-engine] challenge visible — surfacing engine fullscreen');
+      if (!challengeMode) {
+        challengeMode = true;
+        challengeSince = Date.now();
+      }
+      try {
+        challengeVisibleHandler?.();
+      } catch {}
+      return;
     case 'cookies':
       // Session parity: merge the page's JS-visible WAF/session cookies so
       // native chat requests carry the same context (lib/cookie-jar.ts).
@@ -426,6 +495,8 @@ export function handleEngineEvent(raw: string): void {
       return;
     case 'send_chunk':
       if (activeSend && activeSend.reqId === msg.reqId && !activeSend.settled) {
+        activeSend.chunks += 1;
+        activeSend.bytes += (msg.text ?? '').length;
         activeSend.onChunk(msg.text ?? '');
       }
       return;

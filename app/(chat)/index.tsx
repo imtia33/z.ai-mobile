@@ -37,7 +37,12 @@ import { ChatInputBar } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
 import { CaptchaModal } from '@/components/chat/CaptchaModal';
 import { CaptchaEngineView } from '@/components/chat/CaptchaEngineView';
-import { requestCaptchaToken, setModalActive } from '@/lib/captcha-engine';
+import {
+  isChallengeMode,
+  requestCaptchaToken,
+  setModalActive,
+  setSilentTokenHandler,
+} from '@/lib/captcha-engine';
 import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/history/ChatHistoryDrawer';
 import { SettingsSheet, type SettingsSheetRef } from '@/components/settings/SettingsScreen';
 import { ScreenContainer } from '@/components/ScreenContainer';
@@ -114,11 +119,31 @@ export default function ChatScreen() {
   const settingsSheetRef = useRef<SettingsSheetRef>(null);
 
   // ── Captcha challenge state (R1 §14 / R2 §6.3) ────────────────────────
-  // When the stream demands FRONTEND_CAPTCHA_REQUIRED the turn is parked,
-  // the Aliyun challenge opens, and the solve-token retries the SAME turn.
+  // When the stream demands FRONTEND_CAPTCHA_REQUIRED the turn is parked
+  // SILENTLY (toast only) while the hidden engine auto-solves; the solve
+  // token retries the SAME turn. UI surfaces only for a REAL interactive
+  // challenge (engine fullscreen) or after a 25s stall (recovery modal).
   const [captchaVisible, setCaptchaVisible] = useState(false);
+  /** Silent-solve UX (Task 16): when a REAL interactive challenge renders
+   * inside the hidden engine page, the engine WebView flips to a fullscreen
+   * interactive overlay (in-place solve — same page/session that will
+   * consume the token). False = the engine stays invisible. */
+  const [captchaFullscreen, setCaptchaFullscreen] = useState(false);
   const captchaTurnRef = useRef<TurnSpec | null>(null);
   const captchaAttemptsRef = useRef(0);
+  /** 25s recovery fallback: if a parked turn is STILL unresolved when this
+   * fires (engine wedged / no silent token), the classic recovery modal
+   * reopens — exactly the pre-silent-UX behavior. */
+  const captchaFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearCaptchaFallback = useCallback(() => {
+    if (captchaFallbackTimerRef.current) {
+      clearTimeout(captchaFallbackTimerRef.current);
+      captchaFallbackTimerRef.current = null;
+    }
+  }, []);
+  // Unmount hygiene: never leave the fallback timer running past the screen.
+  useEffect(() => () => clearCaptchaFallback(), [clearCaptchaFallback]);
 
   // Latest-value refs so post-stream persistence always sees the final state
   // regardless of closure staleness (review 3-f: double data-loss fix).
@@ -351,8 +376,14 @@ export default function ChatScreen() {
    * Park the current turn for a captcha solve — the ONE parked-turn state
    * + retry path, shared by the in-stream FRONTEND_CAPTCHA_REQUIRED handler
    * and the FIX A pre-send no-token path. Stores the (id-regenerated when
-   * token-less) spec for handleCaptchaSolved and opens the challenge modal
-   * (the modal now owns token minting — the engine stands down).
+   * token-less) spec for handleCaptchaSolved.
+   *
+   * SILENT PARK (Task 16): NO modal, NO setModalActive (that would gate
+   * requestCaptchaToken at engine.ts and suppress background mints — Task 15
+   * pitfall). The turn waits invisibly behind a toast while the hidden
+   * engine auto-solves; the UI surfaces ONLY when a real interactive
+   * challenge renders (challenge_visible → engine fullscreen) or after a
+   * 25s stall (recovery modal fallback).
    */
   const parkTurnForCaptcha = useCallback((spec: TurnSpec): void => {
     // FIX B: a token-less attempt is off-contract (web BN() mints before
@@ -363,12 +394,28 @@ export default function ChatScreen() {
     captchaTurnRef.current = parked;
     showToast({
       variant: 'warning',
-      label: 'Security verification required',
-      description: 'Complete the check to send your message.',
+      label: 'Verifying you are human…',
+      description: 'Securing your connection — this only takes a moment.',
     });
-    setModalActive(true);
-    setCaptchaVisible(true);
-  }, [regenerateTurnIds]);
+    // A challenge popup is ALREADY up in the engine page (challenge mode
+    // from an earlier mint) → surface the engine immediately.
+    if (isChallengeMode()) {
+      console.log('[chat] challenge already active — surfacing engine fullscreen now');
+      setCaptchaFullscreen(true);
+    }
+    // 25s recovery fallback: if the turn is STILL parked when this fires,
+    // reopen the classic recovery modal (the old UX) — the engine may be
+    // wedged with no silent solve coming. setModalActive ONLY here, when
+    // the modal really does own minting again.
+    clearCaptchaFallback();
+    captchaFallbackTimerRef.current = setTimeout(() => {
+      captchaFallbackTimerRef.current = null;
+      if (!captchaTurnRef.current) return; // solved / retried meanwhile
+      console.log('[chat] captcha fallback — turn still parked after 25s, opening recovery modal');
+      setModalActive(true);
+      setCaptchaVisible(true);
+    }, 25_000);
+  }, [regenerateTurnIds, clearCaptchaFallback]);
 
   /**
    * Stream one completion turn. Fully self-contained (optimistic messages
@@ -470,6 +517,9 @@ export default function ChatScreen() {
 
           if (captchaAttemptsRef.current > 3) {
             captchaTurnRef.current = null;
+            // Give up: drop any surfaced engine + the fallback timer too.
+            setCaptchaFullscreen(false);
+            clearCaptchaFallback();
             showErrorToast(new Error(`${code}: ${message}`), 'Verification failed');
             applyMessages(prev => prev.map(m =>
               m.id === spec.assistantId
@@ -526,11 +576,15 @@ export default function ChatScreen() {
       // Persist whatever we have — a failed turn must still survive a reload.
       await persistTurn();
     }
-  }, [applyMessages, persistTurn, parkTurnForCaptcha]);
+  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback]);
 
-  /** Captcha solved → reset the parked bubble and retry the SAME turn. */
+  /** Captcha solved → reset the parked bubble and retry the SAME turn.
+   * Idempotent: the captchaTurnRef null-check makes a duplicate solve (late
+   * engine token racing the recovery modal, or double delivery) a no-op. */
   const handleCaptchaSolved = useCallback(async (captchaVerifyParam: string | Record<string, unknown>) => {
     setCaptchaVisible(false);
+    setCaptchaFullscreen(false);
+    clearCaptchaFallback();
     setModalActive(false);
     const spec = captchaTurnRef.current;
     captchaTurnRef.current = null;
@@ -546,11 +600,13 @@ export default function ChatScreen() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
     await runStream(spec, controller, captchaVerifyParam);
-  }, [applyMessages, runStream]);
+  }, [applyMessages, runStream, clearCaptchaFallback]);
 
   /** User closed the challenge without solving → fail the parked turn. */
   const handleCaptchaDismissed = useCallback(() => {
     setCaptchaVisible(false);
+    setCaptchaFullscreen(false);
+    clearCaptchaFallback();
     setModalActive(false);
     const spec = captchaTurnRef.current;
     captchaTurnRef.current = null;
@@ -563,7 +619,30 @@ export default function ChatScreen() {
         : m
     ));
     void persistTurn();
-  }, [applyMessages, persistTurn]);
+  }, [applyMessages, persistTurn, clearCaptchaFallback]);
+
+  /** SILENT RETRY (Task 16 / T4-stall fix): a late engine auto-pass mints
+   * with NO waiter after the 15s park timeout — the engine hands the token
+   * here so the parked turn retries with zero UI. handleCaptchaSolved is
+   * idempotent (captchaTurnRef null-check) so a token that races the
+   * recovery modal or a duplicate delivery stays safe. */
+  useEffect(() => {
+    setSilentTokenHandler((captchaVerifyParam) => {
+      if (!captchaTurnRef.current) return; // nobody parked — token stays cached
+      console.log('[chat] silent captcha token arrived — retrying parked turn (no UI)');
+      void handleCaptchaSolved(captchaVerifyParam);
+    });
+    return () => setSilentTokenHandler(null);
+  }, [handleCaptchaSolved]);
+
+  /** A REAL interactive challenge just rendered inside the hidden engine
+   * page (challenge_visible). Surface THAT WebView fullscreen — the user
+   * solves it in-place, in the same page/session that will consume the
+   * token. The old CaptchaModal is fallback-only now. */
+  const handleChallengeVisible = useCallback(() => {
+    console.log('[chat] challenge visible — surfacing engine fullscreen');
+    if (captchaTurnRef.current) setCaptchaFullscreen(true);
+  }, []);
 
   const handleSend = useCallback(async (text: string) => {
     console.log('[chat] send:', text.substring(0, 50));
@@ -678,9 +757,10 @@ export default function ChatScreen() {
 
       if (!captchaToken) {
         // FIX A: DO NOT call streamChatCompletion — route into the SAME
-        // parked-turn + challenge-modal machinery as the in-stream
-        // FRONTEND_CAPTCHA_REQUIRED demand: the turn parks, the modal opens
-        // (TRACELESS auto-solves), and the verified retry carries the param.
+        // parked-turn + silent-solve machinery as the in-stream
+        // FRONTEND_CAPTCHA_REQUIRED demand: the turn parks (toast only —
+        // no modal), the hidden engine auto-solves (TRACELESS), and the
+        // verified retry carries the param. 25s stall → recovery modal.
         console.log('[chat-api] no captcha token after wait — parking turn and requesting solve before send');
         // The mint timeout is this turn's first captcha demand — count it
         // toward the >3 retry cap so a broken mint cannot loop forever.
@@ -780,7 +860,7 @@ export default function ChatScreen() {
               keyExtractor={(item) => item.id}
               renderItem={renderMessage}
               contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 16, paddingBottom: 130, flexGrow: 1 }}
-              onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
+              onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
               onLayout={() => listRef.current?.scrollToEnd({ animated: false })}
             />
           </ScrollShadow>
@@ -829,11 +909,15 @@ export default function ChatScreen() {
           gone; opened from the header user popup's Settings item). */}
       <SettingsSheet ref={settingsSheetRef} />
 
-      {/* Hidden BN()-parity captcha engine (R1 §19.17): a permanent 1×1
-          WebView running the real chat.z.ai page + Aliyun SDK — mints tokens
-          on demand before each send so the visible challenge modal mostly
-          never shows. Chat streaming stays fully native. */}
-      <CaptchaEngineView />
+      {/* Hidden BN()-parity captcha engine (R1 §19.17): a permanent
+          off-screen WebView running the real chat.z.ai page + Aliyun SDK —
+          mints tokens on demand before each send so the challenge UI mostly
+          never shows. When a REAL challenge renders inside it
+          (challenge_visible) it flips to fullscreen for in-place solving. */}
+      <CaptchaEngineView
+        fullscreen={captchaFullscreen}
+        onChallengeVisible={handleChallengeVisible}
+      />
 
       {/* Aliyun CAPTCHA challenge (R1 §14 / R2 §6.3) — opened when the
           completions stream demands FRONTEND_CAPTCHA_REQUIRED; the solved

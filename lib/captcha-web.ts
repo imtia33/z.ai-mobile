@@ -547,11 +547,76 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
     });
   }
 
+  /* ---- challenge-visibility observer (silent-solve UX, Task 16) ------
+   * A TRACELESS auto-pass NEVER renders popup DOM — that silence IS the
+   * success. When the risk engine instead demands a REAL interactive
+   * challenge, the SDK appends its popup (#aliyunCaptcha-mask /
+   * #aliyunCaptcha-window etc.) to <body>. The interval probes only poll at
+   * 1200/2800/5500ms, so a fast-rendering popup is noticed late. This
+   * MutationObserver posts ONE 'challenge_visible' per mint (300ms debounce
+   * re-checks the node still has a nonzero box — no false positives from
+   * transient mounts) so RN can surface the engine fullscreen and the user
+   * solves it in-place. Kept small + defensive; interval probes remain. */
+  var challengeSeen = false;
+  var challengeDebounce = null;
+  function nodeHasVisibleCaptcha(n){
+    if (!n || n.nodeType !== 1) return false;
+    var list = [n];
+    try {
+      if (n.querySelectorAll) {
+        var q = n.querySelectorAll('[id*="captcha" i],[class*="captcha" i],[id*="aliyun" i],[class*="aliyun" i]');
+        for (var i = 0; i < q.length; i++) list.push(q[i]);
+      }
+    } catch(e0){}
+    for (var j = 0; j < list.length; j++) {
+      var el = list[j];
+      var key = String(el.id || '') + ' ' + String(el.className || '');
+      if (!/captcha|aliyun/i.test(key)) continue;
+      if (/^rn-/i.test(String(el.id || ''))) continue; /* our own off-screen nodes */
+      if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'LINK') continue;
+      if (el.offsetWidth > 0 || el.offsetHeight > 0) return true;
+    }
+    return false;
+  }
+  function installChallengeObserver(){
+    try {
+      if (!window.MutationObserver || window.__rnChallengeObserver) return;
+      var mo = new MutationObserver(function(muts){
+        if (challengeSeen) return;
+        for (var i = 0; i < muts.length; i++) {
+          var added = muts[i].addedNodes;
+          for (var j = 0; j < added.length; j++) {
+            if (!nodeHasVisibleCaptcha(added[j])) continue;
+            var node = added[j];
+            if (challengeDebounce) clearTimeout(challengeDebounce);
+            /* ~300ms confirmation debounce: re-check the node still has a
+             * nonzero box before reporting (no transient-mount flapping). */
+            challengeDebounce = setTimeout(function(){
+              challengeDebounce = null;
+              if (challengeSeen) return;
+              if (nodeHasVisibleCaptcha(node)) {
+                challengeSeen = true;
+                post({ type:'challenge_visible' });
+              }
+            }, 300);
+            return;
+          }
+        }
+      });
+      mo.observe(document.body, { childList: true, subtree: true });
+      window.__rnChallengeObserver = mo;
+    } catch(e){ /* observer is best-effort — interval probes remain */ }
+  }
+
   /* BN() parity: (re)init the SDK with the site's exact config, then click
    * the hidden trigger — the web does this sequence before EVERY send. */
   function startChallenge(){
     /* F5: each mint attempt starts fresh — probes are meaningful again. */
     try { window.__rnMintSettled = false; } catch(e){}
+    /* Task 16: re-arm the once-per-challenge visibility flag. */
+    challengeSeen = false;
+    if (challengeDebounce) { clearTimeout(challengeDebounce); challengeDebounce = null; }
+    installChallengeObserver();
     ensureElements();
     var sceneId = location.hostname === 'chat.z.ai' ? 'didk33e0' : 'xswyjefn';
     try {
