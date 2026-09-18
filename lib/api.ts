@@ -147,8 +147,15 @@ async function request<T>(
     try { data = text ? JSON.parse(text) : null; } catch { data = text; }
 
     if (!res.ok) {
+      // FIX 4 (diagnostics): same message/behavior as before, but the HTTP
+      // status + raw body now ride the error so call sites can log them.
+      // updateChat's 'You do not have permission to access this resource'
+      // rejection was previously unclassifiable from device logs (no status).
       const rawMsg = (data as { detail?: string })?.detail || `HTTP ${res.status}`;
-      throw new Error(translateError(rawMsg));
+      const err = new Error(translateError(rawMsg)) as Error & { status?: number; body?: unknown };
+      err.status = res.status;
+      err.body = data ?? text;
+      throw err;
     }
 
     return data as T;

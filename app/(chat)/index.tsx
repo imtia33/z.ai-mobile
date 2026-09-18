@@ -240,7 +240,19 @@ export default function ChatScreen() {
         console.log('[chat] turn persisted to server:', activeChatId);
       } catch (e) {
         // Non-fatal: turn stays on-device for this session; next turn retries.
-        console.warn('[chat] updateChat failed:', e);
+        // FIX 4 (diagnostics only — the request itself is unchanged): api.request
+        // collapses non-2xx to a translated message; it now also attaches
+        // .status/.body, so the updateChat permission rejection seen on device
+        // ("You do not have permission to access this resource") can be
+        // classified (401 vs 403 vs role gate) from logs.
+        const status = (e as { status?: unknown } | null)?.status;
+        const rawBody = (e as { body?: unknown } | null)?.body;
+        const bodyText =
+          typeof rawBody === 'string' ? rawBody : rawBody != null ? JSON.stringify(rawBody) : '';
+        console.warn(
+          `[chat] updateChat failed: status ${String(status ?? 'unknown')} body ${bodyText.slice(0, 200)}` +
+            ` (${e instanceof Error ? e.message : String(e)})`,
+        );
         showErrorToast(e, 'Could not save chat history');
       }
     };
@@ -348,9 +360,15 @@ export default function ChatScreen() {
         onCaptchaRequired: (code, message) => {
           console.warn('[chat] captcha required:', code, message);
           captchaAttemptsRef.current += 1;
-          // The demand is terminal for THIS attempt — stop the transport so
-          // the trailing onDone (stream end) cannot double-handle the bubble.
-          abortControllerRef.current?.abort();
+          // FIX 2 (retry hygiene): abort THE outstanding stream of THIS turn
+          // before parking it — abort() settles the transport synchronously
+          // (page transport: settleSend('done') mid-bridge-call; native:
+          // xhr.onabort), so exactly one in-flight request per turn exists
+          // when the retry (handleCaptchaSolved) re-issues the SAME spec /
+          // chat_id, and the trailing onDone (stream end) cannot
+          // double-handle the bubble.
+          console.log('[chat-api] aborting previous stream before captcha retry');
+          controller.abort();
           setIsStreaming(false);
 
           if (captchaAttemptsRef.current > 3) {
@@ -510,7 +528,12 @@ export default function ChatScreen() {
       // the mint in parallel with chat creation so the warm-engine path adds
       // no serial latency; null ⇒ send without token (the reactive modal
       // path covers FRONTEND_CAPTCHA_REQUIRED).
-      const captchaTokenPromise = requestCaptchaToken(5000);
+      // FIX 3: the wait cap is 15s (was 5s) — a cold-start TRACELESS mint
+      // took >5s on device, so send #1 went out token-less and burned a
+      // round-trip on FRONTEND_CAPTCHA_REQUIRED (modal flash). Awaiting the
+      // mint here (after createChat, still before the stream) removes the
+      // token-less cold-start send whenever the mint finishes within 15s.
+      const captchaTokenPromise = requestCaptchaToken(15000);
 
       // Create chat if needed
       let activeChatId = chatId;
@@ -538,8 +561,16 @@ export default function ChatScreen() {
       // Stream the completion (features per R2 §2; agent scene per R5 §7.1).
       // runStream owns the SSE lifecycle, error routing, the captcha
       // challenge flow (R1 §14 / R2 §6.3) and turn persistence.
+      // FIX 3: the mint ran in parallel with createChat; await it before
+      // starting the stream. Null still proceeds — the server-demand
+      // recovery path (FRONTEND_CAPTCHA_REQUIRED → modal → retry) is
+      // untouched.
       const captchaToken = await captchaTokenPromise;
-      if (captchaToken) console.log('[chat] pre-fetched captcha token — attaching (BN parity)');
+      if (captchaToken) {
+        console.log('[chat] pre-fetched captcha token — attaching (BN parity)');
+      } else {
+        console.log('[chat-api] no captcha token available after wait — sending without param');
+      }
 
       const controller = new AbortController();
       abortControllerRef.current = controller;

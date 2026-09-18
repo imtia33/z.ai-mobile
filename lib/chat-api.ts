@@ -180,19 +180,52 @@ export async function streamChatCompletion(
 
   // Single idempotent termination (review-4b W5): multiple fire paths —
   // stream end, phase:"done", abort — must fire onDone once.
+  //
+  // FIX 1 (device crash 2/2 on d7ae764: 'TypeError: undefined is not a
+  // function' at cleanup() inside finish): finish()/fail() are reachable
+  // from EVERY settle path — the SSE parser (feed → handleSSEEvent →
+  // finish, or an in-stream captcha demand whose handler calls
+  // controller.abort() SYNCHRONOUSLY, re-entering this module's abort
+  // listener mid-parse), the page transport (settleSend('done'/'fail') →
+  // onDone/onFail — including the watchdog and engine-restart settles),
+  // and the native XHR handlers — and any of them can fire BEFORE the old
+  // native-XHR block declared `cleanup`, or never reach it at all (the
+  // page-transport path returns early, so `cleanup` stayed unbound for the
+  // whole page-transport lifetime — the exact device crash). Restructured:
+  // `cleanup` is declared FIRST, initialized to a safe no-op (any early
+  // settle is a no-op by construction), wired for both transports up front
+  // before anything can settle, and both settles are fully idempotent (a
+  // second settle is a no-op).
   let finished = false;
+  let cleanup: () => void = () => {}; // safe no-op until wired below
+  // Published by the native-XHR fallback; null during the page-transport
+  // phase, where aborts are handled by the engine transport's own listener
+  // (settleSend ← onAbort).
+  let activeXhr: XMLHttpRequest | null = null;
   const finish = () => {
     if (finished) return;
     finished = true;
-    cleanup();
+    cleanup?.();
     callbacks.onDone();
   };
   const fail = (err: unknown) => {
     if (finished) return;
     finished = true;
-    cleanup();
+    cleanup?.();
     callbacks.onError(err instanceof Error ? err : new Error(String(err)));
   };
+  // Abort wiring — registered BEFORE any transport runs. While the page
+  // transport owns the request, `activeXhr` is still null so this listener
+  // no-ops (the engine settles the send itself); it goes live once the
+  // native XHR exists. Covers aborts that fire before the request is even
+  // injected/sent and re-entrant aborts from onCaptchaRequired handlers.
+  const onAbort = () => {
+    try { activeXhr?.abort(); } catch { /* already done / never sent */ }
+  };
+  cleanup = () => {
+    signal?.removeEventListener?.('abort', onAbort);
+  };
+  signal?.addEventListener?.('abort', onAbort);
 
   // ── SSE parser (persistent across progress events) ───────────────────
   // W1 (review-4b): normalize CRLF. W4: tolerate `data:` ± space. W3:
@@ -262,6 +295,16 @@ export async function streamChatCompletion(
     console.log(
       `[chat-api] page-context transport unavailable (bridgeReady=${isPageBridgeReady()}) — native XHR fallback`,
     );
+  }
+
+  // FIX 1/2: an abort that pre-dated this call or fired while the page
+  // transport was being attempted must NEVER reach the native wire — settle
+  // via finish() (mirrors xhr.onabort → finish, and the engine transport's
+  // own pre-aborted onDone) and stop. Previously such an abort fell straight
+  // into the XHR block and sent the aborted request anyway.
+  if (signal?.aborted) {
+    finish();
+    return;
   }
 
   // ── Transport 2: native XHR ──────────────────────────────────
@@ -337,14 +380,16 @@ export async function streamChatCompletion(
   xhr.onabort = () => finish();
   xhr.ontimeout = () => fail(new Error('Stream request timed out'));
 
-  const onAbort = () => {
-    try { xhr.abort(); } catch { /* already done */ }
-  };
-  const cleanup = () => {
-    signal?.removeEventListener?.('abort', onAbort);
-  };
-  signal?.addEventListener?.('abort', onAbort);
-
+  // FIX 1: abort wiring + cleanup live up front (see the termination block
+  // above) so every settle path can run at any moment — including before
+  // this point and multiple times. Publish the XHR for onAbort, then never
+  // send into an already-aborted signal (covers the awaits above, e.g.
+  // getDeviceId()): settle as finish() instead of sending.
+  activeXhr = xhr;
+  if (signal?.aborted) {
+    finish();
+    return;
+  }
   xhr.send(JSON.stringify(finalBody));
 }
 
