@@ -30,9 +30,9 @@
  *   - AskUserQuestion stays OUTSIDE the accordion (blocking questionnaire).
  */
 import React, { memo, useMemo, useState } from 'react';
-import { Animated, Easing, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import { Animated, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
-import Reanimated, { FadeIn, FadeOut, useAnimatedStyle, useDerivedValue, withTiming } from 'react-native-reanimated';
+import Reanimated, { Easing, FadeIn, FadeOut, useAnimatedStyle, useDerivedValue, withTiming } from 'react-native-reanimated';
 
 import type { ContentBlock } from '@/lib/types';
 import {
