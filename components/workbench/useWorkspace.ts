@@ -3,10 +3,10 @@
  * chat, boots it when needed (up SSE + limit modal), and loads its real files/folders.
  *
  * Resolution order (no invented APIs — R3 + R8 only; see reviews/research-terminal-data.md):
- *   1. Route params (?chatId=…&workspace_id=…) — deep links / callers that pass params
- *   2. workspace-store.manualChatId            — in-app handoff (chat screen → workspace
- *      route; today index.tsx pushes '/(chat)/workspace' without params, so the store is
- *      the documented handoff slot — set via setManualChatId/bindChatId)
+ *   1. Route params (?chatId=…&workspace_id=…) — the chat screen ALWAYS passes the
+ *      chatId (auto-init, user directive: no manual input, users don't know chat ids),
+ *      so the workspace boots for exactly the chat the user came from
+ *   2. workspace-store.manualChatId            — in-app handoff fallback (deep links)
  *   3. Discovery: GET /api/v1/chats/?page=1 (R3 §1.1 L1) — the agent list first
  *      (`type=agent`), then the default list; first chat whose `meta.flags` hits the R8
  *      §1.2 workspace scene set (WORKSPACE_SCENES; web_dev preferred) wins.

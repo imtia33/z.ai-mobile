@@ -22,9 +22,37 @@
  *
  * Reanimated drives x/width/opacity/color on the UI thread — the RN
  * equivalent of the framer layoutId morph. No LayoutAnimation, no CSS.
+ *
+ * ─── End-of-animation glitch — ROOT CAUSE + FIX ───────────────────────────
+ * Symptom (user report): the morph played fine but at the very end the pill
+ * "got expanded a bit suddenly and collapsed to original width".
+ *
+ * Cause: the pill retargeted from LIVE onLayout metrics. While the labels
+ * expand/collapse, every option's layout changes each frame; each metrics
+ * update re-ran the effect and RESTARTED withSpring toward a mid-flight
+ * width/x (velocity reset to 0 every time). The last measurements always
+ * arrived AFTER the label springs had settled, so the pill made a final
+ * catch-up jump (sudden expansion) and then settled back (collapse).
+ * framer-motion `layoutId` never does this — it measures the FINAL layout
+ * once and runs ONE spring.
+ *
+ * Fix (layoutId semantics, analytic targets — no chasing):
+ *   · labelW[v] — natural label width, measured off-flow (stable per font).
+ *   · baseW[v]  — option width with its label collapsed. Valid whenever the
+ *     option is inactive, or before its label opens at mount (first layout
+ *     pass has clip width 0) — collapsed widths never change otherwise.
+ *   · On selection change the FINAL geometry is computed once, in measured
+ *     space (convention-free):
+ *         wT = baseW[sel] + labelW[sel] + LABEL_MARGIN
+ *         xT = metrics[sel].x + Σ_{j<sel} (baseW[j] − metrics[j].width)
+ *     (the Σ subtracts the collapse delta of every option before the target
+ *     — only the previously-active option shrinks; exact even for rapid taps
+ *     mid-flight: final = current + (final − current) per contributor).
+ *   · ONE withSpring per selection change; metrics live in refs so mid-flight
+ *     layout ticks can NEVER re-render or retrigger the effect.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -44,6 +72,8 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 /** Amplify smoothSpring — verbatim physics (mass defaults to 1 in both libs). */
 const SPRING = { stiffness: 160, damping: 24, mass: 1 } as const;
+/** Amplify label marginLeft when expanded (ml-1.5 → 6). */
+const LABEL_MARGIN = 6;
 
 export interface SliderOption<V extends string> {
   value: V;
@@ -85,20 +115,67 @@ export function WorkbenchSlider<V extends string>({
   const isDark = useColorScheme() === 'dark';
   const palette = isDark ? DARK : LIGHT;
 
-  // Measured per-option geometry — the framer layoutId equivalent reads these.
-  const [metrics, setMetrics] = useState<Partial<Record<string, OptionMetrics>>>({});
+  // ── Geometry (refs — mid-flight layout ticks never re-render/retrigger) ──
+  /** Latest measured {x, width} per option (transient during animations). */
+  const metricsRef = useRef<Partial<Record<string, OptionMetrics>>>({});
+  /** Collapsed (label-hidden) width per option — stable while inactive. */
+  const baseWRef = useRef<Partial<Record<string, number>>>({});
+  /** Natural label width per option — measured off-flow, stable per font. */
+  const labelWRef = useRef<Partial<Record<string, number>>>({});
+  /** Bumps when a measurement first becomes known → retries the mount snap. */
+  const [geoVersion, setGeoVersion] = useState(0);
 
   const pillX = useSharedValue(0);
   const pillW = useSharedValue(0);
   const pillOpacity = useSharedValue(0);
+  /** Mount placement done (snap, not spring — framer renders layoutId in place). */
+  const snappedRef = useRef(false);
+  /** Dedupe: never restart a spring toward the same target. */
+  const lastTargetRef = useRef('');
+
+  /**
+   * FINAL pill geometry for `sel` — computed analytically from the pre-tap
+   * snapshot; independent of any mid-flight layout. Null until measurable.
+   */
+  const finalGeometry = useCallback(
+    (sel: string): OptionMetrics | null => {
+      const order: string[] = options.map((o) => o.value);
+      const selIndex = order.indexOf(sel);
+      if (selIndex < 0) return null;
+      const selMetrics = metricsRef.current[sel];
+      const selBase = baseWRef.current[sel];
+      const selLabel = labelWRef.current[sel];
+      if (!selMetrics || selBase == null || selLabel == null) return null;
+      let x = selMetrics.x;
+      for (let j = 0; j < selIndex; j++) {
+        const base = baseWRef.current[order[j]];
+        const cur = metricsRef.current[order[j]];
+        if (base == null || !cur) return null;
+        x += base - cur.width; // collapse delta of every option before the target
+      }
+      return { x, width: selBase + selLabel + LABEL_MARGIN };
+    },
+    [options],
+  );
 
   useEffect(() => {
-    const m = metrics[selected];
-    if (!m) return;
-    pillX.value = withSpring(m.x, SPRING);
-    pillW.value = withSpring(m.width, SPRING);
-    pillOpacity.value = withTiming(1, { duration: 80 }); // hide until first measure
-  }, [selected, metrics, pillX, pillW, pillOpacity]);
+    const target = finalGeometry(selected);
+    if (!target) return; // geometry not ready yet — geoVersion bump retries
+    const key = `${selected}:${target.x.toFixed(1)}:${target.width.toFixed(1)}`;
+    if (key === lastTargetRef.current) return; // same target — never restart
+    lastTargetRef.current = key;
+    if (!snappedRef.current) {
+      // Mount: place instantly + fade in (no morph for the initial render).
+      snappedRef.current = true;
+      pillX.value = target.x;
+      pillW.value = target.width;
+      pillOpacity.value = withTiming(1, { duration: 80 });
+      return;
+    }
+    // ONE spring per selection change — the layoutId morph.
+    pillX.value = withSpring(target.x, SPRING);
+    pillW.value = withSpring(target.width, SPRING);
+  }, [selected, geoVersion, finalGeometry, pillX, pillW, pillOpacity]);
 
   const pillStyle = useAnimatedStyle(() => ({
     transform: [{ translateX: pillX.value }],
@@ -106,13 +183,28 @@ export function WorkbenchSlider<V extends string>({
     opacity: pillOpacity.value,
   }));
 
-  const onOptionLayout = useCallback((value: string) => (e: LayoutChangeEvent) => {
+  const onOptionLayout = useCallback((value: string, isActiveNow: boolean) => (e: LayoutChangeEvent) => {
     const { x, width } = e.nativeEvent.layout;
-    setMetrics((prev) => {
-      const cur = prev[value];
-      if (cur && Math.abs(cur.x - x) < 0.5 && Math.abs(cur.width - width) < 0.5) return prev;
-      return { ...prev, [value]: { x, width } };
-    });
+    metricsRef.current[value] = { x, width };
+    // baseW is the COLLAPSED width: valid while the option is inactive, or
+    // before its label opens (the mount-active option's first layout pass has
+    // clip width 0). Once active with a known label, the width is expanded —
+    // never record it.
+    if (!isActiveNow || labelWRef.current[value] == null) {
+      const prev = baseWRef.current[value];
+      if (prev == null || Math.abs(prev - width) > 0.5) {
+        baseWRef.current[value] = width;
+        setGeoVersion((v) => v + 1); // first record → retry mount snap
+      }
+    }
+  }, []);
+
+  /** labelW intake (measurer lives in OptionButton, state lives here). */
+  const onLabelMeasure = useCallback((value: string, width: number) => {
+    const prev = labelWRef.current[value];
+    if (prev != null && Math.abs(prev - width) < 0.5) return;
+    labelWRef.current[value] = width;
+    setGeoVersion((v) => v + 1);
   }, []);
 
   return (
@@ -139,7 +231,8 @@ export function WorkbenchSlider<V extends string>({
           isActive={option.value === selected}
           mutedFg={palette.mutedFg}
           onSelect={() => onSelect(option.value)}
-          onLayout={onOptionLayout(option.value)}
+          onLayout={onOptionLayout(option.value, option.value === selected)}
+          onLabelMeasure={onLabelMeasure}
         />
       ))}
     </View>
@@ -155,6 +248,8 @@ interface OptionButtonProps {
   /** Pre-bound to the option's value by WorkbenchSlider. */
   onSelect: () => void;
   onLayout: (e: LayoutChangeEvent) => void;
+  /** Report the natural label width up to the slider's geometry model. */
+  onLabelMeasure: (value: string, width: number) => void;
 }
 
 function OptionButton({
@@ -165,20 +260,22 @@ function OptionButton({
   mutedFg,
   onSelect,
   onLayout,
+  onLabelMeasure,
 }: OptionButtonProps) {
   // Label expand/collapse (Amplify Text Expand/Collapse Animation) — the
-  // natural label width is measured once off-flow, then the visible wrapper
-  // springs width 0 ↔ measured with the same luxury spring.
-  const naturalW = useSharedValue(0);
+  // natural label width is measured once off-flow (state), then the visible
+  // wrapper springs width 0 ↔ measured with the same luxury spring. Shared
+  // values are only ever written INSIDE the effect (react-hooks/immutability).
+  const [naturalW, setNaturalW] = useState(0);
   const targetW = useSharedValue(0);
   const labelOpacity = useSharedValue(isActive ? 1 : 0);
-  const labelMargin = useSharedValue(isActive ? 6 : 0);
+  const labelMargin = useSharedValue(isActive ? LABEL_MARGIN : 0);
   const colorPhase = useSharedValue(isActive ? 1 : 0); // 0 = mutedFg, 1 = accent
 
   useEffect(() => {
-    targetW.value = withSpring(isActive ? naturalW.value : 0, SPRING);
+    targetW.value = withSpring(isActive ? naturalW : 0, SPRING);
     labelOpacity.value = withSpring(isActive ? 1 : 0, SPRING);
-    labelMargin.value = withSpring(isActive ? 6 : 0, SPRING);
+    labelMargin.value = withSpring(isActive ? LABEL_MARGIN : 0, SPRING);
     colorPhase.value = withTiming(isActive ? 1 : 0, { duration: 200 });
   }, [isActive, naturalW, targetW, labelOpacity, labelMargin, colorPhase]);
 
@@ -199,11 +296,10 @@ function OptionButton({
   const measureLabel = useCallback(
     (e: LayoutChangeEvent) => {
       const w = e.nativeEvent.layout.width;
-      if (Math.abs(naturalW.value - w) < 0.5) return;
-      naturalW.value = w;
-      if (isActive) targetW.value = withSpring(w, SPRING);
+      onLabelMeasure(value, w);
+      setNaturalW((prev) => (Math.abs(prev - w) < 0.5 ? prev : w));
     },
-    [isActive, naturalW, targetW],
+    [onLabelMeasure, value],
   );
 
   return (

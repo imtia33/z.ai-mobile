@@ -1641,7 +1641,14 @@ export default function ChatScreen() {
           historyDrawerRef.current?.present();
         }}
         showWorkspace={isAgentMode && !!chatId}
-        onWorkspacePress={() => router.push('/(chat)/workspace')}
+        onWorkspacePress={() =>
+          router.push({
+            pathname: '/(chat)/workspace',
+            // Auto-init (user directive): the workbench ALWAYS receives the chat
+            // id of the chat the user came from — no manual id input anywhere.
+            params: chatId ? { chatId } : {},
+          })
+        }
       />
 
       {/* Message list — plain FlatList. The old HeroUI ScrollShadow +

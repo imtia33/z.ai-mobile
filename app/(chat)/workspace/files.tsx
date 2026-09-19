@@ -12,12 +12,18 @@
  * Data source (PORT CHARTER): R8 server-side workspace via components/workbench/*.
  * No WebContainers, no local FS execution.
  *
+ * Optional route params (?chatId=…&workspace_id=…): the chat screen ALWAYS pushes
+ * the workbench with the current chatId (index.tsx auto-init, user directive —
+ * no manual id input). useWorkspace then auto-resolves + auto-boots that chat's
+ * R8 workspace (status → up SSE). R3 discovery remains only as a fallback for
+ * direct deep links without params.
+ *
  * Route compatibility: this screen keeps the `files` route name — index.tsx still
  * redirects '/(chat)/workspace' → '/(chat)/workspace/files'.
  */
 
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { ScreenContainer } from '@/components/ScreenContainer';
@@ -38,9 +44,9 @@ const VIEW_OPTIONS = [
 
 export default function WorkbenchScreen() {
   const router = useRouter();
-  // Optional route params (?chatId=…&workspace_id=…). The chat screen pushes
-  // '/(chat)/workspace' without params today (index.tsx owner wires that), so the hook
-  // falls back: workspace-store.manualChatId → R3 discovery (agent list, then default).
+  // The chat screen ALWAYS pushes this route with the current chatId (auto-init).
+  // Fallbacks when deep-linked without params: workspace-store.manualChatId →
+  // R3 discovery (agent list, then default) — see useWorkspace.ts.
   const params = useLocalSearchParams<{ chatId?: string; workspace_id?: string }>();
   const ws = useWorkspace(
     typeof params.chatId === 'string' ? params.chatId : undefined,
@@ -49,7 +55,6 @@ export default function WorkbenchScreen() {
   const [view, setView] = useState<WorkbenchView>('code');
   const [currentRoute, setCurrentRoute] = useState('/');
   const [selectedFile, setSelectedFile] = useState<string | undefined>(undefined);
-  const [manualId, setManualId] = useState('');
   const { refreshTree } = ws;
 
   // Web parity (workspace:file_list staleTime 1s): refetch the tree whenever
@@ -104,31 +109,8 @@ export default function WorkbenchScreen() {
         <EmptyState
           icon="folder-open-outline"
           title="No workspace attached"
-          hint="Start a Full-Stack (web_dev) agent chat, or open one, then tap </> again. You can also paste a chat ID."
-        >
-          <View style={styles.manualRow}>
-            <TextInput
-              value={manualId}
-              onChangeText={setManualId}
-              placeholder="chat-… id"
-              placeholderTextColor="#686868"
-              autoCapitalize="none"
-              autoCorrect={false}
-              style={styles.manualInput}
-            />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Bind chat id"
-              onPress={() => {
-                const id = manualId.trim();
-                if (id) ws.bindChatId(id);
-              }}
-              style={styles.manualBtn}
-            >
-              <Text style={styles.manualBtnText}>Open</Text>
-            </Pressable>
-          </View>
-        </EmptyState>
+          hint="Open a Full-Stack (web_dev) agent chat and tap </> again — its workspace boots automatically."
+        />
       );
     }
 
@@ -219,26 +201,4 @@ const styles = StyleSheet.create({
   headerCenter: { flex: 1, alignItems: 'center' },
   body: { flex: 1, overflow: 'hidden' },
   codeBody: { flex: 1 },
-  manualRow: { flexDirection: 'row', gap: 8, marginTop: 16 },
-  manualInput: {
-    flex: 1,
-    height: 44,
-    borderRadius: 10,
-    backgroundColor: '#141419',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#2a2c33',
-    color: '#e8eaee',
-    paddingHorizontal: 12,
-    fontSize: 13,
-    fontFamily: 'monospace',
-  },
-  manualBtn: {
-    height: 44,
-    paddingHorizontal: 16,
-    borderRadius: 10,
-    backgroundColor: '#4099ff',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  manualBtnText: { color: '#0a0a0c', fontWeight: '700', fontSize: 13 },
 });
