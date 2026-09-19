@@ -151,6 +151,9 @@ export const alpha = {
   gray: generateAlphaPalette(primitives.gray[900]),
   red: generateAlphaPalette(primitives.red[500]),
   accent: generateAlphaPalette(primitives.accent[500]),
+  /** Soft fills of the ratified brand accents (chat/workbench identities). */
+  chatAccent: generateAlphaPalette('#0D9FFF'),
+  workbenchAccent: generateAlphaPalette('#4099FF'),
 };
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -182,8 +185,22 @@ const light = {
   segmentForeground: '#18181B',
   border: '#DEDEE0', // oklch(90% 0.004 286.32)
   separator: '#AAAAAD', // oklch(74% 0.004 286.32)
+  separatorTertiary: '#CDCDCE', // theme.css --color-separator-tertiary
   focus: '#0485F7', // --focus: var(--accent)
   link: '#18181B', // --link: var(--foreground)
+
+  /* --- ratified brand extensions (documented deliberate identities, NOT
+         HeroUI variables): chatAccent = the Amplify chat-surface identity
+         (premium-pass ae97835, mirrors the web chat surface);
+         workbenchAccent = the z.ai R12 workbench accent-blue. --- */
+  chatAccent: '#0D9FFF',
+  workbenchAccent: '#4099FF',
+
+  /* --- HeroUI theme.css derived soft tokens (15% alpha convention) --- */
+  defaultSoft: '#EBEBEC26', // --color-default-soft
+  successSoft: '#17C96426', // --color-success-soft (both schemes)
+  warningSoft: '#F5A52426', // --color-warning-soft
+  dangerSoft: '#FF383C26', // --color-danger-soft (mirrors elements.itemBackgroundDanger)
 
   /* --- form fields (HeroUI borderless default) --- */
   fieldBackground: '#FFFFFF',
@@ -324,8 +341,19 @@ const dark = {
   segmentForeground: '#FCFCFC',
   border: '#28282C', // oklch(28% 0.006 286.033)
   separator: '#47474B', // oklch(40% 0.006 286.033)
+  separatorTertiary: '#3C3C3F', // theme.css --color-separator-tertiary
   focus: '#0485F7',
   link: '#FCFCFC',
+
+  /* --- ratified brand extensions (see light palette note) --- */
+  chatAccent: '#0D9FFF',
+  workbenchAccent: '#4099FF',
+
+  /* --- HeroUI theme.css derived soft tokens --- */
+  defaultSoft: '#27272A26', // --color-default-soft
+  successSoft: '#17C96426', // --color-success-soft (both schemes)
+  warningSoft: '#F7B75026', // --color-warning-soft
+  dangerSoft: '#DB3B3E26', // --color-danger-soft (mirrors elements.itemBackgroundDanger)
 
   /* --- form fields --- */
   fieldBackground: '#18181B',
