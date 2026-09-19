@@ -44,7 +44,9 @@ import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
 export interface MarkdownTableProps {
   /** Longest CELL character count per column (caller-computed). */
   colWeights: number[];
-  /** Longest WORD character count per column — the min-content floor. */
+  /** Longest word character count per column — the min-content floor.
+   *  Codespan characters arrive pre-weighted ×1.2 (mono advance > the
+   *  proportional CHAR_W estimate) so long code tokens never overflow. */
   colWordWeights: number[];
   /** Header row cells (caller-rendered Texts with textAlign applied). */
   headerCells: React.ReactNode[];

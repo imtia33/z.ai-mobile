@@ -499,7 +499,11 @@ export function parseBlocks(src: string): Block[] {
       continue;
     }
 
-    // Paragraph — accumulate until a blank line or a block starter
+    // Paragraph — accumulate until a blank line or a block starter. GFM
+    // tables CAN interrupt a paragraph: a line with a pipe whose NEXT line
+    // is a delimiter row ends the paragraph ("**label**\n| a | b |
+    // |---|---|" must render the table, not raw pipes). The table branch at
+    // the top of the loop then owns those lines on the next iteration.
     const paraLines: string[] = [line];
     i += 1;
     while (i < lines.length) {
@@ -513,7 +517,8 @@ export function parseBlocks(src: string): Block[] {
         HEADING_RE.test(cur) ||
         HR_RE.test(cur) ||
         QUOTE_RE.test(cur) ||
-        LIST_RE.test(cur)
+        LIST_RE.test(cur) ||
+        (cur.includes('|') && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1]))
       ) {
         break;
       }

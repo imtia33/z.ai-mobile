@@ -529,15 +529,21 @@ function spansLength(spans: Span[]): number {
 
 /** Longest unbreakable word length of a span run — the table column
  *  min-content floor (HTML table-auto never breaks a word to shrink a
- *  column below its longest word). */
+ *  column below its longest word). Codespan characters are weighted 1.2×:
+ *  the mono face advances ≈0.6em (8.4px @14px) vs the 7.4px/char
+ *  proportional estimate — an unweighted floor lets long code tokens
+ *  (`/api/agent/chats/{id}/long-term-tasks`) overflow their column. */
 function spansLongestWord(spans: Span[]): number {
   let max = 0;
   for (const span of spans) {
     if ('children' in span) {
       max = Math.max(max, spansLongestWord(span.children));
     } else if (typeof span.text === 'string') {
+      const weight = span.type === 'codespan' ? 1.2 : 1;
       for (const word of span.text.split(/\s+/)) {
-        if (word.length > max) max = word.length;
+        if (!word) continue;
+        const weighted = word.length * weight;
+        if (weighted > max) max = weighted;
       }
     }
   }
