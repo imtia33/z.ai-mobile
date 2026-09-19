@@ -26,6 +26,7 @@ import {
   FlatList,
   KeyboardAvoidingView,
   Platform,
+  StyleSheet,
   useColorScheme,
   type NativeSyntheticEvent,
   type NativeScrollEvent,
@@ -52,8 +53,8 @@ import {
 import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/history/ChatHistoryDrawer';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
-import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
-import { createBlockAccumulator, type BlockAccumulator } from '@/lib/blocks';
+import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, fetchChatSubagents, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
+import { createBlockAccumulator, decorateWithSubagentRecords, type BlockAccumulator } from '@/lib/blocks';
 import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
 // Task 29-c (open-freeze): warms the Shiki highlighter singleton on open —
 // the export existed for this purpose but had zero callers (dead until now).
@@ -66,6 +67,8 @@ import type { ComposerAttachment } from '@/components/chat/ChatInputBar';
 import {
   uploadChatFile,
   toMessageFile,
+  MAX_UPLOAD_BYTES,
+  MAX_ATTACHMENTS,
   type PickedAsset,
 } from '@/lib/files';
 import type { Message, MessageFile, Model } from '@/lib/types';
@@ -87,6 +90,29 @@ const TOP_LOAD_GATE_MS = 900;
  *  considered fitting — nothing to scroll, landing trivially satisfied. */
 const LAND_BOTTOM_EPS_PX = 80;
 
+/**
+ * RowMountReporter — module-level (component definitions inside render would
+ * remount the whole row every render): transparent wrapper that reports a
+ * row's MOUNT to the reveal mask (Round 40 "render all then load"). The
+ * effect fires exactly once per mount — FlatList windowing remounts report
+ * again, which is a dedup no-op for the mask. Zero render cost (children
+ * pass through).
+ */
+function RowMountReporter({
+  id,
+  onMounted,
+  children,
+}: {
+  id: string;
+  onMounted: (id: string) => void;
+  children: React.ReactNode;
+}) {
+  useEffect(() => {
+    onMounted(id);
+  }, [id, onMounted]);
+  return <>{children}</>;
+}
+
 export default function ChatScreen() {
   const router = useRouter();
   // Task 39-3: sessionEpoch bumps on every login/logout/account-switch
@@ -106,6 +132,66 @@ export default function ChatScreen() {
   // (scrollTop=scrollHeight once on open), anchor only in load-older.
   const [mcpArmed, setMcpArmed] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
+  // Round 40 (user: "messages appear one after another like streaming —
+  // render all then load"): a freshly swapped history mounts its rows in
+  // VirtualizedList BATCHES (initialNumToRender=6, then maxToRenderPerBatch
+  // every 50ms) — the pop-ins above the newest message read as live
+  // activity. The swapped list mounts BEHIND the loading skeleton instead:
+  // the skeleton lifts only when every row of the swap's visible window has
+  // mounted (short chats), or the mounted content provably fills the
+  // viewport (long chats — later batch rows land above the viewport, out of
+  // sight), or a safety timeout fires. Task 31's virtualization knobs stay
+  // untouched — only WHEN the reveal happens changes.
+  const [listRevealing, setListRevealing] = useState(false);
+  const listRevealingRef = useRef(false);
+  useEffect(() => {
+    listRevealingRef.current = listRevealing;
+  }, [listRevealing]);
+  const revealExpectedRef = useRef(0);
+  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRowIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => () => {
+    if (revealTimerRef.current) clearTimeout(revealTimerRef.current);
+  }, []);
+  /** Arm the mask for an upcoming list mount (expectedRows = visible-window
+   *  size; 0 clears the mask — empty list / new chat / open start). */
+  const armListReveal = useCallback((expectedRows: number) => {
+    mountedRowIdsRef.current = new Set();
+    if (revealTimerRef.current) {
+      clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
+    if (expectedRows <= 0) {
+      revealExpectedRef.current = 0;
+      setListRevealing(false);
+      return;
+    }
+    revealExpectedRef.current = expectedRows;
+    setListRevealing(true);
+    // Safety: never wedge the chat behind the skeleton (a row already held
+    // by the FlatList never re-fires its mount effect, degenerate rows, …).
+    revealTimerRef.current = setTimeout(() => {
+      revealTimerRef.current = null;
+      revealExpectedRef.current = 0;
+      setListRevealing(false);
+    }, 3000);
+  }, []);
+  /** Per-row mount report (RowMountReporter) — completes the mask when the
+   *  whole visible window has mounted. */
+  const handleRowMounted = useCallback((id: string) => {
+    const expected = revealExpectedRef.current;
+    if (expected <= 0) return; // not revealing
+    const set = mountedRowIdsRef.current;
+    set.add(id);
+    if (set.size >= expected) {
+      revealExpectedRef.current = 0;
+      if (revealTimerRef.current) {
+        clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = null;
+      }
+      setListRevealing(false);
+    }
+  }, []);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [chatId, setChatId] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -211,6 +297,21 @@ export default function ChatScreen() {
     }
   }, [windowStart, mcpArmed]);
   const handleContentSize = useCallback((_contentW: number, contentH: number) => {
+    // Round 40: the reveal mask also lifts when the mounted content provably
+    // fills the viewport — later batch rows land ABOVE the (bottom-anchored)
+    // viewport, invisible, so the mask has nothing left to hide.
+    if (
+      listRevealingRef.current &&
+      contentH > 0 &&
+      contentH >= listViewportHRef.current - LAND_BOTTOM_EPS_PX
+    ) {
+      revealExpectedRef.current = 0;
+      if (revealTimerRef.current) {
+        clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = null;
+      }
+      setListRevealing(false);
+    }
     // Round 36 (landing latch): while pending, scroll to the end on EVERY
     // content-size change — the burst contentSize is an estimate that jumps
     // up and down, and a single missed scrollToEnd strands the open near
@@ -582,6 +683,7 @@ export default function ChatScreen() {
     setChatLoading(true);
     applyMessages(() => []);
     setWindowStart(0);
+    armListReveal(0); // clear any stale mask from a previous open
     // Task 39-3: attachments are a DRAFT for the current target chat — they
     // reset when a DIFFERENT chat is opened (web clears on chat switch); the
     // text draft keeps its persist-across-switches behavior. A failed open
@@ -672,6 +774,20 @@ export default function ChatScreen() {
         ...m,
         childrenIds: m.childrenIds?.length ? m.childrenIds : (i < list.length - 1 ? [list[i + 1].id] : []),
       }));
+      // Round 40 (R5 §10) — sub-agent history rehydration (user: "we know
+      // what delegation to the subagent was but not what subagent did"):
+      // agent chats fetch the /chats/subagents index and attach each sub
+      // transcript to its delegate call (call.sub_agents), so reopening a
+      // chat renders the sub tool traces exactly like the live stream did.
+      if (chat.type === 'general_agent' || chat.type === 'intern') {
+        try {
+          const subRecords = await fetchChatSubagents(chat.id);
+          const attached = decorateWithSubagentRecords(list, subRecords);
+          if (attached > 0) console.log('[chat] subagent records attached:', attached);
+        } catch (e) {
+          console.warn('[chat] subagents index fetch failed (non-fatal):', e);
+        }
+      }
       chatIdRef.current = chat.id;
       titleRef.current = chat.title || 'New Chat';
       setChatId(chat.id);
@@ -708,6 +824,10 @@ export default function ChatScreen() {
         applyMessages(() => list);
         const nextWindowStart = Math.max(0, list.length - MESSAGE_WINDOW);
         setWindowStart(nextWindowStart);
+        // Round 40: the swapped history mounts BEHIND the skeleton — the
+        // mask lifts when every visible-window row has mounted (or the
+        // content fills the viewport / safety timeout).
+        armListReveal(list.length - nextWindowStart);
         // Round 36: empty → populated — arm the landing latch so the fresh
         // FlatList mount lands on the newest message even when a burst
         // estimate-jump flips isNearBottomRef before the tail cells render.
@@ -740,8 +860,11 @@ export default function ChatScreen() {
         // Restore the previous conversation — a failed open must not leave
         // the screen empty after the optimistic unrender.
         if (prevMessages.length > 0) {
+          const restoreWindowStart = Math.max(0, prevMessages.length - MESSAGE_WINDOW);
           applyMessages(() => prevMessages);
-          setWindowStart(Math.max(0, prevMessages.length - MESSAGE_WINDOW));
+          setWindowStart(restoreWindowStart);
+          // Round 40: the restored list also mounts behind the mask.
+          armListReveal(prevMessages.length - restoreWindowStart);
           // Round 36: the restore repopulates the list — re-arm the landing
           // latch for the remounting FlatList.
           pendingLandRef.current = true;
@@ -752,7 +875,7 @@ export default function ChatScreen() {
       }
       showErrorToast(e, 'Could not open chat');
     }
-  }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream]);
+  }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream, armListReveal]);
 
   // Amplify ProjectSidebar empty-chat guard: reset in place, never push a
   // second empty chat; no-op when the current chat is already empty.
@@ -769,13 +892,14 @@ export default function ChatScreen() {
     setChatTitle('New Chat');
     applyMessages(() => []);
     setWindowStart(0);
+    armListReveal(0);
     setChatLoading(false);
     // Task 39-3: a new chat = a new draft — attachments do not carry over
     // (web clears on chat switch/new chat).
     setAttachments([]);
     // Fresh chat — restore the mode's remembered model (lib/model-prefs).
     void applyModelPreference(isAgentMode ? 'agent' : 'chat');
-  }, [detachStream, applyMessages, isAgentMode, applyModelPreference]);
+  }, [detachStream, applyMessages, isAgentMode, applyModelPreference, armListReveal]);
 
   // Task 39-3 (39-2 wiring): sessionEpoch bumps on boot/signIn/signOut/
   // switchAccount. The FIRST epoch after mount is the baseline — any LATER
@@ -801,6 +925,7 @@ export default function ChatScreen() {
     setChatTitle('New Chat');
     applyMessages(() => []);
     setWindowStart(0);
+    armListReveal(0);
     setChatLoading(false);
     setMcpArmed(false);
     setIsStreaming(false);
@@ -811,7 +936,7 @@ export default function ChatScreen() {
     setCaptchaVisible(false);
     setCaptchaFullscreen(false);
     historyDrawerRef.current?.close();
-  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback]);
+  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback, armListReveal]);
 
   // Post-stream persistence (review 3-f P0): the z.ai server chat MUST be
   // updated after every turn. Timestamps use unix SECONDS per R3 §2.6.
@@ -1755,10 +1880,17 @@ export default function ChatScreen() {
     // within this batch (re-picking the same photo twice must not stack).
     const seen = new Set(attachmentsRef.current.map(a => `${a.name}::${a.size}`));
     const pending: Array<{ chip: ComposerAttachment; asset: PickedAsset }> = [];
+    const oversize: string[] = [];
     for (const asset of assets) {
       const key = `${asset.name}::${asset.size}`;
       if (seen.has(key)) continue;
       seen.add(key);
+      // 50 MB per file (user directive) — reject up front with a clear toast;
+      // uploadChatFile throws the same error as a second guard.
+      if (asset.size > MAX_UPLOAD_BYTES) {
+        oversize.push(asset.name);
+        continue;
+      }
       pending.push({
         chip: {
           id: uuidv4(),
@@ -1772,15 +1904,45 @@ export default function ChatScreen() {
         asset,
       });
     }
-    if (pending.length === 0) {
+    if (oversize.length > 0) {
       showToast({
-        variant: 'default',
-        label: 'Already attached',
-        description: 'Those files are already in the composer.',
+        variant: 'warning',
+        label: 'File too large',
+        description: `${oversize[0]}${oversize.length > 1 ? ` +${oversize.length - 1} more` : ''} — the limit is 50 MB per file.`,
+      });
+    }
+    // 10 files at a time (user directive) — counted against the chips
+    // already in the composer; the overflow is dropped with a toast.
+    const room = MAX_ATTACHMENTS - attachmentsRef.current.length;
+    if (room <= 0 && pending.length > 0) {
+      showToast({
+        variant: 'warning',
+        label: 'Attachment limit',
+        description: `Max ${MAX_ATTACHMENTS} files at a time.`,
       });
       return;
     }
-    setAttachments(prev => [...prev, ...pending.map(p => p.chip)]);
+    let accepted = pending;
+    if (accepted.length > room) {
+      accepted = accepted.slice(0, room);
+      showToast({
+        variant: 'warning',
+        label: 'Attachment limit',
+        description: `Only ${room} more allowed (max ${MAX_ATTACHMENTS} files at a time).`,
+      });
+    }
+    if (accepted.length === 0) {
+      if (oversize.length === 0) {
+        showToast({
+          variant: 'default',
+          label: 'Already attached',
+          description: 'Those files are already in the composer.',
+        });
+      }
+      return;
+    }
+    const finalPending = accepted;
+    setAttachments(prev => [...prev, ...finalPending.map(p => p.chip)]);
 
     // Loading-variant toast (heroui example, lib/toast.tsx): ONE persistent
     // pill for the whole batch — Spinner + "Uploading N files…" while any
@@ -1788,8 +1950,8 @@ export default function ChatScreen() {
     // danger icon (partial/full failure) and auto-hides. Per-file failures
     // still toast individually below.
     const batchToast = showLoadingToast({
-      label: `Uploading ${pending.length} ${pending.length === 1 ? 'file' : 'files'}…`,
-      successLabel: pending.length === 1 ? 'File uploaded' : 'Files uploaded',
+      label: `Uploading ${finalPending.length} ${finalPending.length === 1 ? 'file' : 'files'}…`,
+      successLabel: finalPending.length === 1 ? 'File uploaded' : 'Files uploaded',
       errorLabel: 'Upload failed',
     });
     let settledCount = 0;
@@ -1797,17 +1959,17 @@ export default function ChatScreen() {
     const settleBatchUpload = (failed: boolean) => {
       settledCount += 1;
       if (failed) failedCount += 1;
-      if (settledCount < pending.length) return;
+      if (settledCount < finalPending.length) return;
       if (failedCount === 0) batchToast.succeed();
-      else if (failedCount === pending.length) batchToast.fail();
-      else batchToast.fail(`${failedCount} of ${pending.length} uploads failed`);
+      else if (failedCount === finalPending.length) batchToast.fail();
+      else batchToast.fail(`${failedCount} of ${finalPending.length} uploads failed`);
     };
 
     // x-chat-id links uploads to the ACTIVE chat (R6 §1 #1); a fresh chat
     // has none yet — the files are then only referenced by the message.
     const chatIdAtPick = chatIdRef.current ?? undefined;
     const tokenAtPick = token;
-    for (const { chip, asset } of pending) {
+    for (const { chip, asset } of finalPending) {
       void (async () => {
         try {
           if (!tokenAtPick) throw new Error('Not signed in — files cannot be uploaded.');
@@ -1841,12 +2003,14 @@ export default function ChatScreen() {
   }, []);
 
   const renderMessage = useCallback(({ item }: { item: Message }) => (
-    <ChatMessageBubble
-      message={item}
-      isStreaming={isStreaming && item.id === messages[messages.length - 1]?.id && item.role === 'assistant'}
-      onAskSubmit={handleSend}
-    />
-  ), [isStreaming, messages, handleSend]);
+    <RowMountReporter id={item.id} onMounted={handleRowMounted}>
+      <ChatMessageBubble
+        message={item}
+        isStreaming={isStreaming && item.id === messages[messages.length - 1]?.id && item.role === 'assistant'}
+        onAskSubmit={handleSend}
+      />
+    </RowMountReporter>
+  ), [isStreaming, messages, handleSend, handleRowMounted]);
 
   return (
     <ScreenContainer>
@@ -1878,13 +2042,75 @@ export default function ChatScreen() {
 
       {/* Message list — plain FlatList. The old HeroUI ScrollShadow +
           SVG-gradient shim rendered an OPAQUE dark band over the scrolled
-          content (user report: "black part when I scroll") — removed. */}
-      {chatLoading ? (
-        /* Task 31 (chat-switch UX): the skeleton covers the chat area the
-            moment a chat is selected — no frozen old content, no empty
-            flash, the wait is explicit. */
-        <ChatLoadingSkeleton />
-      ) : messages.length === 0 ? (
+          content (user report: "black part when I scroll") — removed.
+          Round 40: the list mounts UNDER the loading skeleton (absolute
+          overlay) so a freshly swapped history can finish its mount burst
+          invisibly — the user sees the chat appear complete, never one
+          message at a time ("render all then load"). */}
+      {chatLoading || messages.length > 0 || listRevealing ? (
+        <View style={{ flex: 1 }}>
+          <FlatList
+            ref={listRef}
+            data={visibleMessages}
+            keyExtractor={(item) => item.id}
+            renderItem={renderMessage}
+            style={{ flex: 1 }}
+            contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 16 }}
+            onScroll={handleListScroll}
+            scrollEventThrottle={16}
+            onScrollBeginDrag={handleScrollBeginDrag}
+            onContentSizeChange={handleContentSize}
+            onLayout={(e) => {
+              // Round 36: remember the viewport height for the landing latch's
+              // content-fits rule; the initial jump-to-bottom is kept.
+              listViewportHRef.current = e.nativeEvent.layout.height;
+              listRef.current?.scrollToEnd({ animated: false });
+            }}
+            keyboardShouldPersistTaps="handled"
+            // Task 31: keep the reader anchored when older messages prepend at
+            // the top edge (RN 0.86 VirtualizedList tracks the first visible
+            // item key and scrolls by the inserted height — no jump).
+            // Task 32: MCP was disabled at windowStart===0 (nothing prepends).
+            // Round 35 (web parity — the ACTUAL fix for "I am at the first
+            // message when loaded"): MCP is also UNMOUNTED until the initial
+            // land-at-bottom is observed (mcpArmed). Mounted from the first
+            // frame, it pins the first visible (oldest) cell and counters
+            // every scrollToEnd during the burst — exactly the reported
+            // oldest-first behavior on any chat longer than one window.
+            // Round 36: the land itself is now a LATCH (pendingLandRef) — an
+            // unopposed scrollToEnd on EVERY content-size change of a freshly
+            // populated mount, running until the bottom is OBSERVED (≤80px)
+            // or the content fits the viewport; onScrollBeginDrag cancels it
+            // (user takeover). The mcpArmed anchor (and the Task 30-a
+            // conditional stick) only engage afterwards — the web's order:
+            // land on newest first, anchor only in load-older.
+            maintainVisibleContentPosition={
+              windowStart > 0 && mcpArmed ? { minIndexForVisible: 0 } : undefined
+            }
+            ListHeaderComponent={
+              loadingOlder ? (
+                <View style={{ paddingVertical: 10, alignItems: 'center' }}>
+                  <Shimmer duration={1}>
+                    <Text style={{ fontSize: 12, color: isDark ? '#9aa' : '#666' }}>Loading earlier messages…</Text>
+                  </Shimmer>
+                </View>
+              ) : null
+            }
+            initialNumToRender={6}
+            maxToRenderPerBatch={8}
+            updateCellsBatchingPeriod={50}
+            windowSize={9}
+          />
+          {/* Task 31 skeleton + Round 40 reveal mask — one surface, two jobs:
+              chatLoading = the history is being fetched; listRevealing = the
+              data is in but the mount burst is still running behind it. */}
+          {(chatLoading || listRevealing) && (
+            <View style={StyleSheet.absoluteFill} pointerEvents="auto">
+              <ChatLoadingSkeleton />
+            </View>
+          )}
+        </View>
+      ) : (
         /* Premium empty-state hero (Apple-style): soft accent halo + greeting
            that settles in with one gentle spring — no chrome, pure focus. */
         <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40, paddingBottom: 24 }}>
@@ -1912,67 +2138,6 @@ export default function ChatScreen() {
             </Text>
           </Reanimated.View>
         </View>
-      ) : (
-        /* Task 29-c (open-freeze): tune the virtualization burst. Defaults
-           (initialNumToRender=10, maxToRenderPerBatch=10, windowSize=21
-           viewports) front-load ~10 full-markdown rows into the open commit
-           and then keep ~21 viewports of rows queued on the JS thread — the
-           reported freeze on huge-history opens. These knobs only change
-           WHEN rows mount, never WHAT renders: data, keys, scroll target
-           (scrollToEnd on size change/layout) and streaming flow are
-           untouched. */
-        <FlatList
-          ref={listRef}
-          data={visibleMessages}
-          keyExtractor={(item) => item.id}
-          renderItem={renderMessage}
-          style={{ flex: 1 }}
-          contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 16 }}
-          onScroll={handleListScroll}
-          scrollEventThrottle={16}
-          onScrollBeginDrag={handleScrollBeginDrag}
-          onContentSizeChange={handleContentSize}
-          onLayout={(e) => {
-            // Round 36: remember the viewport height for the landing latch's
-            // content-fits rule; the initial jump-to-bottom is kept.
-            listViewportHRef.current = e.nativeEvent.layout.height;
-            listRef.current?.scrollToEnd({ animated: false });
-          }}
-          keyboardShouldPersistTaps="handled"
-          // Task 31: keep the reader anchored when older messages prepend at
-          // the top edge (RN 0.86 VirtualizedList tracks the first visible
-          // item key and scrolls by the inserted height — no jump).
-          // Task 32: MCP was disabled at windowStart===0 (nothing prepends).
-          // Round 35 (web parity — the ACTUAL fix for "I am at the first
-          // message when loaded"): MCP is also UNMOUNTED until the initial
-          // land-at-bottom is observed (mcpArmed). Mounted from the first
-          // frame, it pins the first visible (oldest) cell and counters
-          // every scrollToEnd during the burst — exactly the reported
-          // oldest-first behavior on any chat longer than one window.
-          // Round 36: the land itself is now a LATCH (pendingLandRef) — an
-          // unopposed scrollToEnd on EVERY content-size change of a freshly
-          // populated mount, running until the bottom is OBSERVED (≤80px)
-          // or the content fits the viewport; onScrollBeginDrag cancels it
-          // (user takeover). The mcpArmed anchor (and the Task 30-a
-          // conditional stick) only engage afterwards — the web's order:
-          // land on newest first, anchor only in load-older.
-          maintainVisibleContentPosition={
-            windowStart > 0 && mcpArmed ? { minIndexForVisible: 0 } : undefined
-          }
-          ListHeaderComponent={
-            loadingOlder ? (
-              <View style={{ paddingVertical: 10, alignItems: 'center' }}>
-                <Shimmer duration={1}>
-                  <Text style={{ fontSize: 12, color: isDark ? '#9aa' : '#666' }}>Loading earlier messages…</Text>
-                </Shimmer>
-              </View>
-            ) : null
-          }
-          initialNumToRender={6}
-          maxToRenderPerBatch={8}
-          updateCellsBatchingPeriod={50}
-          windowSize={9}
-        />
       )}
 
       {/* Composer — NORMAL FLOW at the column's end (was absolutely pinned

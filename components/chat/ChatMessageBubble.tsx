@@ -40,7 +40,6 @@ import {
   Image,
   Linking,
   Pressable,
-  Share,
   StyleSheet,
   Text,
   View,
@@ -48,6 +47,9 @@ import {
   type ViewStyle,
 } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+
+import { copyText } from '@/lib/native-caps';
+import { showMiniToast } from '@/lib/toast';
 
 import type { ContentBlock, Message, MessageFile, MessageSource } from '@/lib/types';
 import {
@@ -391,15 +393,20 @@ function CopyRawButton({
 
   if (!raw) return null;
   const onPress = () => {
-    // Share API fallback (no clipboard package in the build — same pattern
-    // as CodeBlock): the OS sheet's first-class action is Copy.
-    Share.share({ title: 'Message', message: raw })
-      .then(() => {
-        setCopied(true);
-        if (timer.current) clearTimeout(timer.current);
-        timer.current = setTimeout(() => setCopied(false), 2000);
-      })
-      .catch(() => {});
+    // Round 40 (user: "the copy button, instead of making a copy it uses
+    // expo share i think, dont want that, should directly copy it, show a
+    // small toast like the loading variant"): REAL clipboard copy + the
+    // compact success pill. No OS share sheet.
+    void copyText(raw).then((ok) => {
+      if (!ok) {
+        showMiniToast('Copy unavailable — update the app', 'error');
+        return;
+      }
+      setCopied(true);
+      showMiniToast('Copied');
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), 2000);
+    });
   };
   return (
     <Pressable

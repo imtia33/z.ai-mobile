@@ -31,11 +31,13 @@
  * (RULES.md §6); touch targets ≥44pt.
  */
 import React, { useCallback, useState } from 'react';
-import { Image, Pressable, Text, View, useColorScheme } from 'react-native';
+import { Image, Pressable, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
+import { Switch } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { useSession } from '@/lib/session';
+import { useAppTheme } from '@/lib/theme';
 
 interface Props {
   /** Opens the settings sheet — the screen closes the drawer first. */
@@ -45,8 +47,9 @@ interface Props {
 export function DrawerUserBar({ onOpenSettings }: Props) {
   const router = useRouter();
   const { user, signOut } = useSession();
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  // The theme context IS the effective scheme (Appearance override applied
+  // at the root) — the popup repaints with the switch flip automatically.
+  const { isDark, setPref } = useAppTheme();
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -295,7 +298,55 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
               <View style={{ paddingVertical: 6 }}>
                 {/* Item 1 — Settings */}
                 <MenuItem icon="cog-outline" label="Settings" onPress={handleSettingsPress} />
-                {/* Item 2 — Sign out (danger variant) */}
+                {/* Item 2 — Dark mode (HeroUI Switch — user directive: the
+                    heroui example's switch variant in the user menu). Flip
+                    drives the Appearance override at the app root. When the
+                    stored pref is 'system' the switch mirrors the OS until
+                    the user flips it (then it pins dark/light). */}
+                <Pressable
+                  onPress={() => setPref(isDark ? 'light' : 'dark')}
+                  accessibilityRole="switch"
+                  accessibilityState={{ checked: isDark }}
+                  accessibilityLabel="Dark mode"
+                  style={({ pressed }) => ({
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 12,
+                    minHeight: 44,
+                    paddingHorizontal: 14,
+                    paddingVertical: 10,
+                    opacity: pressed ? 0.55 : 1,
+                  })}
+                >
+                  <View
+                    style={{
+                      width: 30,
+                      height: 30,
+                      borderRadius: 15,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: isDark ? '#24242c' : '#f0f0f2',
+                    }}
+                  >
+                    <Icon
+                      name="theme-light-dark"
+                      size={16}
+                      color={mutedColor}
+                    />
+                  </View>
+                  <Text
+                    style={{
+                      fontSize: 14,
+                      fontWeight: '500',
+                      color: textColor,
+                      flex: 1,
+                    }}
+                  >
+                    Dark mode
+                  </Text>
+                  <Switch isSelected={isDark} onSelectedChange={(v) => setPref(v ? 'dark' : 'light')} />
+                </Pressable>
+                {/* Item 3 — Sign out (danger variant) */}
                 <MenuItem
                   icon="logout"
                   label="Sign out"

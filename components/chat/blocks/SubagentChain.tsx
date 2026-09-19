@@ -257,10 +257,18 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
       style={styles.headerButton}
       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
     >
-      {/* round 39: THE AGENT icon (fluent:agents-16-filled) — the root of
-          the double tree; pulsing activity dot while streaming */}
+      {/* Round 40 (user: "something is indicating some consecutive tool
+          usages and thinking as a subagent, but subagent is when we only
+          see delegation — that is wrong"): the AgentIcon badge belongs to
+          REAL subagents ONLY (subagentSerial != null — one per delegate
+          call). The main agent's own tool+thinking chains wear a tools
+          glyph so a plain run never reads as "Subagent". */}
       <View style={styles.agentBadge}>
-        <AgentIcon size={20} color={tokens.textSecondary} />
+        {subagentSerial != null ? (
+          <AgentIcon size={20} color={tokens.textSecondary} />
+        ) : (
+          <MaterialCommunityIcons name="tools" size={18} color={tokens.textSecondary} />
+        )}
         {active && <PulsingDot color={tokens.textSecondary} />}
       </View>
       {active ? (

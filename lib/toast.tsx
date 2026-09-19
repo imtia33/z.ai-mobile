@@ -419,6 +419,44 @@ export function showLoadingToast(config: {
 }
 
 /**
+ * The compact pill from the loading-variant example, used for INSTANT
+ * confirmations (round 40, user: copy should "show a small toast like the
+ * loading variant of the toast, small is enough"): same rounded-full card,
+ * 28px circle with a check / alert glyph, one short label. Shows in its
+ * settled phase immediately and auto-hides — no spinner phase, no handle.
+ */
+export function showMiniToast(
+  label: string,
+  variant: 'success' | 'error' = 'success',
+  hideAfterMs = 1200,
+): void {
+  const id = `mini-toast-${++loadingToastCounter}-${Date.now()}`;
+  const state: LoadingToastState = { phase: variant, label };
+  const listeners = new Set<LoadingToastListener>();
+  const store = {
+    getState: () => state,
+    subscribe: (fn: LoadingToastListener) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  };
+  showToast({
+    id,
+    duration: 'persistent',
+    component: createLoadingToastComponent({ ...store, labels: { success: label, error: label } }),
+  });
+  setTimeout(() => {
+    try {
+      bridgeHide?.(id);
+    } catch {
+      // already gone — nothing to do
+    }
+  }, hideAfterMs);
+}
+
+/**
  * Zero-UI bridge host. Mount ONCE inside <HeroUINativeProvider> in
  * app/_layout.tsx (one line — see the file header). It consumes useToast()
  * and keeps the module-level bridge pointing at the live toast manager.

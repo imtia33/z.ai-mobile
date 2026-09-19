@@ -203,11 +203,16 @@ const TOOL_META: Record<string, ToolMeta> = {
   WebFetch: { icon: GlobeIcon, tone: 'accent' },
   // read family → BookIcon
   Read: { icon: BookIcon, tone: 'default' },
+  read_file: { icon: BookIcon, tone: 'default' },
+  readFile: { icon: BookIcon, tone: 'default' },
   LS: { icon: BookIcon, tone: 'default' },
   // write / edit family → PencilIcon
   Write: { icon: PencilIcon, tone: 'default' },
+  write_file: { icon: PencilIcon, tone: 'default' },
+  writeFile: { icon: PencilIcon, tone: 'default' },
   Edit: { icon: PencilIcon, tone: 'default' },
   MultiEdit: { icon: PencilIcon, tone: 'default' },
+  multi_edit: { icon: PencilIcon, tone: 'default' },
   apply_edits: { icon: PencilIcon, tone: 'default' },
   zai_generate_web_html: { icon: PencilIcon, tone: 'default' },
   zai_generate_slide_html: { icon: PencilIcon, tone: 'default' },
@@ -276,7 +281,7 @@ function firstStringArg(args: Record<string, unknown>): string {
  *  write-family calls is the CONTENT). Checked in order, first hit wins. */
 const PATH_ARG_KEYS = [
   'file_path', 'filePath', 'path', 'notebook_path', 'target_file',
-  'filename', 'file_name', 'file', 'abs_path',
+  'filename', 'file_name', 'file', 'abs_path', 'absolute_path', 'filepath',
 ] as const;
 
 function pathArg(args: Record<string, unknown>): string {
@@ -507,6 +512,42 @@ export function parseSubagentRecord(record: SubagentRecordPayload): SubAgentReco
   return rec;
 }
 
+/**
+ * Round 40 — history rehydration of sub-agent activity (user: "we know what
+ * delegation to the subagent was but not what subagent did"): run the R5 §10
+ * index (`GET /chats/subagents`) through parseSubagentRecord and attach each
+ * parsed record onto its delegate call (`call.sub_agents`) — the SAME shape
+ * the live scope:'subagent' stream produces, keyed by the Task call's id
+ * (web: sub_agent_messages[task_id]). DelegateBody then renders the sub's
+ * tool trace exactly like it does live.
+ */
+export function decorateWithSubagentRecords(
+  messages: Array<{ content_blocks?: ContentBlock[] }>,
+  records: unknown[],
+): number {
+  let attached = 0;
+  if (!Array.isArray(records) || records.length === 0) return attached;
+  for (const raw of records) {
+    if (!raw || typeof raw !== 'object') continue;
+    const rec = parseSubagentRecord(raw as SubagentRecordPayload);
+    if (!rec) continue;
+    for (const msg of messages) {
+      const blocks = msg.content_blocks;
+      if (!Array.isArray(blocks)) continue;
+      for (const b of blocks) {
+        if (!isToolCallsBlock(b)) continue;
+        for (const call of b.content) {
+          if (call && call.id === rec.taskId) {
+            call.sub_agents = [rec, ...(Array.isArray(call.sub_agents) ? call.sub_agents : [])];
+            attached += 1;
+          }
+        }
+      }
+    }
+  }
+  return attached;
+}
+
 /** Human label for a call — mirrors the web's getDisplayValue chain
  *  (Oo[name].getDisplayValue → `k(name) + firstArg`). */
 export function describeToolCall(name: string, args: Record<string, unknown>): string {
@@ -526,14 +567,24 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
     }
     case 'click':
       return `Click ${hostOf(String(args.url ?? args.current_url ?? '')) || 'link'}`;
+    // Round 40: the agent's file tools arrive in BOTH spellings — the
+    // Claude-Code-style exact names ('Read'/'Write'/'MultiEdit') and the
+    // snake_case aliases ('read_file'/'write_file'/'multi_edit'). Same
+    // label contract for both: ALWAYS the file name (pathArg over every
+    // known path key — round 37), never a bare "read file".
     case 'Read':
+    case 'read_file':
+    case 'readFile':
       return `Read ${basename(pathArg(args) || String(args.file ?? '') || 'file')}`;
     // Round 37: write/edit labels show the file NAME from the tool usage
     // args (pathArg over every known path key) — never the content.
     case 'Write':
+    case 'write_file':
+    case 'writeFile':
       return `Write ${basename(pathArg(args)) || 'file'}`;
     case 'Edit':
     case 'MultiEdit':
+    case 'multi_edit':
     case 'apply_edits':
       return `Edit ${basename(pathArg(args)) || 'file'}`;
     case 'Bash':

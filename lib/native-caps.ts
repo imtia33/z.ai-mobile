@@ -18,6 +18,7 @@
 export type ImagePickerModule = typeof import('expo-image-picker');
 export type DocumentPickerModule = typeof import('expo-document-picker');
 export type ClipboardModule = typeof import('expo-clipboard');
+export type FileSystemNextModule = typeof import('expo-file-system');
 
 let imagePickerCache: ImagePickerModule | null | undefined;
 
@@ -63,4 +64,41 @@ export function getClipboard(): ClipboardModule | null {
     clipboardCache = null;
   }
   return clipboardCache;
+}
+
+/**
+ * Copy text to the system clipboard (round 40 — user: the copy buttons used
+ * the Share sheet; "should directly copy it"). Resolves false when the
+ * module is missing from the build or the native call throws — the caller
+ * degrades to a toast (native-caps contract: never crash, never Share).
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    const clipboard = getClipboard();
+    if (!clipboard) return false;
+    await clipboard.setStringAsync(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let fsNextCache: FileSystemNextModule | null | undefined;
+
+/**
+ * expo-file-system (the MODERN root API — SDK 54+, never the deprecated
+ * legacy entry), lazily required. null = unavailable on this platform/build.
+ * The lazy require is REQUIRED for web/node: the module's native registry
+ * access (getEnforcing) explodes at import time in the SSR render bundle —
+ * it must only execute inside the native upload branch at call time.
+ */
+export function getFileSystemNext(): FileSystemNextModule | null {
+  if (fsNextCache !== undefined) return fsNextCache;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    fsNextCache = require('expo-file-system') as FileSystemNextModule;
+  } catch {
+    fsNextCache = null;
+  }
+  return fsNextCache;
 }

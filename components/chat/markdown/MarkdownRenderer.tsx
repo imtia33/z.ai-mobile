@@ -47,7 +47,7 @@ import remend from 'remend';
 import { CodeBlock } from './CodeBlock';
 import { MarkdownTable } from './MarkdownTable';
 import { RichContentWebView } from './RichContentWebView';
-import { getAmplifyTokens, getHeroV3Tokens, MONO_FONT, CODE_FONT_SIZE, type AmplifyTokens } from './amplifyTokens';
+import { getAmplifyTokens, getHeroV3Tokens, MONO_FONT, type AmplifyTokens } from './amplifyTokens';
 import { closeDisplayMath, parseBlocks, type Block, type Span, type ListItem, type TableAlign } from './parser';
 
 // ─── Parse memoization (module-level, bounded) ───────────────────────────
@@ -207,8 +207,8 @@ function renderSpans(spans: Span[], ctx: InlineCtx, keyPrefix: string): React.Re
 
 // ─── Style factories (values from Markdown.module.scss / ReasoningMarkdown.module.scss)
 
-const HEADING_SCALE_ANSWER = [26, 22, 20, 17, 15, 14]; // 1.5/1.3/1.15/1/0.9/0.85 em × 17px, rounded
-const HEADING_SCALE_REASONING = [22, 20, 18, 16, 14, 14]; // × 16px
+const HEADING_SCALE_ANSWER = [27, 23, 21, 18, 16, 15]; // round-40 bump: 18px base (was 17)
+const HEADING_SCALE_REASONING = [23, 21, 19, 17, 15, 14]; // round-40 bump: 17px base (was 16)
 const HEADING_SCALE_THOUGHT = [18, 17, 15, 14, 13, 12]; // z.ai thought block — smaller, muted
 
 function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boolean) {
@@ -217,8 +217,11 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boo
   // 'thought' = z.ai web thinking-chain step content (thoughtblockidea.txt):
   // blockquote text-sm(14px) leading-6(24px) text-black/40 dark:text-white/40.
   const isThought = variant === 'thought';
-  const baseFontSize = isAnswer ? 17 : isThought ? 14 : 16; // .MarkdownContent font-size / blockquote text-sm
-  const lineHeight = isAnswer ? 27 : isThought ? 24 : 25; // 1.6 / 1.55 / leading-6
+  // Round-40 (user: "make the fonts a bit bigger for markdowns" — tool
+  // indicators stay untouched): answer 17→18, reasoning 16→17, thought
+  // stays 14 (web-parity muted chain step).
+  const baseFontSize = isAnswer ? 18 : isThought ? 14 : 17;
+  const lineHeight = isAnswer ? 28 : isThought ? 24 : 26; // 1.6 / 1.55 / leading-6
   // Round-36 user directive ("reduce vertical line space") supersedes the
   // Amplify pixel-perfect values: web parity is .markdown-prose .thinking-block
   // :where(p) margin-block 0 (thought 12→2, reasoning 10→4; 2/4 avoid visual
@@ -226,8 +229,8 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boo
   const blockMargin = isAnswer ? 14 : isThought ? 2 : 4; // > *:not(:last-child) margin-block-end
   const headingScale = isAnswer ? HEADING_SCALE_ANSWER : isThought ? HEADING_SCALE_THOUGHT : HEADING_SCALE_REASONING;
   const headingTop = isAnswer ? 22 : isThought ? 12 : 16; // :is(h1..h6) margin-block-start
-  const codeFontSize = isAnswer ? CODE_FONT_SIZE : isThought ? 12 : 16; // $code-font-size per scss
-  const listIndent = isAnswer ? 27 : isThought ? 22 : 24; // ul padding-left 1.6em / 1.5em
+  const codeFontSize = isAnswer ? 14 : isThought ? 12 : 16; // inline-code pill size (round-40: 13→14 answer)
+  const listIndent = isAnswer ? 29 : isThought ? 22 : 26; // ul padding-left 1.6em / 1.5em
   // Round-36 "reduce vertical line space" supersedes for answer (web li
   // margin-block 0): 6→3; non-answer variants keep 4.
   const liGap = isAnswer ? 3 : 4; // li + li margin-block-start
@@ -262,6 +265,13 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boo
     paddingHorizontal: 4,
     paddingVertical: 1,
     justifyContent: 'center',
+    // Round 40 (user: "`text` doesn't break — it's a solid block"): a long
+    // inline-code pill used to stay one unbreakable line (flex items don't
+    // shrink without flexShrink). Shrinking lets the pill wrap onto the
+    // next line and its TEXT wrap INSIDE the pill — short pills are
+    // unaffected (they never hit the shrink path).
+    flexShrink: 1,
+    maxWidth: '100%',
   };
   const pillText: TextStyle = {
     fontFamily: MONO_FONT,

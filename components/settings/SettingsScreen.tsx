@@ -58,6 +58,7 @@ import {
   View,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import { useAppTheme, type ThemePref } from '@/lib/theme';
 import Constants from 'expo-constants';
 import { SecureStore } from '@/lib/secure-store-weak';
 import { openBrowserAsync, WebBrowserPresentationStyle } from 'expo-web-browser';
@@ -140,15 +141,12 @@ const TABS: TabDef[] = [
   { id: 'about', label: 'About', description: 'Version, charter, research refs', icon: 'information-outline' },
 ];
 
-// ─── Theme preference (R12 §5.2 vocabulary, SecureStore groundwork) ─────────
+// ─── Theme preference (R12 §5.2 vocabulary — LIVE via lib/theme) ────────────
 
-type ThemePref = 'light' | 'dark' | 'oled-dark' | 'system';
-
-const THEME_PREF_KEY = 'theme-pref';
-
-// z.ai web defaults to light (R12 §5.2: `yC.set(localStorage.theme ?? "light")`).
-// This app is dark-first per RULES.md §5 — the RULES override wins here.
-const DEFAULT_THEME_PREF: ThemePref = 'dark';
+// The pref type + persistence live in lib/theme.tsx (the provider that
+// APPLIES the choice through Appearance.setColorScheme at the app root).
+// This pane reads/writes the same context — Settings, the drawer user-menu
+// switch and every useColorScheme() consumer stay in sync by construction.
 
 const THEME_OPTIONS: Array<{ value: ThemePref; label: string; description: string }> = [
   { value: 'dark', label: 'Dark Mode', description: 'Default — dark-first per RULES.md' },
@@ -156,31 +154,6 @@ const THEME_OPTIONS: Array<{ value: ThemePref; label: string; description: strin
   { value: 'light', label: 'Light Mode', description: 'Light theme' },
   { value: 'system', label: 'System', description: 'Follow the OS setting' },
 ];
-
-async function loadThemePref(): Promise<ThemePref> {
-  try {
-    if (Platform.OS === 'web') {
-      const v = localStorage.getItem(THEME_PREF_KEY);
-      return (v as ThemePref) || DEFAULT_THEME_PREF;
-    }
-    const v = await SecureStore.getItemAsync(THEME_PREF_KEY);
-    return (v as ThemePref) || DEFAULT_THEME_PREF;
-  } catch {
-    return DEFAULT_THEME_PREF;
-  }
-}
-
-async function saveThemePref(v: ThemePref): Promise<void> {
-  try {
-    if (Platform.OS === 'web') {
-      localStorage.setItem(THEME_PREF_KEY, v);
-      return;
-    }
-    await SecureStore.setItemAsync(THEME_PREF_KEY, v);
-  } catch {
-    // Storage failure is non-fatal for groundwork-only preference.
-  }
-}
 
 // ─── Capability chips (R4 §1 — sparse booleans; truthy only) ────────────────
 
@@ -453,16 +426,8 @@ function ProfilePane({
 // ─── Appearance pane (R12 §5.2 vocabulary, groundwork only) ──────────────────
 
 function AppearancePane({ t }: { t: Palette }) {
-  const [pref, setPref] = useState<ThemePref>(DEFAULT_THEME_PREF);
-
-  useEffect(() => {
-    loadThemePref().then(setPref);
-  }, []);
-
-  const select = (value: ThemePref) => {
-    setPref(value);
-    void saveThemePref(value);
-  };
+  // lib/theme context — setPref persists AND applies immediately.
+  const { pref, setPref } = useAppTheme();
 
   return (
     <>
@@ -473,7 +438,7 @@ function AppearancePane({ t }: { t: Palette }) {
             label={opt.label}
             description={opt.description}
             last={i === THEME_OPTIONS.length - 1}
-            onPress={() => select(opt.value)}
+            onPress={() => setPref(opt.value)}
             control={
               <Icon name={pref === opt.value ? 'check-circle' : 'circle-outline'} size={22} color={pref === opt.value ? t.primary : t.muted} />
             }
@@ -484,10 +449,9 @@ function AppearancePane({ t }: { t: Palette }) {
 
       <SectionCard title="Note" icon="information-outline" t={t}>
         <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
-          The selection is persisted under SecureStore key "theme-pref" as groundwork only — runtime
-          wiring (ThemeProvider switch) lands with tokens.ts (review 4-f). The app currently follows the
-          OS scheme via useColorScheme, dark by default. z.ai web defaults to light (R12 §5.2); RULES.md
-          overrides that here.
+          The choice applies instantly across the whole app (Appearance override in lib/theme) and persists
+          under the theme-pref storage key. The drawer account menu has the same toggle as a switch. Dark is
+          the default (RULES.md dark-first); System follows the OS setting.
         </Text>
       </SectionCard>
     </>

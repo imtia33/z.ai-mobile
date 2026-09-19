@@ -53,6 +53,7 @@ import {
 } from 'react-native';
 import Svg, { Defs, Rect, Stop, LinearGradient } from 'react-native-svg';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import { AgentIcon } from '@/components/icons/amplify-icons';
 import { ModelPicker } from './ModelPicker';
 import { AttachSheet, type AttachSheetRef } from './AttachSheet';
 import { ConfigSheet, type ChatConfig, type ConfigSheetRef } from './ConfigSheet';
@@ -223,7 +224,72 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
         >
           {attachments!.map((file) => {
             const isImage = file.kind === 'image' && !!file.uri;
-            return (
+            // User directive: an image chip is JUST the small square preview
+            // (no name, no size); a non-image file shows icon + name + size.
+            const fmtSize = (n: number) =>
+              n >= 1024 * 1024
+                ? `${(n / (1024 * 1024)).toFixed(1)} MB`
+                : `${Math.max(1, Math.round(n / 1024))} KB`;
+            return isImage ? (
+              /* ── Image chip: square preview tile with remove/spinner ── */
+              <View
+                key={file.id}
+                style={{
+                  width: 64,
+                  height: 64,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: file.status === 'error' ? '#e5484d' : borderColor,
+                  overflow: 'hidden',
+                }}
+              >
+                <Image
+                  source={{ uri: file.uri! }}
+                  style={{ width: '100%', height: '100%' }}
+                  resizeMode="cover"
+                  accessibilityLabel={`Image attachment${file.status === 'error' ? ' (upload failed)' : ''}`}
+                />
+                {file.status === 'uploading' && (
+                  <View
+                    style={{
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      top: 0,
+                      bottom: 0,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: 'rgba(0,0,0,0.35)',
+                    }}
+                    pointerEvents="none"
+                  >
+                    <ActivityIndicator size="small" color="#ffffff" />
+                  </View>
+                )}
+                {file.status !== 'uploading' && (
+                  <Pressable
+                    onPress={() => onRemoveAttachment?.(file.id)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Remove image attachment"
+                    style={{
+                      position: 'absolute',
+                      right: 3,
+                      top: 3,
+                      width: 20,
+                      height: 20,
+                      borderRadius: 10,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: 'rgba(0,0,0,0.55)',
+                    }}
+                  >
+                    <Icon name="close" size={13} color="#ffffff" />
+                  </Pressable>
+                )}
+              </View>
+            ) : (
+              /* ── File chip: icon tile + name + size (user directive) ── */
               <View
                 key={file.id}
                 style={{
@@ -243,22 +309,25 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                   elevation: 2,
                 }}
               >
-                {isImage ? (
-                  <Image
-                    source={{ uri: file.uri! }}
-                    style={{ width: 32, height: 32, borderRadius: 8 }}
+                <View
+                  style={{
+                    padding: 6,
+                    backgroundColor: isDark ? '#2e2e36' : '#d4d4d8',
+                    borderRadius: 8,
+                  }}
+                >
+                  <Icon
+                    name={
+                      file.mimeType?.startsWith('video/')
+                        ? 'filmstrip'
+                        : file.kind === 'image'
+                          ? 'image-outline'
+                          : 'file-document-outline'
+                    }
+                    size={16}
+                    color={textColor}
                   />
-                ) : (
-                  <View
-                    style={{
-                      padding: 6,
-                      backgroundColor: isDark ? '#2e2e36' : '#d4d4d8',
-                      borderRadius: 8,
-                    }}
-                  >
-                    <Icon name="file-document-outline" size={16} color={textColor} />
-                  </View>
-                )}
+                </View>
                 <View>
                   <Text
                     numberOfLines={1}
@@ -273,7 +342,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                   </Text>
                   {typeof file.size === 'number' && file.size > 0 ? (
                     <Text style={{ fontSize: 10, color: mutedColor, marginTop: 1 }}>
-                      {(file.size / 1024).toFixed(1)} KB
+                      {fmtSize(file.size)}
                     </Text>
                   ) : file.status === 'uploading' ? (
                     <Text style={{ fontSize: 10, color: mutedColor, marginTop: 1 }}>Uploading…</Text>
@@ -427,11 +496,14 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                 },
               ]}
             >
-              <Icon
-                name={isAgentMode ? 'robot-outline' : 'chat-processing-outline'}
-                size={18}
-                color={isAgentMode ? accentColor : mutedColor}
-              />
+              {/* THE agent icon (fluent:agents-16-filled) — the SAME glyph
+                  the chat's subagent badges use (user directive: one agent
+                  identity across chat, composer and sidebar). */}
+              {isAgentMode ? (
+                <AgentIcon size={18} color={accentColor} />
+              ) : (
+                <Icon name="chat-processing-outline" size={18} color={mutedColor} />
+              )}
             </Pressable>
 
             {/* Sliders (lucide:sliders-horizontal) → ConfigSheet */}

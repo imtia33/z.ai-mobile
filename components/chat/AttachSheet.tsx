@@ -248,7 +248,7 @@ export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onAssets }, ref)
         </View>
 
         <Text style={{ fontSize: 11, color: mutedColor, textAlign: 'center', marginTop: 12, paddingHorizontal: 8 }}>
-          Images & documents upload to your z.ai account · max 25 MB per file
+          Uploads go to your z.ai account · max 10 files · 50 MB each
         </Text>
       </BottomSheetView>
     </BottomSheetModal>

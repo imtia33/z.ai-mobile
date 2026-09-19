@@ -125,6 +125,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { BrandLogo } from '@/components/BrandLogo';
+import { AgentIcon } from '@/components/icons/amplify-icons';
 
 import { fetchChats, fetchPinnedChats, deleteChat, pinChat } from '@/lib/chat-api';
 import type { Chat, ChatSummary } from '@/lib/types';
@@ -646,11 +647,17 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                               : 'transparent',
                         })}
                       >
-                        <Icon
-                          name={m === 'agent' ? 'robot-outline' : 'message-text-outline'}
-                          size={13}
-                          color={active ? segColor : mutedColor}
-                        />
+                        {/* THE agent icon (fluent:agents-16-filled) — same
+                            identity as the composer toggle + chat badges. */}
+                        {m === 'agent' ? (
+                          <AgentIcon size={13} color={active ? segColor : mutedColor} />
+                        ) : (
+                          <Icon
+                            name="message-text-outline"
+                            size={13}
+                            color={active ? segColor : mutedColor}
+                          />
+                        )}
                         <Text
                           style={{
                             fontSize: 11,

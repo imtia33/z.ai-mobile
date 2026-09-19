@@ -201,6 +201,33 @@ export async function fetchModels(): Promise<{ data: Model[] }> {
   return api.request<{ data: Model[] }>('/api/models', { auth: true });
 }
 
+/**
+ * R5 §10 — `GET /api/v1/chats/subagents?chat_id={id}`: the chat's sub-agent
+ * session index (one record per delegate task — parent_message_id,
+ * subagent_type, task_id, messages[] in OpenAI format). The web uses it to
+ * map subagent activity back onto messages after a reload (the live stream
+ * carries the same transcripts as `subagent:record` events — R5 §9).
+ * History rehydration (round 40, user: "we know what delegation to the
+ * subagent was but not what subagent did"): the screen fetches this on chat
+ * open and the accumulator decorates the delegate calls with the sub's tool
+ * traces (call.sub_agents).
+ */
+export async function fetchChatSubagents(chatId: string): Promise<unknown[]> {
+  try {
+    const res = await api.request<unknown[] | { [k: string]: unknown }>(
+      `/api/v1/chats/subagents?chat_id=${encodeURIComponent(chatId)}`,
+      { auth: true },
+    );
+    if (Array.isArray(res)) return res;
+    // Defensive: some builds return {} on error (web mse returns {}).
+    return [];
+  } catch {
+    // The index is display-enrichment only — an absence or failure must
+    // never block the chat open.
+    return [];
+  }
+}
+
 // ─── Chat completions (SSE stream) ──────────────────────────────────────
 //
 // Per R2 §1: the live endpoint is POST /api/v2/chat/completions (not v1)

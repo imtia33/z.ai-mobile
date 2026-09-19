@@ -16,10 +16,9 @@
  *     leaf renderer is <Text> spans instead of dangerouslySetInnerHTML.
  *   - Copy button: Amplify hover-reveals a `bg-accent-500` clipboard chip
  *     with a 2s "Copied" state (CodeBlock.tsx:23-35). Mobile has no hover →
- *     persistent bar chip. @react-native-clipboard/clipboard is NOT in
- *     package.json (checked — not installed per instructions) → Share API
- *     fallback: Share.share({ message: code }) surfaces the OS share sheet
- *     whose first-class action is Copy on both platforms.
+ *     persistent bar chip. Round 40: copies via expo-clipboard (lib/
+ *     native-caps copyText) + a compact "Copied" pill — the old Share-sheet
+ *     fallback is GONE (user: "should directly copy it").
  *   - Height-stable fallback: while tokens are not ready (first paint /
  *     streaming growth) the raw code renders in mono — the same anti-jump
  *     role as Amplify's `<pre class="shiki fallback">` (CodeBlock.tsx:84-95).
@@ -33,9 +32,11 @@
  * dependency — same keying, one level deeper for cross-message reuse).
  */
 import React, { memo, useEffect, useRef, useState } from 'react';
-import { InteractionManager, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { InteractionManager, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
+import { copyText } from '@/lib/native-caps';
+import { showMiniToast } from '@/lib/toast';
 import { highlightCode, type HighlightToken } from '@/lib/highlight';
 import { MONO_FONT, CODE_FONT_SIZE } from './amplifyTokens';
 import { normalizeLang } from './parser';
@@ -157,16 +158,19 @@ function CodeBlockImpl({ code, lang = 'plaintext', closed = true, streaming = fa
 
   const copyToClipboard = () => {
     if (copied || !code) return;
-    // Share API fallback (clipboard package not installed — see header).
-    Share.share({ title: `code.${effectiveLang}`, message: code })
-      .then(() => {
-        setCopied(true);
-        if (copiedTimer.current) clearTimeout(copiedTimer.current);
-        copiedTimer.current = setTimeout(() => setCopied(false), 2000); // Amplify: 2s copied state
-      })
-      .catch(() => {
-        // User dismissed the share sheet — no copied state.
-      });
+    // Round 40 (user: "instead of making a copy it uses expo Share... should
+    // directly copy it"): REAL clipboard copy + the compact success pill
+    // (the loading-variant look). No OS share sheet anywhere.
+    void copyText(code).then((ok) => {
+      if (!ok) {
+        showMiniToast('Copy unavailable — update the app', 'error');
+        return;
+      }
+      setCopied(true);
+      showMiniToast('Copied');
+      if (copiedTimer.current) clearTimeout(copiedTimer.current);
+      copiedTimer.current = setTimeout(() => setCopied(false), 2000); // Amplify: 2s copied state
+    });
   };
 
   return (

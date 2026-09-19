@@ -25,7 +25,7 @@
  * pressable feedback.
  */
 import React, { forwardRef, useImperativeHandle, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, Share, StyleSheet, Text, TextInput, View, useColorScheme } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View, useColorScheme } from 'react-native';
 import {
   BottomSheetModal,
   BottomSheetView,
@@ -38,8 +38,8 @@ import {
   listDeployments,
   validateDeploymentName,
 } from './workspace-api';
-import { getClipboard } from '@/lib/native-caps';
-import { showToast, showErrorToast } from '@/lib/toast';
+import { copyText } from '@/lib/native-caps';
+import { showToast, showErrorToast, showMiniToast } from '@/lib/toast';
 
 /** Imperative handle — the workbench only needs present/close/dismiss. */
 export type PublishSheetRef = Pick<BottomSheetMethods, 'present' | 'close' | 'dismiss'>;
@@ -144,16 +144,12 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
 
   const copyUrl = () => {
     if (!deployedUrl) return;
-    const clip = getClipboard();
-    if (clip) {
-      clip
-        .setStringAsync(deployedUrl)
-        .then(() => showToast({ variant: 'success', label: 'URL copied' }))
-        .catch(() => void 0);
-    } else {
-      // Clipboard native module missing on this dev build — Share fallback.
-      Share.share({ title: 'Deployment URL', message: deployedUrl }).catch(() => void 0);
-    }
+    // Round 40: real clipboard copy + the compact success pill — the Share
+    // fallback is gone (user: copy buttons must not open the share sheet).
+    void copyText(deployedUrl).then((ok) => {
+      if (ok) showMiniToast('URL copied');
+      else showMiniToast('Copy unavailable — update the app', 'error');
+    });
   };
 
   const openUrl = () => {
