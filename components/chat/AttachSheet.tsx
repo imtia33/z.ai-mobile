@@ -1,8 +1,16 @@
 /**
  * AttachSheet — the "+" button's bottom sheet (user directive).
- * Three options: Camera, Photos, Files.
- * Actual upload pipeline lands with R6 (files/storage) — this phase wires
- * the picker surface and returns the user's choice to the parent.
+ * Three options: Camera, Photos, Files — ALL REAL (Task 39-3, user:
+ * "file upload, are you handling it?").
+ *   Photos → expo-image-picker library (multi-select, quality 0.8)
+ *   Camera → expo-image-picker camera (quality 0.8)
+ *   Files  → expo-document-picker (multiple, copyToCacheDirectory)
+ *
+ * Native modules are NOT in the current dev build — every launch goes
+ * through lib/native-caps guards + try/catch; when a guard trips the user
+ * gets the "Update the app (rebuild)" toast and the app never crashes.
+ * Picked assets flow up via onAssets (PickedAsset[]) — the chat screen owns
+ * chips + upload state.
  *
  * Per Rule 4.5: @expo/ui community BottomSheet, 70% snap point (user
  * directive: sheets open at 70%, not full height).
@@ -15,13 +23,17 @@ import {
   type BottomSheetMethods,
 } from '@expo/ui/community/bottom-sheet';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import { getImagePicker, getDocumentPicker } from '@/lib/native-caps';
+import { showToast } from '@/lib/toast';
+import type { PickedAsset } from '@/lib/files';
 
 export type AttachSource = 'camera' | 'photos' | 'files';
 
 export interface AttachSheetRef extends BottomSheetMethods {}
 
 interface Props {
-  onPick: (source: AttachSource) => void;
+  /** Real picker results (uri/name/mimeType/size) flow to the chat screen. */
+  onAssets: (assets: PickedAsset[]) => void;
 }
 
 const OPTIONS: Array<{
@@ -35,7 +47,15 @@ const OPTIONS: Array<{
   { id: 'files', icon: 'file-document-outline', label: 'Files', description: 'Documents and other files' },
 ];
 
-export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onPick }, ref) => {
+/** The dev-build toast (native modules not linked yet — lib/native-caps). */
+const showRebuildToast = () =>
+  showToast({
+    variant: 'warning',
+    label: 'Attachments unavailable',
+    description: 'Update the app (rebuild) to enable attachments.',
+  });
+
+export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onAssets }, ref) => {
   const sheetRef = useRef<BottomSheetMethods>(null);
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
@@ -56,12 +76,91 @@ export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onPick }, ref) =
     forceClose: () => sheetRef.current?.forceClose(),
   }));
 
+  const pickPhotos = useCallback(async () => {
+    const picker = getImagePicker();
+    if (!picker) {
+      showRebuildToast();
+      return;
+    }
+    try {
+      const result = await picker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsMultipleSelection: true,
+        quality: 0.8,
+      });
+      if (result.canceled) return;
+      const assets: PickedAsset[] = result.assets.map((a, i) => ({
+        uri: a.uri,
+        name: a.fileName || `photo_${Date.now()}${i > 0 ? `_${i}` : ''}.jpg`,
+        mimeType: a.mimeType || 'image/jpeg',
+        size: a.fileSize ?? 0,
+        kind: 'image',
+      }));
+      if (assets.length > 0) onAssets(assets);
+    } catch (e) {
+      // Native module missing on this build (or picker crash) — degrade.
+      console.warn('[attach] photo picker failed:', e);
+      showRebuildToast();
+    }
+  }, [onAssets]);
+
+  const pickCamera = useCallback(async () => {
+    const picker = getImagePicker();
+    if (!picker) {
+      showRebuildToast();
+      return;
+    }
+    try {
+      const result = await picker.launchCameraAsync({ quality: 0.8 });
+      if (result.canceled) return;
+      const assets: PickedAsset[] = result.assets.map((a, i) => ({
+        uri: a.uri,
+        name: a.fileName || `camera_${Date.now()}${i > 0 ? `_${i}` : ''}.jpg`,
+        mimeType: a.mimeType || 'image/jpeg',
+        size: a.fileSize ?? 0,
+        kind: 'image',
+      }));
+      if (assets.length > 0) onAssets(assets);
+    } catch (e) {
+      console.warn('[attach] camera failed:', e);
+      showRebuildToast();
+    }
+  }, [onAssets]);
+
+  const pickFiles = useCallback(async () => {
+    const picker = getDocumentPicker();
+    if (!picker) {
+      showRebuildToast();
+      return;
+    }
+    try {
+      const result = await picker.getDocumentAsync({
+        multiple: true,
+        copyToCacheDirectory: true,
+      });
+      if (result.canceled) return;
+      const assets: PickedAsset[] = result.assets.map((a) => ({
+        uri: a.uri,
+        name: a.name || a.uri.split('/').pop() || `file_${Date.now()}`,
+        mimeType: a.mimeType || 'application/octet-stream',
+        size: a.size ?? 0,
+        kind: 'file',
+      }));
+      if (assets.length > 0) onAssets(assets);
+    } catch (e) {
+      console.warn('[attach] document picker failed:', e);
+      showRebuildToast();
+    }
+  }, [onAssets]);
+
   const handlePick = useCallback(
     (source: AttachSource) => {
       sheetRef.current?.close();
-      onPick(source);
+      if (source === 'photos') void pickPhotos();
+      else if (source === 'camera') void pickCamera();
+      else void pickFiles();
     },
-    [onPick],
+    [pickPhotos, pickCamera, pickFiles],
   );
 
   return (
@@ -114,7 +213,7 @@ export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onPick }, ref) =
         ))}
 
         <Text style={{ fontSize: 11, color: mutedColor, textAlign: 'center', marginTop: 6 }}>
-          File upload pipeline arrives with the storage phase (R6)
+          Images & documents upload to your z.ai account · max 25 MB per file
         </Text>
       </BottomSheetView>
     </BottomSheetModal>

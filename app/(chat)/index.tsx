@@ -60,8 +60,14 @@ import { preloadHighlighter } from '@/lib/highlight';
 import { showErrorToast, showToast } from '@/lib/toast';
 import { uuidv4 } from '@/lib/uuid';
 import { DEFAULT_CONFIG, type ChatConfig } from '@/components/chat/ConfigSheet';
-import type { AttachSource } from '@/components/chat/AttachSheet';
-import type { Message, Model } from '@/lib/types';
+import type { ComposerAttachment } from '@/components/chat/ChatInputBar';
+// Task 39-3 (R6 file pipeline): pick → chip → upload → send-with-files.
+import {
+  uploadChatFile,
+  toMessageFile,
+  type PickedAsset,
+} from '@/lib/files';
+import type { Message, MessageFile, Model } from '@/lib/types';
 
 // Task 31 (incremental chat loading): the full server history lands in
 // `messages`, but the list renders only the LAST WINDOW at first — older
@@ -82,7 +88,10 @@ const LAND_BOTTOM_EPS_PX = 80;
 
 export default function ChatScreen() {
   const router = useRouter();
-  const { user, token } = useSession();
+  // Task 39-3: sessionEpoch bumps on every login/logout/account-switch
+  // (lib/session.tsx, 39-2) — the chat screen resets its per-account state
+  // when it changes after mount (effect below).
+  const { user, token, sessionEpoch } = useSession();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
 
@@ -104,6 +113,15 @@ export default function ChatScreen() {
   const [chatTitle, setChatTitle] = useState('New Chat');
   const [isAgentMode, setIsAgentMode] = useState(false);
   const [config, setConfig] = useState<ChatConfig>(DEFAULT_CONFIG);
+  // Task 39-3: composer attachments (the screen OWNS them — the composer
+  // renders the chips; the rollback path puts them back on failed sends).
+  // attachmentsRef mirrors state for the callbacks that must not re-create
+  // on every chip change (handleOpenChat capture/restore).
+  const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const attachmentsRef = useRef<ComposerAttachment[]>([]);
+  useEffect(() => {
+    attachmentsRef.current = attachments;
+  }, [attachments]);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const listRef = useRef<FlatList>(null);
@@ -375,6 +393,13 @@ export default function ChatScreen() {
     setChatLoading(true);
     applyMessages(() => []);
     setWindowStart(0);
+    // Task 39-3: attachments are a DRAFT for the current target chat — they
+    // reset when a DIFFERENT chat is opened (web clears on chat switch); the
+    // text draft keeps its persist-across-switches behavior. A failed open
+    // restores the previous conversation AND its draft attachments.
+    const prevAttachments = attachmentsRef.current;
+    const sameChat = id === chatIdRef.current;
+    if (!sameChat) setAttachments([]);
     // Round 35: a fresh open must land at the BOTTOM unopposed — the
     // prepend anchor rearms only after the landing is observed.
     setMcpArmed(false);
@@ -516,6 +541,9 @@ export default function ChatScreen() {
           // latch for the remounting FlatList.
           pendingLandRef.current = true;
         }
+        // Task 39-3: and its draft attachments (cleared only for a
+        // different-chat open above).
+        if (!sameChat) setAttachments(prevAttachments);
       }
       showErrorToast(e, 'Could not open chat');
     }
@@ -535,9 +563,48 @@ export default function ChatScreen() {
     applyMessages(() => []);
     setWindowStart(0);
     setChatLoading(false);
+    // Task 39-3: a new chat = a new draft — attachments do not carry over
+    // (web clears on chat switch/new chat).
+    setAttachments([]);
     // Fresh chat — restore the mode's remembered model (lib/model-prefs).
     void applyModelPreference(isAgentMode ? 'agent' : 'chat');
   }, [isStreaming, applyMessages, isAgentMode, applyModelPreference]);
+
+  // Task 39-3 (39-2 wiring): sessionEpoch bumps on boot/signIn/signOut/
+  // switchAccount. The FIRST epoch after mount is the baseline — any LATER
+  // change means the identity changed under this screen, so reset it to a
+  // fresh state (the same resets handleNewChat does, plus closing the
+  // drawer and dropping any captcha-parked turn — a parked turn must never
+  // retry under a different account's chat_id/token). No navigation.
+  const sessionEpochRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (sessionEpochRef.current === null) {
+      sessionEpochRef.current = sessionEpoch;
+      return;
+    }
+    if (sessionEpochRef.current === sessionEpoch) return;
+    sessionEpochRef.current = sessionEpoch;
+    console.log('[chat] sessionEpoch changed — resetting chat screen for the new identity');
+    abortControllerRef.current?.abort();
+    openSeqRef.current += 1; // invalidate any in-flight chat open
+    chatIdRef.current = null;
+    setChatId(null);
+    setSessionId(null);
+    titleRef.current = 'New Chat';
+    setChatTitle('New Chat');
+    applyMessages(() => []);
+    setWindowStart(0);
+    setChatLoading(false);
+    setMcpArmed(false);
+    setIsStreaming(false);
+    setAttachments([]);
+    // Captcha park hygiene: nothing may stay parked across an identity swap.
+    captchaTurnRef.current = null;
+    clearCaptchaFallback();
+    setCaptchaVisible(false);
+    setCaptchaFullscreen(false);
+    historyDrawerRef.current?.close();
+  }, [sessionEpoch, applyMessages, clearCaptchaFallback]);
 
   // Post-stream persistence (review 3-f P0): the z.ai server chat MUST be
   // updated after every turn. Timestamps use unix SECONDS per R3 §2.6.
@@ -641,6 +708,13 @@ export default function ChatScreen() {
     activeSessionId: string;
     activeModel: string;
     text: string;
+    /** Task 39-3: the turn's uploaded files (R6 FileItem wire mapping) —
+     *  carried into the completions body AND the user message record. */
+    files: MessageFile[];
+    /** Task 39-3 (THE FIX): the ORIGINAL composer chips behind `files` —
+     *  rollbackFailedTurn puts these back into the composer so a failed
+     *  send (model capacity limit etc.) no longer loses the picked files. */
+    composerAttachments: ComposerAttachment[];
     userMsgId: string;
     userMsgParentId: string | null;
     assistantId: string;
@@ -706,7 +780,11 @@ export default function ChatScreen() {
    *   2. re-sever the previous leaf's childrenIds back-link to the removed
    *      user message,
    *   3. put the text back into the composer (focused, one-tap retry),
-   *   4. toast explaining why (copy per limit kind).
+   *   4. put the attachments back too (Task 39-3, user: "when I picked
+   *      files, tried to sent, hit model capacity limit. So all the picked
+   *      files got cleared. This is very annoying" — the spec kept the
+   *      ORIGINAL chips, so the restore includes upload results),
+   *   5. toast explaining why (copy per limit kind).
    * persistTurn is NOT called for the removed turn — the post-abort settle
    * path persists the rolled-back (previous) message list, which is correct.
    */
@@ -720,14 +798,16 @@ export default function ChatScreen() {
             : m,
         ),
     );
-    // Restore the unsent text into the composer (web: "restore user input
-    // to chat box") and focus it so a retry is one tap away.
+    // Restore the unsent text AND its files into the composer (web: "restore
+    // user input to chat box") and focus it so a retry is one tap away.
     inputBarRef.current?.setText(spec.text);
+    inputBarRef.current?.setAttachments(spec.composerAttachments);
     inputBarRef.current?.focus();
     // Toast copy per limit kind — the server's own localized detail (e.g.
     // "Model is currently at capacity. Please try again later or switch to
     // another model." / "wait an hour" usage-limit text) leads when present.
     const detail = (serverMessage || '').trim();
+    const hadFiles = spec.composerAttachments.length > 0;
     const meta =
       kind === 'concurrency'
         ? { label: 'Model is busy', hint: 'Try again in a moment or switch to another model.' }
@@ -737,7 +817,9 @@ export default function ChatScreen() {
     showToast({
       variant: 'warning',
       label: meta.label,
-      description: `${detail ? `${detail} ` : ''}Your message was put back in the input. ${meta.hint}`,
+      description:
+        `${detail ? `${detail} ` : ''}Your message${hadFiles ? ' and files' : ''} ` +
+        `${hadFiles ? 'were' : 'was'} put back in the input. ${meta.hint}`,
       duration: 7000,
     });
   }, [applyMessages]);
@@ -933,6 +1015,10 @@ export default function ChatScreen() {
         messages: [...historyMessages, { role: 'user', content: spec.text }],
         signature_prompt: spec.text,
         params: {},
+        // Task 39-3 (R6 §4d, bundle L2168): the standard chat-input flow
+        // serializes the uploaded files as-is into the body; empty files is
+        // OMITTED (web: `files: undefined` is dropped).
+        ...(spec.files.length > 0 ? { files: spec.files } : {}),
         features: {
           image_generation: false,
           web_search: false,
@@ -1214,12 +1300,25 @@ export default function ChatScreen() {
     }
   }, []);
 
-  const handleSend = useCallback(async (text: string) => {
+  /** Task 39-3: `composerAttachments` are the chips the user is sending
+   *  with (default [] — ChatMessageBubble's onAskSubmit calls text-only).
+   *  Only chips whose upload SETTLED as 'uploaded' become turn files; an
+   *  in-flight chip can never reach here (the composer blocks send while
+   *  uploading) and an 'error' chip is skipped (its failure already toasted
+   *  — the turn goes out without it, web-parity behavior). */
+  const handleSend = useCallback(async (text: string, composerAttachments: ComposerAttachment[] = []) => {
     if (chatLoadingRef.current) {
       console.log('[chat] send ignored — chat is loading');
       return;
     }
-    console.log('[chat] send:', text.substring(0, 50));
+    const uploadedChips = composerAttachments.filter(a => a.status === 'uploaded' && a.uploadedFile);
+    // R6 §2b/§4a: FileItem wire objects (url = /api/v1/files/{id}, name
+    // URI-encoded, full server FileResponse under `file`).
+    const turnFiles: MessageFile[] = uploadedChips.map(a => toMessageFile(a.uploadedFile!));
+    console.log(
+      `[chat] send: ${text.substring(0, 50)}` +
+        (turnFiles.length > 0 ? ` (+${turnFiles.length} file${turnFiles.length > 1 ? 's' : ''})` : ''),
+    );
 
     // Model is stamped per turn; once messages exist it is locked in the UI
     // (user directive — matches z.ai web behavior).
@@ -1228,6 +1327,8 @@ export default function ChatScreen() {
 
     // Add user message — timestamp in unix SECONDS (z.ai contract, R3 §2.6).
     // childrenIds back-linked per R3 id-tree contract (review 4-a B2).
+    // Task 39-3: the turn's uploaded files ride the message record
+    // (Message.files — same MessageFile shape the server stores).
     const assistantId = uuidv4();
     const userMsg: Message = {
       id: uuidv4(),
@@ -1237,6 +1338,7 @@ export default function ChatScreen() {
       content: text,
       timestamp: Math.floor(Date.now() / 1000),
       done: true,
+      ...(turnFiles.length > 0 ? { files: turnFiles } : {}),
     };
 
     // Add empty assistant message (will be filled by stream)
@@ -1334,6 +1436,8 @@ export default function ChatScreen() {
         activeSessionId: activeSessionId!,
         activeModel,
         text,
+        files: turnFiles,
+        composerAttachments,
         userMsgId: userMsg.id,
         userMsgParentId: userMsg.parentId,
         assistantId,
@@ -1341,6 +1445,16 @@ export default function ChatScreen() {
         cfg,
         sentWithParam: !!captchaToken,
       };
+      // Task 39-3: the spec captured the chips — NOW the composer clears
+      // them (mirror of the text clearing; from here the files live on the
+      // spec / user message, and a limit-rollback restores them from the
+      // spec). The captcha-park branch below also benefits: the parked spec
+      // keeps its files through the retry. SUBTRACTIVE clear: chips the
+      // user added while this send was in flight (createChat + captcha mint
+      // can take seconds) belong to the NEXT turn and must survive.
+      if (composerAttachments.length > 0) {
+        setAttachments(prev => prev.filter(a => !composerAttachments.some(c => c.id === a.id)));
+      }
 
       if (!captchaToken) {
         // FIX A: DO NOT call streamChatCompletion — route into the SAME
@@ -1369,6 +1483,12 @@ export default function ChatScreen() {
       showErrorToast(err, 'Failed to send message');
       discardFailedAssistant(assistantId);
       setIsStreaming(false);
+      // Task 39-3: createChat failed but the user bubble STAYS (parity) —
+      // the message consumed the chips, so clear them like the text
+      // (subtractive — later-added chips are the next turn's).
+      if (composerAttachments.length > 0) {
+        setAttachments(prev => prev.filter(a => !composerAttachments.some(c => c.id === a.id)));
+      }
       // Persist the surviving messages — a failed turn must not break the chat.
       await persistTurn();
     }
@@ -1414,8 +1534,82 @@ export default function ChatScreen() {
     if (!chatStarted) void applyModelPreference(next);
   }, [chatStarted, applyModelPreference]);
 
-  const handleAttachPick = useCallback((_source: AttachSource) => {
-    // R6 file pipeline lands in a later phase; the picker surface is wired.
+  // ── Task 39-3: the real upload pipeline ────────────────────────────────
+  // AttachSheet picked natively → assets arrive here. Chips are added
+  // OPTIMISTICALLY (status 'uploading') and each asset uploads in
+  // parallel; per-file status transitions 'uploading' → 'uploaded' |
+  // 'error', errors toast per file and the rest continue. A chip whose
+  // upload failed stays removable; the send gate skips it.
+  //
+  // (Plan's 'picking' chip status collapsed into 'uploading': picking
+  // completes inside AttachSheet BEFORE assets reach the screen, so the
+  // screen never sees a mid-pick chip — one state fewer.)
+  const handleAssetsPicked = useCallback((assets: PickedAsset[]) => {
+    if (assets.length === 0) return;
+    // Dedupe by name+size — against the chips already in the composer AND
+    // within this batch (re-picking the same photo twice must not stack).
+    const seen = new Set(attachmentsRef.current.map(a => `${a.name}::${a.size}`));
+    const pending: Array<{ chip: ComposerAttachment; asset: PickedAsset }> = [];
+    for (const asset of assets) {
+      const key = `${asset.name}::${asset.size}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      pending.push({
+        chip: {
+          id: uuidv4(),
+          name: asset.name,
+          kind: asset.kind,
+          uri: asset.uri,
+          mimeType: asset.mimeType,
+          size: asset.size,
+          status: 'uploading',
+        },
+        asset,
+      });
+    }
+    if (pending.length === 0) {
+      showToast({
+        variant: 'default',
+        label: 'Already attached',
+        description: 'Those files are already in the composer.',
+      });
+      return;
+    }
+    setAttachments(prev => [...prev, ...pending.map(p => p.chip)]);
+
+    // x-chat-id links uploads to the ACTIVE chat (R6 §1 #1); a fresh chat
+    // has none yet — the files are then only referenced by the message.
+    const chatIdAtPick = chatIdRef.current ?? undefined;
+    const tokenAtPick = token;
+    for (const { chip, asset } of pending) {
+      void (async () => {
+        try {
+          if (!tokenAtPick) throw new Error('Not signed in — files cannot be uploaded.');
+          const uploaded = await uploadChatFile(
+            { uri: asset.uri, name: asset.name, mimeType: asset.mimeType, size: asset.size },
+            { token: tokenAtPick, chatId: chatIdAtPick },
+          );
+          setAttachments(prev =>
+            prev.map(a =>
+              a.id === chip.id
+                ? { ...a, status: 'uploaded' as const, uploadedFile: uploaded }
+                : a,
+            ),
+          );
+          console.log('[chat] file uploaded:', chip.name, '→', uploaded.id);
+        } catch (e) {
+          console.warn('[chat] file upload failed:', chip.name, e);
+          setAttachments(prev =>
+            prev.map(a => (a.id === chip.id ? { ...a, status: 'error' as const } : a)),
+          );
+          showErrorToast(e, `Upload failed: ${chip.name}`);
+        }
+      })();
+    }
+  }, [token]);
+
+  const handleRemoveAttachment = useCallback((id: string) => {
+    setAttachments(prev => prev.filter(a => a.id !== id));
   }, []);
 
   const renderMessage = useCallback(({ item }: { item: Message }) => (
@@ -1546,7 +1740,10 @@ export default function ChatScreen() {
           modeLocked={chatStarted}
           config={config}
           onConfigChange={patchConfig}
-          onAttachPick={handleAttachPick}
+          onAssetsPicked={handleAssetsPicked}
+          attachments={attachments}
+          onRemoveAttachment={handleRemoveAttachment}
+          onAttachmentsReplaced={setAttachments}
         />
       </View>
       </KeyboardAvoidingView>

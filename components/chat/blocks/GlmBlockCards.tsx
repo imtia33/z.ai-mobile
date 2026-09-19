@@ -16,7 +16,6 @@
 import React, { memo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { Chip, useThemeColor } from 'heroui-native';
-import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Reanimated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 import type { LegacySegment } from '@/lib/blocks';
@@ -65,11 +64,11 @@ export const GlmToolResultCard = memo(function GlmToolResultCard({
   const [muted, foreground] = useThemeColor(['muted', 'foreground']);
   if (segment.kind !== 'tool_result') return null;
   const results = Array.isArray(segment.result) ? segment.result : [];
-  const meta = getToolMeta(segment.name);
+  const ResultGlyph = getToolMeta(segment.name).icon;
   return (
     <Reanimated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)}>
       <View style={[styles.resultRow, styles.resultRowGap]}>
-        <MaterialCommunityIcons name={meta.icon} size={15} color={muted} />
+        <ResultGlyph size={15} color={muted} />
         <Text style={[styles.resultText, { color: foreground }]}>
           Search Result Count: {results.length}
         </Text>

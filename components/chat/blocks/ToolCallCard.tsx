@@ -48,7 +48,8 @@ const ALL_ICON_TOKENS = [
   'default-foreground',
 ] as const;
 
-/** Icon chip — rounded soft-tinted square with the tool glyph. */
+/** Icon chip — rounded soft-tinted square with the tool glyph (round 39:
+ *  the glyph is an amplify-icons SVG component — see lib/blocks TOOL_META). */
 export const ToolIconChip = memo(function ToolIconChip({
   name,
   tone,
@@ -60,13 +61,13 @@ export const ToolIconChip = memo(function ToolIconChip({
 }) {
   const colors = useThemeColor(ALL_ICON_TOKENS);
   const iconColor = colors[ALL_ICON_TOKENS.indexOf(TONE_ICON_TOKEN[tone] as (typeof ALL_ICON_TOKENS)[number])];
-  const meta = getToolMeta(name);
+  const Glyph = getToolMeta(name).icon;
   return (
     <View
       className={TONE_CHIP_CLASS[tone]}
       style={[styles.iconChip, { width: size, height: size, borderRadius: Math.round(size * 0.36) }]}
     >
-      <MaterialCommunityIcons name={meta.icon} size={Math.round(size * 0.54)} color={iconColor} />
+      <Glyph size={Math.round(size * 0.54)} color={iconColor} />
     </View>
   );
 });

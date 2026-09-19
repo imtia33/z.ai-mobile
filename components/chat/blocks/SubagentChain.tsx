@@ -44,6 +44,18 @@
  *   - Every tool row is PRESSABLE → HeroUI v3 modal with the call contents.
  *   - TodoWrite rows render their own TodoListCard snapshot in place.
  *   - AskUserQuestion stays OUTSIDE the accordion (blocking questionnaire).
+ *
+ * ROUND 39 (task 39-1b, user: "The agents have underlying series of task.
+ * So there should be double tree for that."):
+ *   - The accordion header is the ROOT of the tree: the brain glyph is
+ *     replaced by the Amplify AGENT icon (fluent:agents-16-filled — user
+ *     directive; amplify-icons module), with a small pulsing activity dot
+ *     while the chain streams. "Subagent N" label logic is untouched —
+ *     only the glyph changed, so a delegate group reads "agent → Subagent
+ *     N → sub-tasks" and a plain chain reads "agent → its own steps".
+ *   - The delegate's sub-task series inside DelegateBody is now a nested
+ *     tree on the same rail/elbow geometry (DelegateRow) — the second
+ *     level of the double tree.
  */
 import React, { memo, useMemo, useState } from 'react';
 import { Animated, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from 'react-native';
@@ -64,6 +76,7 @@ import {
   resultAt,
   type ToolCallsBlock,
 } from '@/lib/blocks';
+import { AgentIcon, WrenchIcon } from '@/components/icons/amplify-icons';
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer';
 import { getAmplifyTokens } from '../markdown/amplifyTokens';
 import { Shimmer } from '../markdown/ThinkingPanel';
@@ -142,6 +155,23 @@ function SpinningIcon({ color }: { color: string }) {
       <MaterialCommunityIcons name="loading" size={20} color={color} />
     </Animated.View>
   );
+}
+
+// Round 39: the header agent icon gets a small pulsing activity dot while
+// the chain streams — calm "working" signal, no spinner churn on the root.
+function PulsingDot({ color }: { color: string }) {
+  const [pulse] = useState(() => new Animated.Value(0.35));
+  React.useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulse, { toValue: 1, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+        Animated.timing(pulse, { toValue: 0.35, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  return <Animated.View style={[styles.agentDot, { backgroundColor: color, opacity: pulse }]} />;
 }
 
 // ─── Component ───────────────────────────────────────────────────────────
@@ -224,8 +254,12 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
       style={styles.headerButton}
       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
     >
-      {/* i-ph:brain — 20px textSecondary */}
-      <MaterialCommunityIcons name="brain" size={20} color={tokens.textSecondary} />
+      {/* round 39: THE AGENT icon (fluent:agents-16-filled) — the root of
+          the double tree; pulsing activity dot while streaming */}
+      <View style={styles.agentBadge}>
+        <AgentIcon size={20} color={tokens.textSecondary} />
+        {active && <PulsingDot color={tokens.textSecondary} />}
+      </View>
       {active ? (
         <Shimmer duration={1}>
           <Text style={[styles.headerLabel, { color: tokens.textSecondary }]}>{labelText}</Text>
@@ -295,6 +329,9 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
               // sub stats, nested sub tool trace. Everything else keeps the
               // generic row.
               const isDelegate = isDelegateCall(name, args);
+              // Round 39: tool glyphs are amplify-icons components (lib/
+              // blocks TOOL_META); unknown-tool fallback = the WrenchIcon.
+              const Glyph = name ? getToolMeta(name).icon : WrenchIcon;
               return (
                 <Pressable
                   key={step.key}
@@ -315,11 +352,7 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                   {!isFirst && <View style={[styles.lineTop, { backgroundColor: tokens.border }]} />}
                   {!isLast && <View style={[styles.lineBottom, { backgroundColor: tokens.border }]} />}
                   <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
-                    <MaterialCommunityIcons
-                      name={name ? getToolMeta(name).icon : 'puzzle-outline'}
-                      size={20}
-                      color={isError ? tokens.iconError : tokens.textSecondary}
-                    />
+                    <Glyph size={20} color={isError ? tokens.iconError : tokens.textSecondary} />
                   </View>
                   <View style={styles.toolBody}>
                     {isDelegate ? (
@@ -402,6 +435,21 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
     flexShrink: 1,
+  },
+  // round 39: 20px box anchoring the agent icon + its activity dot
+  agentBadge: {
+    width: 20,
+    height: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  agentDot: {
+    position: 'absolute',
+    right: -2,
+    bottom: -1,
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
   },
   // ThinkingBox ::after — the curved elbow (left 5, 8×16, 1px bl+bb, r6)
   elbow: {

@@ -27,6 +27,21 @@
  *     sequence the web renders.
  */
 import type { ChatCompletionData, ContentBlock, Message } from '@/lib/types';
+import {
+  AgentIcon,
+  BookIcon,
+  BrainIcon,
+  ChatBubbleIcon,
+  GlobeIcon,
+  PencilIcon,
+  PlanIcon,
+  SearchIcon,
+  TerminalIcon,
+  WrenchIcon,
+  type AmplifyIconProps,
+} from '@/components/icons/amplify-icons';
+import React from 'react';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
 // ─── Block shapes (verbatim from the bundle) ─────────────────────────────
 
@@ -125,56 +140,104 @@ export function isCallLoading(block: ToolCallsBlock, index: number, messageDone:
   return status !== 'completed' && status !== 'error';
 }
 
+/** Round 39 display helper — the RESULT PAYLOAD for the detail modal:
+ *  content_items when it carries parsed data, else the raw content string.
+ *  (content_items falls back to [] whenever content fails JSON.parse, so an
+ *  empty array paired with a non-empty content string means "unparseable
+ *  string" — the string renders better than "[]".) */
+export function resultPayload(result: ToolResultItem | undefined | null): unknown {
+  if (!result) return undefined;
+  const items = result.content_items;
+  if (
+    Array.isArray(items) &&
+    items.length === 0 &&
+    typeof result.content === 'string' &&
+    result.content.trim().length > 0
+  ) {
+    return result.content;
+  }
+  return items ?? result.content;
+}
+
 // ─── Per-tool display metadata (bundle icon map B6e + label map Oo) ──────
 
 export type ToolTone = 'accent' | 'default' | 'success' | 'warning' | 'danger' | 'neutral';
 
+/** Round 39 (user: "Check the icons choosed in amplify repo. Download those
+ *  icon svgs and use those. Specially the agent icon."): the per-tool glyph
+ *  is now an Amplify/Phosphor-style SVG component (components/icons/
+ *  amplify-icons) instead of a MaterialCommunityIcons glyph-name string.
+ *  MaterialCommunityIcons survives only behind the mciIcon adapter for the
+ *  few tools with no clean Amplify glyph (presentation / image tools). */
+export type ToolIconComponent = React.ComponentType<AmplifyIconProps>;
+
+/** Adapter: MaterialCommunityIcons glyph name → ToolIconComponent. */
+function mciIcon(name: string): ToolIconComponent {
+  return function MaterialGlyph({ size = 16, color = '#000000' }) {
+    return React.createElement(MaterialCommunityIcons, { name, size, color });
+  };
+}
+
 export interface ToolMeta {
-  icon: string; // MaterialCommunityIcons glyph name
+  icon: ToolIconComponent;
   tone: ToolTone;
 }
 
 const TOOL_META: Record<string, ToolMeta> = {
-  search: { icon: 'magnify', tone: 'accent' },
-  search_images: { icon: 'image-search', tone: 'accent' },
-  msearch: { icon: 'text-search', tone: 'accent' },
-  zai_search_web_text: { icon: 'magnify', tone: 'accent' },
-  zai_search_web_scholar: { icon: 'magnify', tone: 'accent' },
-  zai_dr_search: { icon: 'magnify', tone: 'accent' },
-  visit_page: { icon: 'web', tone: 'accent' },
-  open: { icon: 'web', tone: 'accent' },
-  open_url: { icon: 'web', tone: 'accent' },
-  click: { icon: 'cursor-default-click-outline', tone: 'accent' },
-  open_img_url: { icon: 'web', tone: 'accent' },
-  WebFetch: { icon: 'cloud-download-outline', tone: 'accent' },
-  retrieve: { icon: 'database-search-outline', tone: 'accent' },
-  Read: { icon: 'file-document-outline', tone: 'default' },
-  LS: { icon: 'file-tree-outline', tone: 'default' },
-  Glob: { icon: 'file-search-outline', tone: 'default' },
-  Grep: { icon: 'file-search-outline', tone: 'default' },
-  Write: { icon: 'pencil-outline', tone: 'default' },
-  Edit: { icon: 'pencil-outline', tone: 'default' },
-  MultiEdit: { icon: 'pencil-outline', tone: 'default' },
-  apply_edits: { icon: 'pencil-outline', tone: 'default' },
-  Bash: { icon: 'console', tone: 'neutral' },
-  zai_dr_python: { icon: 'language-python', tone: 'neutral' },
-  zai_generate_web_html: { icon: 'code-tags', tone: 'default' },
-  zai_generate_slide_html: { icon: 'code-tags', tone: 'default' },
-  Task: { icon: 'account-tree-outline', tone: 'success' },
-  TodoWrite: { icon: 'format-list-checks', tone: 'default' },
-  TodoRead: { icon: 'format-list-checks', tone: 'default' },
-  AskUserQuestion: { icon: 'help-circle-outline', tone: 'warning' },
+  // search family → SearchIcon
+  search: { icon: SearchIcon, tone: 'accent' },
+  search_images: { icon: SearchIcon, tone: 'accent' },
+  msearch: { icon: SearchIcon, tone: 'accent' },
+  zai_search_web_text: { icon: SearchIcon, tone: 'accent' },
+  zai_search_web_scholar: { icon: SearchIcon, tone: 'accent' },
+  zai_dr_search: { icon: SearchIcon, tone: 'accent' },
+  retrieve: { icon: SearchIcon, tone: 'accent' },
+  Glob: { icon: SearchIcon, tone: 'default' },
+  Grep: { icon: SearchIcon, tone: 'default' },
+  // web / fetch family → GlobeIcon
+  visit_page: { icon: GlobeIcon, tone: 'accent' },
+  open: { icon: GlobeIcon, tone: 'accent' },
+  open_url: { icon: GlobeIcon, tone: 'accent' },
+  click: { icon: GlobeIcon, tone: 'accent' },
+  open_img_url: { icon: GlobeIcon, tone: 'accent' },
+  WebFetch: { icon: GlobeIcon, tone: 'accent' },
+  // read family → BookIcon
+  Read: { icon: BookIcon, tone: 'default' },
+  LS: { icon: BookIcon, tone: 'default' },
+  // write / edit family → PencilIcon
+  Write: { icon: PencilIcon, tone: 'default' },
+  Edit: { icon: PencilIcon, tone: 'default' },
+  MultiEdit: { icon: PencilIcon, tone: 'default' },
+  apply_edits: { icon: PencilIcon, tone: 'default' },
+  zai_generate_web_html: { icon: PencilIcon, tone: 'default' },
+  zai_generate_slide_html: { icon: PencilIcon, tone: 'default' },
+  // run / command family → TerminalIcon
+  Bash: { icon: TerminalIcon, tone: 'neutral' },
+  zai_dr_python: { icon: TerminalIcon, tone: 'neutral' },
+  // delegate → THE agent icon (fluent:agents-16-filled)
+  Task: { icon: AgentIcon, tone: 'success' },
+  // plan / todo → PlanIcon
+  TodoWrite: { icon: PlanIcon, tone: 'default' },
+  TodoRead: { icon: PlanIcon, tone: 'default' },
+  AskUserQuestion: { icon: ChatBubbleIcon, tone: 'warning' },
 };
 
 const PPT_TOOL_RE = /(^|_)(slides?|pages?|ppt)/i;
 const IMAGE_TOOL_RE = /(image|img|paint|draw|picture)/i;
+const THINK_TOOL_RE = /think|memory|reflect/i;
 
 export function getToolMeta(name: string): ToolMeta {
   const exact = TOOL_META[name];
   if (exact) return exact;
-  if (PPT_TOOL_RE.test(name)) return { icon: 'presentation', tone: 'warning' };
-  if (IMAGE_TOOL_RE.test(name)) return { icon: 'image-plus-outline', tone: 'accent' };
-  return { icon: 'puzzle-outline', tone: 'neutral' }; // MCP / unknown tools
+  if (PPT_TOOL_RE.test(name)) return { icon: mciIcon('presentation'), tone: 'warning' };
+  if (IMAGE_TOOL_RE.test(name)) return { icon: mciIcon('image-plus-outline'), tone: 'accent' };
+  // Generic write/edit-family names (write_file / str_replace / mcp__*__write)
+  // stay in the PencilIcon category (same matchers describeToolCall uses).
+  if (WRITE_TOOL_RE.test(name) || EDIT_TOOL_RE.test(name)) return { icon: PencilIcon, tone: 'default' };
+  if (/search|grep|query|find/i.test(name)) return { icon: SearchIcon, tone: 'accent' };
+  if (/bash|shell|exec|command|python|script|run/i.test(name)) return { icon: TerminalIcon, tone: 'neutral' };
+  if (THINK_TOOL_RE.test(name)) return { icon: BrainIcon, tone: 'default' };
+  return { icon: WrenchIcon, tone: 'neutral' }; // MCP / unknown tools
 }
 
 function basename(path: string): string {

@@ -30,10 +30,28 @@ function debugLog(msg: string, data?: unknown) {
 
 export interface AuthBottomSheetRef extends BottomSheetMethods {}
 
+/** 39-2 (multi-account): profile of a freshly-exchanged z.ai account. */
+export interface CapturedAccountProfile {
+  userId: string;
+  email: string;
+  name: string;
+  avatar: string;
+}
+
 export const AuthBottomSheet = forwardRef<
   AuthBottomSheetRef,
-  { onClose: (success: boolean) => void }
->(({ onClose }, ref) => {
+  {
+    onClose: (success: boolean) => void;
+    /** 39-2: OPTIONAL multi-account hook — fired after a successful
+     * long-lived-token exchange with the account profile + token. When
+     * absent (login.tsx / signup.tsx), behavior is byte-identical to the
+     * pre-39-2 flow. NOT fired on the short-lived-hash-token fallback. */
+    onAccountCaptured?: (
+      profile: CapturedAccountProfile,
+      token: string,
+    ) => void;
+  }
+>(({ onClose, onAccountCaptured }, ref) => {
   const sheetRef = useRef<BottomSheetMethods>(null);
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
@@ -150,6 +168,27 @@ export const AuthBottomSheet = forwardRef<
     })();
   `;
 
+  /** 39-2: shared capture call — only invoked by parents that passed the
+   * prop; guards guests and sessions without a usable id. */
+  const emitAccountCaptured = useCallback(
+    (session: { id?: unknown; email?: unknown; name?: unknown; profile_image_url?: unknown; role?: unknown }, token: string) => {
+      if (!onAccountCaptured) return;
+      if (typeof session.id !== 'string' || !session.id) return;
+      if (session.role === 'guest') return; // guests never enter the index
+      try {
+        onAccountCaptured({
+          userId: session.id,
+          email: typeof session.email === 'string' ? session.email : '',
+          name: typeof session.name === 'string' ? session.name : '',
+          avatar: typeof session.profile_image_url === 'string' ? session.profile_image_url : '',
+        }, token);
+      } catch (captureErr) {
+        debugLog('onAccountCaptured error: ' + (captureErr instanceof Error ? captureErr.message : String(captureErr)));
+      }
+    },
+    [onAccountCaptured],
+  );
+
   const handleMessage = useCallback(
     async (event: { nativeEvent: { data: string } }) => {
       try {
@@ -188,6 +227,9 @@ export const AuthBottomSheet = forwardRef<
               await SecureStore.setItemAsync('auth_method', 'email');
               debugLog('Long-lived token stored in SecureStore');
 
+              // 39-2: optional multi-account capture (no-op when prop absent)
+              emitAccountCaptured(session, session.token);
+
               // Close the sheet (only once)
               if (!hasClosed.current) {
                 hasClosed.current = true;
@@ -218,7 +260,7 @@ export const AuthBottomSheet = forwardRef<
         debugLog('handleMessage ERROR: ' + (err instanceof Error ? err.message : String(err)));
       }
     },
-    [onClose],
+    [onClose, emitAccountCaptured],
   );
 
   // Log all navigation events + intercept token from URL natively
@@ -255,6 +297,9 @@ export const AuthBottomSheet = forwardRef<
               await SecureStore.setItemAsync('auth_method', 'email');
               debugLog('Long-lived token stored in SecureStore');
 
+              // 39-2: optional multi-account capture (no-op when prop absent)
+              emitAccountCaptured(session, session.token);
+
               if (!hasClosed.current) {
                 hasClosed.current = true;
                 debugLog('Closing bottom sheet...');
@@ -270,7 +315,7 @@ export const AuthBottomSheet = forwardRef<
 
       return true;
     },
-    [onClose],
+    [onClose, emitAccountCaptured],
   );
 
   return (

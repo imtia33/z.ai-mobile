@@ -47,19 +47,24 @@ import {
   TextInput,
   Pressable,
   Image,
+  ActivityIndicator,
   useColorScheme,
   type ViewStyle,
 } from 'react-native';
 import Svg, { Defs, Rect, Stop, LinearGradient } from 'react-native-svg';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { ModelPicker } from './ModelPicker';
-import { AttachSheet, type AttachSource, type AttachSheetRef } from './AttachSheet';
+import { AttachSheet, type AttachSheetRef } from './AttachSheet';
 import { ConfigSheet, type ChatConfig, type ConfigSheetRef } from './ConfigSheet';
+import type { PickedAsset, UploadedFile } from '@/lib/files';
 
-/* ── Composer attachment model (ready for the R6 file pipeline) ──────────
+/* ── Composer attachment model (R6 file pipeline, live in Task 39-3) ──────
  * Mirrors Amplify's `uploadedFiles: File[]` + `imageDataList: string[]` pair
  * collapsed into one typed item (RN has no File objects). `kind` decides the
- * chip visual exactly like ChatBox's `file.type.startsWith('image/')`. */
+ * chip visual exactly like ChatBox's `file.type.startsWith('image/')`.
+ * `status` tracks the per-file upload (chip spinner / error tint); the
+ * server-side UploadedFile rides along once the upload settles so the chat
+ * screen can map chips → completions `files` without a parallel lookup. */
 export interface ComposerAttachment {
   id: string;
   name: string;
@@ -67,10 +72,14 @@ export interface ComposerAttachment {
   uri?: string;
   mimeType?: string;
   size?: number;
+  /** Upload lifecycle: 'uploading' → 'uploaded' | 'error'. */
+  status?: 'uploading' | 'uploaded' | 'error';
+  /** Set once uploadChatFile resolved (status 'uploaded'). */
+  uploadedFile?: UploadedFile;
 }
 
 interface Props {
-  onSend: (text: string) => void;
+  onSend: (text: string, attachments: ComposerAttachment[]) => void;
   onStop: () => void;
   isStreaming: boolean;
   disabled?: boolean;
@@ -88,23 +97,34 @@ interface Props {
   // per-mode config (sliders sheet)
   config: ChatConfig;
   onConfigChange: (patch: Partial<ChatConfig>) => void;
-  // attach (+ sheet)
-  onAttachPick?: (source: AttachSource) => void;
-  // attachment chips (FilePreview port — R6 pipeline wires these)
+  // attach (+ sheet) — AttachSheet picks natively and hands assets up;
+  // the chat screen owns the upload pipeline + chip state.
+  onAssetsPicked?: (assets: PickedAsset[]) => void;
+  // attachment chips (FilePreview port — LIVE in Task 39-3). The screen owns
+  // the list; the composer renders it and routes removals back.
   attachments?: ComposerAttachment[];
   onRemoveAttachment?: (id: string) => void;
+  /** Imperative-handle plumbing: ref.setAttachments(list) routes here so
+   *  the screen's state stays the single owner (limit-rollback restore). */
+  onAttachmentsReplaced?: (list: ComposerAttachment[]) => void;
   placeholder?: string;
 }
 
 /** Imperative handle (limit-rollback restore, R2 §6.3 web parity): the chat
- * screen puts an UNSENT message's text back into the composer when the
- * server rejects the turn with MODEL_CONCURRENCY_LIMIT / 429 / usage-limit
- * codes. */
+ * screen puts an UNSENT message's text — AND its attachments (Task 39-3:
+ * "all the picked files got cleared... very annoying") — back into the
+ * composer when the server rejects the turn with MODEL_CONCURRENCY_LIMIT /
+ * 429 / usage-limit codes. */
 export interface ChatInputBarRef {
   /** Replace the composer text (restores an unsent message for retry). */
   setText: (text: string) => void;
   /** Focus the composer input (keyboard up, ready to re-send). */
   focus: () => void;
+  /** Replace the attachment chips (restores the unsent turn's files).
+   *  Routes through onAttachmentsReplaced — the screen stays the owner. */
+  setAttachments: (list: ComposerAttachment[]) => void;
+  /** Current chips (the props mirror — the screen's state is the truth). */
+  getAttachments: () => ComposerAttachment[];
 }
 
 /* Amplify BaseChat: TEXTAREA_MIN_HEIGHT = 32 (px) — raised to 40 on mobile for
@@ -124,9 +144,10 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
   onToggleMode,
   modeLocked = false,
   config, onConfigChange,
-  onAttachPick,
+  onAssetsPicked,
   attachments,
   onRemoveAttachment,
+  onAttachmentsReplaced,
   placeholder,
 }, ref) {
   const colorScheme = useColorScheme();
@@ -136,11 +157,15 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
   const attachSheetRef = useRef<AttachSheetRef>(null);
   const configSheetRef = useRef<ConfigSheetRef>(null);
 
-  // Imperative handle — text restore + focus for the limit-rollback flow.
+  // Imperative handle — text + attachment restore + focus for the
+  // limit-rollback flow. setAttachments routes through the prop so the
+  // screen's state (the single owner) is what actually changes.
   useImperativeHandle(ref, () => ({
     setText: (t: string) => setText(t),
     focus: () => inputRef.current?.focus(),
-  }), []);
+    setAttachments: (list: ComposerAttachment[]) => onAttachmentsReplaced?.(list),
+    getAttachments: () => attachments ?? [],
+  }), [onAttachmentsReplaced, attachments]);
 
   /* ── Theme tokens — Amplify variables.scss depth ramp mapped to the
    * app's established z.ai palette (Task-4f ruling: R12 accent canonical). */
@@ -151,23 +176,26 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
   const borderColor = isDark ? '#2a2a30' : '#e4e4e7';      // elements-borderColor
   const accentColor = '#4099ff';                           // R12 accent (4-f)
 
+  /* Send delivers text AND the attachment chips; the composer clears only
+   * its own text — the screen clears the chips AFTER the turn spec captures
+   * them (so a failed send can put both back, Task 39-3 rollback). */
   const handleSend = useCallback(() => {
     const trimmed = text.trim();
-    if (!trimmed || isStreaming || disabled) return; // SendButton disabled gate
-    onSend(trimmed);
+    const list = attachments ?? [];
+    if ((!trimmed && list.length === 0) || isStreaming || disabled) return; // SendButton disabled gate
+    onSend(trimmed, list);
     setText('');
-  }, [text, isStreaming, disabled, onSend]);
+  }, [text, attachments, isStreaming, disabled, onSend]);
 
-  const handleAttachPick = useCallback(
-    (source: AttachSource) => {
-      console.log('[chat] attach picked:', source);
-      onAttachPick?.(source);
-    },
-    [onAttachPick],
-  );
-
-  /* SendButton.client.tsx semantics: `disabled` blocks the click entirely. */
-  const canSend = text.trim().length > 0 && !isStreaming && !disabled;
+  /* SendButton.client.tsx semantics: `disabled` blocks the click entirely.
+   * Task 39-3: attachments make an otherwise-empty message sendable; an
+   * IN-FLIGHT upload blocks the send (its bytes are not on the server yet —
+   * sending would silently drop the file; web parity). 'error' chips do NOT
+   * block — the turn goes out without them (their failure already toasted). */
+  const hasUploading = !!attachments && attachments.some(a => a.status === 'uploading');
+  const canSend =
+    (text.trim().length > 0 || (!!attachments && attachments.length > 0)) &&
+    !hasUploading && !isStreaming && !disabled;
   const hasAttachments = !!attachments && attachments.length > 0;
 
   /* Shared icon-button style — Amplify: h-8 w-8 rounded-lg (32px visual);
@@ -206,7 +234,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                   paddingRight: 26,
                   backgroundColor: btnBg,
                   borderWidth: 1,
-                  borderColor,
+                  borderColor: file.status === 'error' ? '#e5484d' : borderColor,
                   borderRadius: 12,
                   shadowColor: '#000',
                   shadowOpacity: 0.2,
@@ -237,39 +265,59 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                     style={{
                       fontSize: 12,
                       fontWeight: '500',
-                      color: textColor,
+                      color: file.status === 'error' ? '#e5484d' : textColor,
                       maxWidth: 120,
                     }}
                   >
                     {file.name}
                   </Text>
-                  {typeof file.size === 'number' && (
+                  {typeof file.size === 'number' && file.size > 0 ? (
                     <Text style={{ fontSize: 10, color: mutedColor, marginTop: 1 }}>
                       {(file.size / 1024).toFixed(1)} KB
                     </Text>
-                  )}
+                  ) : file.status === 'uploading' ? (
+                    <Text style={{ fontSize: 10, color: mutedColor, marginTop: 1 }}>Uploading…</Text>
+                  ) : null}
                 </View>
-                {/* X remove — Amplify: absolute right, destructive on hover.
-                 * 24px visual + hitSlop 10 ⇒ 44pt effective. */}
-                <Pressable
-                  onPress={() => onRemoveAttachment?.(file.id)}
-                  hitSlop={10}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove attachment ${file.name}`}
-                  style={{
-                    position: 'absolute',
-                    right: 6,
-                    top: '50%' as const,
-                    marginTop: -12,
-                    width: 24,
-                    height: 24,
-                    borderRadius: 6,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <Icon name="close" size={14} color={mutedColor} />
-                </Pressable>
+                {/* Uploading → spinner (removal opens up once settled);
+                 *  otherwise X remove — Amplify: absolute right, destructive
+                 *  on hover. 24px visual + hitSlop 10 ⇒ 44pt effective. */}
+                {file.status === 'uploading' ? (
+                  <View
+                    style={{
+                      position: 'absolute',
+                      right: 6,
+                      top: '50%' as const,
+                      marginTop: -12,
+                      width: 24,
+                      height: 24,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <ActivityIndicator size="small" color={accentColor} />
+                  </View>
+                ) : (
+                  <Pressable
+                    onPress={() => onRemoveAttachment?.(file.id)}
+                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove attachment ${file.name}`}
+                    style={{
+                      position: 'absolute',
+                      right: 6,
+                      top: '50%' as const,
+                      marginTop: -12,
+                      width: 24,
+                      height: 24,
+                      borderRadius: 6,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    <Icon name="close" size={14} color={mutedColor} />
+                  </Pressable>
+                )}
               </View>
             );
           })}
@@ -471,7 +519,10 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
       </View>
 
       {/* ── Sheets — community bottom sheet (Rule 4.5 exception), 70% snap ── */}
-      <AttachSheet ref={attachSheetRef} onPick={handleAttachPick} />
+      <AttachSheet
+        ref={attachSheetRef}
+        onAssets={(assets) => onAssetsPicked?.(assets)}
+      />
       <ConfigSheet
         ref={configSheetRef}
         isAgentMode={isAgentMode}

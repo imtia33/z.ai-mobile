@@ -27,6 +27,14 @@ export async function loadCaptchaSessionToken(): Promise<string | null> {
   return cachedToken;
 }
 
+/** Round 39-2 (multi-account): drop the cached JWT so the next
+ * loadCaptchaSessionToken() re-reads storage. Called on account switch —
+ * the captcha WebViews must inject the NEW active account's token as the
+ * `token` cookie, not the previous account's cached one. */
+export function invalidateCaptchaTokenCache(): void {
+  cachedToken = undefined;
+}
+
 /** React hook: null while resolving; the (possibly null) JWT once known.
  * Components mount their WebView only AFTER the first non-undefined value so
  * the document-start cookie injection can never race the page load. */

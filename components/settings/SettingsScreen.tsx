@@ -68,6 +68,9 @@ import type { SessionUser, AuthMethod } from '@/lib/api';
 import { api } from '@/lib/api';
 import { fetchModels } from '@/lib/chat-api';
 import type { Model, ModelCapabilities, Chat } from '@/lib/types';
+import { AuthBottomSheet, type AuthBottomSheetRef, type CapturedAccountProfile } from '@/components/AuthWebView';
+import { listAccounts, saveAccount, removeAccount, type AccountProfile } from '@/lib/accounts';
+import { showToast, showErrorToast } from '@/lib/toast';
 
 // ─── Palette (Amplify variables.scss intent + app conventions, dark-first) ──
 
@@ -117,7 +120,7 @@ function palette(isDark: boolean): Palette {
 
 // ─── Tabs config (mirrors core/constants.tsx TAB_LABELS/DESCRIPTIONS/ICONS) ─
 
-export type TabId = 'profile' | 'appearance' | 'models' | 'workspace' | 'data' | 'about';
+export type TabId = 'profile' | 'accounts' | 'appearance' | 'models' | 'workspace' | 'data' | 'about';
 
 interface TabDef {
   id: TabId;
@@ -128,6 +131,7 @@ interface TabDef {
 
 const TABS: TabDef[] = [
   { id: 'profile', label: 'Profile', description: 'Session identity and sign-out', icon: 'account-circle-outline' },
+  { id: 'accounts', label: 'Accounts', description: 'Switch without re-login (39-2)', icon: 'account-multiple-outline' },
   { id: 'appearance', label: 'Appearance', description: 'Theme preference (R12 vocabulary)', icon: 'theme-light-dark' },
   { id: 'models', label: 'Models', description: 'Platform catalog + capability chips (R4)', icon: 'cube-outline' },
   { id: 'workspace', label: 'Workspace', description: 'Agent containers and quota (R8)', icon: 'server' },
@@ -778,6 +782,319 @@ function AboutPane({ t }: { t: Palette }) {
   );
 }
 
+// ─── Accounts pane (39-2 multi-account switcher) ─────────────────────────────
+// Row anatomy mirrors SettingsRow (minHeight/padding/border + press dim);
+// the sheet is the SAME AuthBottomSheet the auth screens mount (R1 flow).
+
+function AccountRow({
+  account,
+  isActive,
+  switching,
+  removeArmed,
+  onSwitchPress,
+  onRemovePress,
+  last,
+  t,
+}: {
+  account: AccountProfile;
+  isActive: boolean;
+  switching: boolean;
+  removeArmed: boolean;
+  onSwitchPress: () => void;
+  onRemovePress: () => void;
+  last: boolean;
+  t: Palette;
+}) {
+  return (
+    <Pressable
+      onPress={onSwitchPress}
+      disabled={switching}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        minHeight: 56,
+        paddingVertical: 10,
+        borderBottomWidth: last ? 0 : 1,
+        borderBottomColor: t.border,
+        opacity: pressed && !switching ? 0.55 : 1,
+      })}
+    >
+      <Avatar uri={account.avatar || undefined} name={account.name} size={38} t={t} />
+      <View style={{ flex: 1, marginLeft: 12 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+          <Text
+            numberOfLines={1}
+            style={{
+              fontSize: 15,
+              fontWeight: '600',
+              color: account.staleAt ? t.muted : t.text,
+              flexShrink: 1,
+            }}
+          >
+            {account.name || 'Account'}
+          </Text>
+          {isActive ? (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                marginLeft: 6,
+                paddingHorizontal: 6,
+                height: 18,
+                borderRadius: 6,
+                backgroundColor: t.primarySoft,
+              }}
+            >
+              <Icon name="check" size={11} color={t.primary} />
+              <Text style={{ fontSize: 10, fontWeight: '700', color: t.primary, marginLeft: 2 }}>Active</Text>
+            </View>
+          ) : null}
+        </View>
+        <Text numberOfLines={1} style={{ fontSize: 13, color: t.muted, marginTop: 2 }}>
+          {account.email || account.userId}
+        </Text>
+        {account.staleAt ? (
+          <Text numberOfLines={1} style={{ fontSize: 12, color: t.danger, marginTop: 2 }}>
+            Re-login required — tap to sign in again
+          </Text>
+        ) : isActive ? (
+          <Text numberOfLines={1} style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>
+            Sign out from Profile first to remove
+          </Text>
+        ) : null}
+      </View>
+      {switching ? (
+        <ActivityIndicator size="small" color={t.primary} style={{ marginLeft: 8 }} />
+      ) : isActive ? (
+        <Icon name="check-circle" size={22} color={t.primary} style={{ marginLeft: 8 }} />
+      ) : null}
+      {!isActive ? (
+        <Pressable
+          onPress={onRemovePress}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          style={({ pressed }) => ({
+            minWidth: 36,
+            height: 36,
+            alignItems: 'center',
+            justifyContent: 'center',
+            marginLeft: 4,
+            opacity: pressed ? 0.55 : 1,
+          })}
+        >
+          {removeArmed ? (
+            <Text style={{ fontSize: 11, fontWeight: '700', color: t.danger }}>Remove?</Text>
+          ) : (
+            <Icon name="trash-can-outline" size={18} color={t.muted} />
+          )}
+        </Pressable>
+      ) : (
+        <Icon name="lock-outline" size={16} color={t.muted} style={{ marginLeft: 10, opacity: 0.5 }} />
+      )}
+    </Pressable>
+  );
+}
+
+function AccountsPane({
+  t,
+  epoch,
+  activeUser,
+  onSwitch,
+}: {
+  t: Palette;
+  /** sessionEpoch — reload the list after any login/logout/switch. */
+  epoch: number;
+  activeUser: SessionUser | null;
+  onSwitch: (userId: string) => Promise<SessionUser | null>;
+}) {
+  const [accounts, setAccounts] = useState<AccountProfile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [switchingId, setSwitchingId] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const removeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const authRef = useRef<AuthBottomSheetRef>(null);
+
+  const reload = useCallback(async () => {
+    setLoading(true);
+    try {
+      setAccounts(await listAccounts());
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload, epoch]);
+
+  useEffect(() => {
+    return () => {
+      if (removeTimer.current) clearTimeout(removeTimer.current);
+    };
+  }, []);
+
+  const isGuestActive = !!activeUser && activeUser.role === 'guest';
+
+  const sorted = useMemo(
+    () => [...accounts].sort((a, b) => (a.lastUsedAt < b.lastUsedAt ? 1 : -1)),
+    [accounts],
+  );
+
+  const handleSwitch = async (account: AccountProfile) => {
+    if (switchingId) return;
+    if (activeUser && account.userId === activeUser.id) return;
+    setSwitchingId(account.userId);
+    try {
+      const session = await onSwitch(account.userId);
+      if (session) {
+        showToast({ variant: 'success', label: `Switched to ${session.name || account.name}` });
+      } else {
+        showToast({
+          variant: 'warning',
+          label: `Could not switch to ${account.name}`,
+          description: 'Re-login required for this account.',
+        });
+      }
+    } catch (err) {
+      showErrorToast(err, `Could not switch to ${account.name}`);
+    } finally {
+      setSwitchingId(null);
+      void reload();
+    }
+  };
+
+  // Two-tap confirm (no window.confirm on RN): first tap arms, second tap
+  // within 4 s removes. The ACTIVE account's slot is never removable —
+  // its token is the one currently powering the app (sign out first).
+  const handleRemove = (account: AccountProfile) => {
+    if (activeUser && account.userId === activeUser.id) return;
+    if (confirmRemoveId === account.userId) {
+      if (removeTimer.current) clearTimeout(removeTimer.current);
+      setConfirmRemoveId(null);
+      void (async () => {
+        try {
+          await removeAccount(account.userId);
+          showToast({ label: `Removed ${account.name || 'account'}` });
+        } catch (err) {
+          showErrorToast(err, 'Could not remove account');
+        } finally {
+          void reload();
+        }
+      })();
+    } else {
+      setConfirmRemoveId(account.userId);
+      if (removeTimer.current) clearTimeout(removeTimer.current);
+      removeTimer.current = setTimeout(() => {
+        setConfirmRemoveId((cur) => (cur === account.userId ? null : cur));
+      }, 4000);
+    }
+  };
+
+  // AuthBottomSheet capture (Add account / stale re-auth): register the
+  // exchanged account, then switch the active session to it.
+  const handleAccountCaptured = async (profile: CapturedAccountProfile, token: string) => {
+    try {
+      await saveAccount(
+        {
+          userId: profile.userId,
+          email: profile.email,
+          name: profile.name,
+          avatar: profile.avatar,
+          authMethod: 'email',
+        },
+        token,
+      );
+      const session = await onSwitch(profile.userId);
+      if (session) {
+        showToast({ variant: 'success', label: `Switched to ${session.name || profile.name}` });
+      } else {
+        showToast({
+          variant: 'warning',
+          label: 'Account added',
+          description: 'Sign-in saved, but the session could not be validated yet.',
+        });
+      }
+    } catch (err) {
+      showErrorToast(err, 'Account saved, but switching failed');
+    } finally {
+      void reload();
+    }
+  };
+
+  return (
+    <>
+      <SectionCard title="Accounts" icon="account-multiple-outline" t={t}>
+        {isGuestActive ? (
+          <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19, marginBottom: 8 }}>
+            You are browsing as a guest. Sign-ins you add below are kept on this device so you can
+            switch accounts without logging in again.
+          </Text>
+        ) : null}
+
+        {loading ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10 }}>
+            <ActivityIndicator size="small" color={t.primary} />
+            <Text style={{ fontSize: 14, color: t.muted, marginLeft: 10 }}>Loading saved accounts…</Text>
+          </View>
+        ) : sorted.length === 0 ? (
+          <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19, paddingVertical: 4 }}>
+            No saved accounts yet. Use “Add account” below — the sign-in is stored on this device
+            and switching is instant.
+          </Text>
+        ) : (
+          sorted.map((account, i) => (
+            <AccountRow
+              key={account.userId}
+              account={account}
+              isActive={!!activeUser && account.userId === activeUser.id}
+              switching={switchingId === account.userId}
+              removeArmed={confirmRemoveId === account.userId}
+              onSwitchPress={() => {
+                if (switchingId) return;
+                if (activeUser && account.userId === activeUser.id) return;
+                if (account.staleAt) {
+                  // Dead token → re-auth via the z.ai sign-in sheet; the
+                  // capture handler upserts (clearing staleness) + switches.
+                  authRef.current?.present();
+                  return;
+                }
+                void handleSwitch(account);
+              }}
+              onRemovePress={() => handleRemove(account)}
+              last={false}
+              t={t}
+            />
+          ))
+        )}
+
+        <SettingsRow
+          label="Add account"
+          description="Opens the z.ai sign-in sheet — the new account is saved on this device."
+          last
+          onPress={() => authRef.current?.present()}
+          control={<Icon name="plus-circle-outline" size={22} color={t.primary} />}
+          t={t}
+        />
+      </SectionCard>
+
+      <SectionCard title="How switching works" icon="information-outline" t={t}>
+        <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
+          Each account's session token is stored securely on this device. Switching rewrites the
+          active token — no password re-entry, and the other account stays signed in on the server.
+          Removing an account only forgets it here; it does not sign that account out of z.ai.
+        </Text>
+      </SectionCard>
+
+      <AuthBottomSheet
+        ref={authRef}
+        onClose={() => {
+          void reload();
+        }}
+        onAccountCaptured={(profile, token) => void handleAccountCaptured(profile, token)}
+      />
+    </>
+  );
+}
+
 // ─── Screen (ControlPanel anatomy: header + tabs list + content pane) ────────
 
 interface SettingsScreenProps {
@@ -787,7 +1104,7 @@ interface SettingsScreenProps {
 
 export function SettingsScreen({ onClose }: SettingsScreenProps) {
   const router = useRouter();
-  const { user, authMethod, isApiKey, signOut } = useSession();
+  const { user, authMethod, isApiKey, signOut, sessionEpoch, switchAccount } = useSession();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
   const t = useMemo(() => palette(isDark), [isDark]);
@@ -802,6 +1119,8 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
     switch (activeTab) {
       case 'profile':
         return <ProfilePane t={t} user={user} authMethod={authMethod} onSignOut={signOut} />;
+      case 'accounts':
+        return <AccountsPane t={t} epoch={sessionEpoch} activeUser={user} onSwitch={switchAccount} />;
       case 'appearance':
         return <AppearancePane t={t} />;
       case 'models':
