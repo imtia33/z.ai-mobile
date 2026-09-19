@@ -52,12 +52,11 @@ import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
 import { createChat, streamChatCompletion, updateChat, fetchChat, fetchChatMessages, fetchModels, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
 import { createBlockAccumulator, type BlockAccumulator } from '@/lib/blocks';
-import { emitResponseComplete } from '@/lib/completion-signal';
 import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
 // Task 29-c (open-freeze): warms the Shiki highlighter singleton on open —
 // the export existed for this purpose but had zero callers (dead until now).
 import { preloadHighlighter } from '@/lib/highlight';
-import { showErrorToast, showToast } from '@/lib/toast';
+import { showErrorToast, showToast, showLoadingToast } from '@/lib/toast';
 import { uuidv4 } from '@/lib/uuid';
 import { DEFAULT_CONFIG, type ChatConfig } from '@/components/chat/ConfigSheet';
 import type { ComposerAttachment } from '@/components/chat/ChatInputBar';
@@ -1123,25 +1122,6 @@ export default function ChatScreen() {
             m.id === spec.assistantId ? { ...m, done: true } : m
           ));
           setIsStreaming(false);
-          // Round 37 (user: "is there any way to know when agent has
-          // completed the response? so that I can use my mobile app to
-          // notify the user"): the turn settled — fire the completion signal
-          // (background vibration + subscriber event for the notification
-          // layer; see lib/completion-signal.ts).
-          const settled = messagesRef.current.find(m => m.id === spec.assistantId);
-          const settledText = settled
-            ? (settled.content
-              || (settled.content_blocks ?? [])
-                .filter(b => b.type === 'text')
-                .map(b => String(b.content ?? ''))
-                .join(' '))
-            : '';
-          emitResponseComplete({
-            messageId: spec.assistantId,
-            chatId: spec.activeChatId,
-            chatTitle: titleRef.current || undefined,
-            preview: settledText.replace(/\s+/g, ' ').trim().slice(0, 120) || undefined,
-          });
         },
         // R2 §6.3: FRONTEND_CAPTCHA_REQUIRED (also CAPTCHA_VERIFICATION_FAILED
         // / CAPTCHA_UNAVAILABLE on a rejected token) → park the turn, open the
@@ -1577,6 +1557,27 @@ export default function ChatScreen() {
     }
     setAttachments(prev => [...prev, ...pending.map(p => p.chip)]);
 
+    // Loading-variant toast (heroui example, lib/toast.tsx): ONE persistent
+    // pill for the whole batch — Spinner + "Uploading N files…" while any
+    // upload is in flight, then it morphs to the green check (all ok) or the
+    // danger icon (partial/full failure) and auto-hides. Per-file failures
+    // still toast individually below.
+    const batchToast = showLoadingToast({
+      label: `Uploading ${pending.length} ${pending.length === 1 ? 'file' : 'files'}…`,
+      successLabel: pending.length === 1 ? 'File uploaded' : 'Files uploaded',
+      errorLabel: 'Upload failed',
+    });
+    let settledCount = 0;
+    let failedCount = 0;
+    const settleBatchUpload = (failed: boolean) => {
+      settledCount += 1;
+      if (failed) failedCount += 1;
+      if (settledCount < pending.length) return;
+      if (failedCount === 0) batchToast.succeed();
+      else if (failedCount === pending.length) batchToast.fail();
+      else batchToast.fail(`${failedCount} of ${pending.length} uploads failed`);
+    };
+
     // x-chat-id links uploads to the ACTIVE chat (R6 §1 #1); a fresh chat
     // has none yet — the files are then only referenced by the message.
     const chatIdAtPick = chatIdRef.current ?? undefined;
@@ -1596,12 +1597,14 @@ export default function ChatScreen() {
                 : a,
             ),
           );
+          settleBatchUpload(false);
           console.log('[chat] file uploaded:', chip.name, '→', uploaded.id);
         } catch (e) {
           console.warn('[chat] file upload failed:', chip.name, e);
           setAttachments(prev =>
             prev.map(a => (a.id === chip.id ? { ...a, status: 'error' as const } : a)),
           );
+          settleBatchUpload(true);
           showErrorToast(e, `Upload failed: ${chip.name}`);
         }
       })();

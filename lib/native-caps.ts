@@ -2,7 +2,7 @@
  * Lazy native-module caps — R6 file pipeline (Task 39-3).
  *
  * The CURRENT dev build predates the R6 native packages: expo-image-picker,
- * expo-document-picker, expo-file-system and expo-notifications were added to
+ * expo-document-picker and expo-file-system were added to
  * package.json in the same round, but the Android binary on the device was
  * built BEFORE them (no autolinked native modules). The JS side of those
  * packages still ships in the bundle, so importing may succeed while every

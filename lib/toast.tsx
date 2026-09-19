@@ -34,6 +34,16 @@
  *   showErrorToast(error);                    // danger toast, "Something went wrong"
  *   showErrorToast(error, 'Failed to send');  // danger toast, custom title
  *
+ * LOADING VARIANT (heroui-native example — components/toast/loading-toast.tsx):
+ * the example's "loading toast" is a compact persistent pill that shows a
+ * Spinner + muted title while work runs, then morphs into a green check +
+ * success title (or danger on failure) and auto-hides. `showLoadingToast`
+ * reproduces that variant end-to-end and returns a handle:
+ *
+ *   const t = showLoadingToast({ label: 'Uploading 2 files…' });
+ *   await uploads;
+ *   t.succeed('Files uploaded');   // or t.fail('Upload failed')
+ *
  * VERIFIED API (heroui-native@1.0.9 —
  *   node_modules/heroui-native/lib/typescript/src/providers/toast/types.d.ts
  *   node_modules/heroui-native/lib/typescript/src/components/toast/toast.base-types.d.ts
@@ -53,14 +63,18 @@
  * per the standing directive to never override HeroUI rounding.
  */
 
-import { useEffect } from 'react';
-import type { ReactNode } from 'react';
-import { useToast } from 'heroui-native';
+import { useEffect, useState } from 'react';
+import type { ReactNode, ReactElement } from 'react';
+import { View } from 'react-native';
+import { useToast, Toast, Spinner, useThemeColor } from 'heroui-native';
 import type {
   ToastPlacement,
   ToastRootAnimation,
   ToastVariant,
+  ToastComponentProps,
 } from 'heroui-native';
+import { LinearTransition } from 'react-native-reanimated';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 export type { ToastPlacement, ToastRootAnimation, ToastVariant };
 
@@ -98,6 +112,8 @@ export interface ToastInputConfig {
   onActionPress?: (helpers: ToastActionHelpers) => void;
   /** Optional leading icon element. */
   icon?: ReactNode;
+  /** Custom toast component (heroui usage pattern 1 — e.g. the loading pill). */
+  component?: (props: ToastComponentProps) => ReactElement;
   onShow?: () => void;
   onHide?: () => void;
 }
@@ -216,6 +232,190 @@ export function showErrorToast(error: unknown, title?: string): void {
     label: title ?? 'Something went wrong',
     ...(description !== undefined ? { description } : {}),
   });
+}
+
+// ─── Loading toast variant (heroui example: loading-toast.tsx) ──────────────
+
+/** Lifecycle phase of a loading toast pill. */
+type LoadingToastPhase = 'loading' | 'success' | 'error';
+
+interface LoadingToastState {
+  phase: LoadingToastPhase;
+  label?: string;
+}
+
+/** External store so the rendered pill re-renders when the handle settles
+ *  (mirrors the example's useSharedState — the toast component and the
+ *  caller live in different trees). */
+type LoadingToastListener = (state: LoadingToastState) => void;
+
+/** Handle returned by showLoadingToast — settle the pill when work finishes. */
+export interface LoadingToastHandle {
+  /** Morph to the green check + success label, auto-hide shortly after. */
+  succeed: (label?: string) => void;
+  /** Morph to the red icon + error label, auto-hide shortly after. */
+  fail: (label?: string) => void;
+  /** Unique id of this toast (also returned by toast.show). */
+  id: string;
+}
+
+let loadingToastCounter = 0;
+
+/**
+ * The example's LoadingToast pill, parameterized by our external store:
+ * compact rounded-full card, 28px circle holding a Spinner (loading) / check
+ * (success) / alert icon (error), one muted→success/danger title. Width and
+ * title color animate via LinearTransition (the example's spring layout).
+ */
+function createLoadingToastComponent(store: {
+  getState: () => LoadingToastState;
+  subscribe: (fn: LoadingToastListener) => () => void;
+  labels: { success: string; error: string };
+}) {
+  return function LoadingToastPill(props: ToastComponentProps) {
+    const [state, setState] = useState<LoadingToastState>(store.getState);
+    useEffect(() => store.subscribe(setState), [store]);
+
+    const themeColorMuted = useThemeColor('muted');
+    const themeColorSuccess = useThemeColor('success');
+    const themeColorDanger = useThemeColor('danger');
+
+    const isLoading = state.phase === 'loading';
+    const isSuccess = state.phase === 'success';
+    const label =
+      state.label ??
+      (isLoading
+        ? undefined
+        : isSuccess
+          ? store.labels.success
+          : store.labels.error);
+
+    return (
+      <Toast
+        // @ts-ignore -- layout prop exists on the example's usage (linear
+        // layout animation for the pill's size morph); types omit it.
+        layout={LinearTransition.springify().mass(2)}
+        className="mx-auto flex-row gap-3 rounded-full p-2 self-center"
+        isSwipeable={false}
+        {...props}
+      >
+        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View
+            style={{
+              width: 28,
+              height: 28,
+              borderRadius: 14,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: isLoading
+                ? 'rgba(128,128,128,0.12)'
+                : isSuccess
+                  ? 'rgba(34,197,94,0.14)'
+                  : 'rgba(239,68,68,0.14)',
+            }}
+          >
+            {isLoading ? (
+              <Spinner size="sm" color={themeColorMuted} />
+            ) : (
+              <Icon
+                name={isSuccess ? 'check' : 'alert-circle-outline'}
+                size={17}
+                color={isSuccess ? themeColorSuccess : themeColorDanger}
+              />
+            )}
+          </View>
+          <Toast.Title
+            className={isLoading ? 'text-sm text-muted/75' : 'text-sm'}
+            style={{
+              fontSize: 13,
+              fontWeight: '500',
+              color: isLoading
+                ? themeColorMuted
+                : isSuccess
+                  ? themeColorSuccess
+                  : themeColorDanger,
+            }}
+            maxFontSizeMultiplier={1.2}
+            numberOfLines={1}
+          >
+            {label ?? (isLoading ? 'Working…' : '')}
+          </Toast.Title>
+        </View>
+      </Toast>
+    );
+  };
+}
+
+/**
+ * Show the example's loading-variant toast: a PERSISTENT compact pill that
+ * tracks an in-flight operation and morphs to success/error when it settles.
+ *
+ *   const t = showLoadingToast({ label: 'Uploading 3 files…' });
+ *   try { await uploads; t.succeed('Files uploaded'); }
+ *   catch { t.fail(); }
+ *
+ * `successLabel`/`errorLabel` set the settled defaults (per-succeed/fail
+ * labels override once). Queues safely when <ToastHost /> is not mounted.
+ */
+export function showLoadingToast(config: {
+  /** In-flight label, e.g. "Uploading 2 files…". */
+  label: string;
+  /** Settled label on succeed (default "Done"). */
+  successLabel?: string;
+  /** Settled label on fail (default "Failed"). */
+  errorLabel?: string;
+}): LoadingToastHandle {
+  const id = `loading-toast-${++loadingToastCounter}-${Date.now()}`;
+  const labels = {
+    success: config.successLabel ?? 'Done',
+    error: config.errorLabel ?? 'Failed',
+  };
+
+  let state: LoadingToastState = { phase: 'loading', label: config.label };
+  const listeners = new Set<LoadingToastListener>();
+  const store = {
+    getState: () => state,
+    subscribe: (fn: LoadingToastListener) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  };
+
+  const settle = (next: LoadingToastState, hideAfterMs: number) => {
+    state = next;
+    for (const fn of listeners) {
+      try {
+        fn(state);
+      } catch {
+        // a broken pill re-render must never break the caller's flow
+      }
+    }
+    setTimeout(() => {
+      try {
+        bridgeHide?.(id);
+      } catch {
+        // already gone — nothing to do
+      }
+    }, hideAfterMs);
+  };
+
+  // NOTE (verified types): ToastShowOptionsWithComponent accepts ONLY
+  // { id, component, duration, onShow, onHide } — placement/label belong to
+  // the default-toast config and are type-illegal beside `component`.
+  // The example passes exactly { id, duration: 'persistent', component }.
+  showToast({
+    id,
+    duration: 'persistent',
+    component: createLoadingToastComponent({ ...store, labels }),
+  });
+
+  return {
+    id,
+    succeed: (label?: string) => settle({ phase: 'success', label }, 900),
+    fail: (label?: string) => settle({ phase: 'error', label }, 1600),
+  };
 }
 
 /**

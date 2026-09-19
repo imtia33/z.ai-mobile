@@ -13,7 +13,8 @@
  *   - styles/variables.scss         → #0d9fff primary, #E5E5E5/#333333 borders, depth surfaces.
  *
  * MOUNTING (user directive, round 8): the /settings route is gone — this
- * screen now mounts inside SettingsSheet, a 70% HeroUI/@expo/ui bottom sheet
+ * screen now mounts inside SettingsSheet, a two-detent (60%/92%)
+ * HeroUI-styled @expo/ui bottom sheet
  * presented from the chat screen (opened via the header user popup's
  * Settings item). Pass `onClose` to re-target the header's back button at
  * sheet dismissal; without it the screen behaves as before (router.back()).
@@ -655,8 +656,8 @@ function DataPane({ t }: { t: Palette }) {
       const chats = await api.request<Chat[]>('/api/v1/chats/all/archived', { auth: true });
       const count = Array.isArray(chats) ? chats.length : 0;
       const filename = `archived-chat-export-${Date.now()}.json`;
-      // TODO(6-f): writing the file to disk needs expo-file-system / expo-sharing,
-      // which are not installed (no-new-packages rule). The fetch + filename above
+      // TODO(6-f): writing the file to disk needs a storage/share capability
+      // (not installed — no-new-packages rule). The fetch + filename above
       // match R3 §5.1 exactly; the blob save lands with the R6 file pipeline.
       Alert.alert(
         'Export ready',
@@ -1265,10 +1266,14 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
   );
 }
 
-// ─── Settings sheet (user directive: settings opens as a 70% bottom sheet) ──
+// ─── Settings sheet (user directive: settings opens as a bottom sheet) ─────
 // Same mounting pattern as ConfigSheet/AttachSheet (Rule 4.5): @expo/ui
-// community BottomSheetModal at a 70% snap point, ref exposes the
-// BottomSheetMethods surface, themed background, pan-down to close.
+// community BottomSheetModal, ref exposes the BottomSheetMethods surface,
+// themed background, pan-down to close.
+// DESIGN (heroui-native example ideology): two detents (60% / 92%) instead
+// of a single fixed 70% — the sheet opens at a comfortable height and the
+// user can pull it near full-screen for the deep panes (Accounts, Models).
+// Over-drag is disabled so the top detent feels like a capped screen.
 
 export type SettingsSheetRef = BottomSheetMethods;
 
@@ -1291,7 +1296,9 @@ export const SettingsSheet = forwardRef<SettingsSheetRef>(function SettingsSheet
   return (
     <BottomSheetModal
       ref={sheetRef}
-      snapPoints={['70%']}
+      snapPoints={['60%', '92%']}
+      enableDynamicSizing={false}
+      enableOverDrag={false}
       enablePanDownToClose={true}
       backgroundStyle={{ backgroundColor: isDark ? '#0a0a0c' : '#fff' }}
     >

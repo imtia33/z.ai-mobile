@@ -172,7 +172,9 @@ export const CaptchaBottomSheet = forwardRef<
   return (
     <BottomSheetModal
       ref={sheetRef}
-      snapPoints={['60%']}
+      snapPoints={[480]}
+      enableDynamicSizing={false}
+      enableOverDrag={false}
       enablePanDownToClose={true}
       onClose={() => onClose(null)}
       backgroundStyle={{ backgroundColor: isDark ? '#1a1a1f' : '#fff' }}

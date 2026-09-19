@@ -21,10 +21,15 @@
  *                        quick-chat vs insight, format) — mirrors
  *                        `GET /api/v1/scene-cfg` options.{modes,styles,formats}.
  *
- * Per Rule 4.5: @expo/ui community BottomSheet, 70% snap (user directive).
+ * Per Rule 4.5: @expo/ui community BottomSheet, NEVER HeroUI.
+ * DESIGN (heroui-native example ideology, rebuilt on @expo/ui): follows the
+ * example's "scrollable with snap points" sheet — two detents (45% / 85%)
+ * instead of one fixed 70% wall, a header row with Title + close button, a
+ * hairline separator, then the scrollable body. Over-drag is disabled so the
+ * top detent behaves like the example's capped scroll sheet.
  */
 import React, { useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
-import { View, Text, ScrollView, useColorScheme } from 'react-native';
+import { View, Text, ScrollView, Pressable, useColorScheme } from 'react-native';
 import {
   BottomSheetModal,
   BottomSheetView,
@@ -211,14 +216,27 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
     return (
       <BottomSheetModal
         ref={sheetRef}
-        snapPoints={['70%']}
+        snapPoints={['45%', '85%']}
+        enableDynamicSizing={false}
+        enableOverDrag={false}
         enablePanDownToClose={true}
         backgroundStyle={{ backgroundColor: isDark ? '#0a0a0c' : '#fff' }}
       >
         <BottomSheetView style={{ flex: 1 }}>
-          <View style={{ paddingHorizontal: 16, paddingBottom: 10, gap: 12 }}>
-            <View>
-              <Text style={{ fontSize: 16, fontWeight: '700', color: textColor }}>
+          {/* Header — HeroUI scrollable-sheet anatomy: Title + Close on one
+              row, hairline separator, scrollable body below. */}
+          <View
+            style={{
+              paddingHorizontal: 16,
+              paddingTop: 4,
+              paddingBottom: 12,
+              flexDirection: 'row',
+              alignItems: 'flex-start',
+              gap: 12,
+            }}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 17, fontWeight: '700', color: textColor }}>
                 {isAgentMode ? 'Agent Mode Settings' : 'Chat Mode Settings'}
               </Text>
               <Text style={{ fontSize: 12, color: mutedColor, marginTop: 2 }}>
@@ -227,10 +245,39 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                   : 'Reasoning, thinking and web search (R2 contract)'}
               </Text>
             </View>
+            <Pressable
+              onPress={() => sheetRef.current?.close()}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityRole="button"
+              accessibilityLabel="Close settings"
+              style={({ pressed }) => ({
+                width: 30,
+                height: 30,
+                borderRadius: 15,
+                alignItems: 'center',
+                justifyContent: 'center',
+                backgroundColor: isDark ? '#24242c' : '#f0f0f2',
+                opacity: pressed ? 0.6 : 1,
+              })}
+            >
+              <Icon name="close" size={17} color={mutedColor} />
+            </Pressable>
+          </View>
+          <View
+            style={{
+              height: 1,
+              backgroundColor: isDark ? '#232329' : '#ececf0',
+            }}
+          />
 
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 14, paddingBottom: 40 }}
+            showsVerticalScrollIndicator={false}
+          >
             {/* Mode banner — ChatModeToggle anatomy. Display-only: the
                 chat↔agent switch itself is the composer toggle (index.tsx). */}
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 14 }}>
               <ModePill active={!isAgentMode} icon="chat-processing-outline" isDark={isDark} />
               <ModePill active={isAgentMode} icon="robot-outline" isDark={isDark} />
               <View style={{ flex: 1 }}>
@@ -242,9 +289,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                 </Text>
               </View>
             </View>
-          </View>
 
-          <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32 }}>
             {!isAgentMode ? (
               <>
                 {/* ── Chat mode: thinking + reasoning [R2 §2] ── */}

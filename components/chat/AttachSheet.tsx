@@ -12,8 +12,15 @@
  * Picked assets flow up via onAssets (PickedAsset[]) — the chat screen owns
  * chips + upload state.
  *
- * Per Rule 4.5: @expo/ui community BottomSheet, 70% snap point (user
- * directive: sheets open at 70%, not full height).
+ * Per Rule 4.5: @expo/ui community BottomSheet, NEVER HeroUI.
+ * DESIGN (heroui-native example ideology, rebuilt on @expo/ui): the old
+ * build pinned snapPoints={['70%']} so even three rows opened a 70%-tall
+ * wall. The HeroUI example's "basic bottom sheet" hugs its content instead
+ * — no snapPoints → enableDynamicSizing (fitToContents) measures the view
+ * and the sheet opens exactly as tall as the menu. Visual anatomy follows
+ * the example's grouped list: title + description header, one rounded
+ * bordered card, hairline-separated rows, 44px rounded icon tiles,
+ * generous bottom padding.
  */
 import React, { useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
 import { View, Text, Pressable, useColorScheme } from 'react-native';
@@ -62,8 +69,8 @@ export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onAssets }, ref)
 
   const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
   const mutedColor = isDark ? '#9aa' : '#666';
-  const rowBg = isDark ? '#161619' : '#f4f4f5';
-  const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
+  const cardBg = isDark ? '#141418' : '#f8f8fa';
+  const separatorColor = isDark ? '#232329' : '#ececf0';
 
   useImperativeHandle(ref, () => ({
     present: () => sheetRef.current?.present(),
@@ -166,53 +173,81 @@ export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onAssets }, ref)
   return (
     <BottomSheetModal
       ref={sheetRef}
-      snapPoints={['70%']}
       enablePanDownToClose={true}
       backgroundStyle={{ backgroundColor: isDark ? '#0a0a0c' : '#fff' }}
     >
-      <BottomSheetView style={{ flex: 1, paddingHorizontal: 16 }}>
-        <View style={{ paddingBottom: 12 }}>
-          <Text style={{ fontSize: 16, fontWeight: '700', color: textColor }}>Add to chat</Text>
-          <Text style={{ fontSize: 12, color: mutedColor, marginTop: 2 }}>
+      <BottomSheetView style={{ width: '100%', paddingHorizontal: 16, paddingBottom: 28, paddingTop: 4 }}>
+        {/* Header — HeroUI BottomSheet.Title/Description anatomy */}
+        <View style={{ marginBottom: 14 }}>
+          <Text style={{ fontSize: 17, fontWeight: '700', color: textColor }}>
+            Add to chat
+          </Text>
+          <Text style={{ fontSize: 13, color: mutedColor, marginTop: 3 }}>
             Attach content to your message
           </Text>
         </View>
 
-        {OPTIONS.map((opt) => (
-          <Pressable
-            key={opt.id}
-            onPress={() => handlePick(opt.id)}
-            style={({ pressed }) => ({
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 14,
-              padding: 14,
-              borderRadius: 14,
-              borderWidth: 1,
-              borderColor,
-              backgroundColor: rowBg,
-              opacity: pressed ? 0.7 : 1,
-              marginBottom: 10,
-            })}
-            accessibilityRole="button"
-            accessibilityLabel={opt.label}
-          >
-            <View style={{
-              width: 40, height: 40, borderRadius: 12,
-              backgroundColor: 'rgba(64, 153, 255, 0.12)',
-              alignItems: 'center', justifyContent: 'center',
-            }}>
-              <Icon name={opt.icon} size={20} color="#4099ff" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 15, fontWeight: '600', color: textColor }}>{opt.label}</Text>
-              <Text style={{ fontSize: 12, color: mutedColor, marginTop: 1 }}>{opt.description}</Text>
-            </View>
-            <Icon name="chevron-right" size={18} color={mutedColor} />
-          </Pressable>
-        ))}
+        {/* Grouped menu card — one rounded container, hairline-separated rows
+            (the example's menu-in-sheet look, rebuilt with raw RN views) */}
+        <View
+          style={{
+            borderRadius: 20,
+            borderWidth: 1,
+            borderColor: separatorColor,
+            backgroundColor: cardBg,
+            overflow: 'hidden',
+          }}
+        >
+          {OPTIONS.map((opt, index) => (
+            <React.Fragment key={opt.id}>
+              {index > 0 && (
+                <View
+                  style={{
+                    height: 1,
+                    backgroundColor: separatorColor,
+                    marginStart: 72,
+                  }}
+                />
+              )}
+              <Pressable
+                onPress={() => handlePick(opt.id)}
+                style={({ pressed }) => ({
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 14,
+                  padding: 14,
+                  opacity: pressed ? 0.55 : 1,
+                })}
+                accessibilityRole="button"
+                accessibilityLabel={opt.label}
+              >
+                <View
+                  style={{
+                    width: 44,
+                    height: 44,
+                    borderRadius: 22,
+                    backgroundColor: 'rgba(13, 159, 255, 0.12)',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Icon name={opt.icon} size={21} color="#0d9fff" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 15, fontWeight: '600', color: textColor }}>
+                    {opt.label}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: mutedColor, marginTop: 1 }}>
+                    {opt.description}
+                  </Text>
+                </View>
+                <Icon name="chevron-right" size={18} color={mutedColor} />
+              </Pressable>
+            </React.Fragment>
+          ))}
+        </View>
 
-        <Text style={{ fontSize: 11, color: mutedColor, textAlign: 'center', marginTop: 6 }}>
+        <Text style={{ fontSize: 11, color: mutedColor, textAlign: 'center', marginTop: 12, paddingHorizontal: 8 }}>
           Images & documents upload to your z.ai account · max 25 MB per file
         </Text>
       </BottomSheetView>

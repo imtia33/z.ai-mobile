@@ -321,7 +321,9 @@ export const AuthBottomSheet = forwardRef<
   return (
     <BottomSheetModal
       ref={sheetRef}
-      snapPoints={['70%']}
+      snapPoints={['85%', '95%']}
+      enableDynamicSizing={false}
+      enableOverDrag={false}
       enablePanDownToClose={true}
       onClose={() => {
         debugLog('Bottom sheet onClose event');

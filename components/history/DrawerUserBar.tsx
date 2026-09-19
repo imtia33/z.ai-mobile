@@ -11,6 +11,14 @@
  * renders its popup IN-TREE (an absolute panel inside the same Modal
  * window) — guaranteed above the drawer on both platforms.
  *
+ * DESIGN (heroui-native Menu example, rebuilt in-tree for the portal
+ * constraint above): the popup mirrors the example's user-menu anatomy —
+ * an avatar + name + email header block, a hairline separator, then menu
+ * rows (muted leading icon + title, ≥44pt touch target) with the danger
+ * variant for Sign out. The old popup was a bare two-row strip with no
+ * identity block, hairlines, or sectioning — it read as a generic context
+ * menu rather than an account menu.
+ *
  * Same two items as the old header popup:
  *   - Settings (cog-outline) → onOpenSettings() — the screen closes the
  *     drawer, then presents the settings sheet above the base screen.
@@ -46,13 +54,15 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
 
   const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
   const mutedColor = isDark ? '#9aa' : '#666';
-  const surfaceColor = isDark ? '#1a1a1f' : '#f4f4f5';
+  const surfaceColor = isDark ? '#1a1a1f' : '#ffffff';
   const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
-  const rowBg = isDark ? '#161619' : '#f4f4f5';
+  const separatorColor = isDark ? '#26262c' : '#ececf0';
+  const dangerSoftBg = isDark ? 'rgba(239,68,68,0.12)' : 'rgba(239,68,68,0.08)';
   const dangerColor = '#ef4444';
   const accentColor = '#0d9fff';
 
   const displayName = user?.name && user.name.trim().length > 0 ? user.name : 'Account';
+  const subtitle = user?.email && user.email.trim().length > 0 ? user.email : 'z.ai account';
 
   const closeMenu = useCallback(() => {
     setMenuOpen(false);
@@ -87,33 +97,87 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
   const avatarUri = user?.profile_image_url;
   const isHttpAvatar = !!avatarUri && /^https?:\/\//.test(avatarUri);
 
-  const avatar = isHttpAvatar ? (
-    <Image
-      source={{ uri: avatarUri }}
-      alt={`${displayName} avatar`}
-      style={{ width: 28, height: 28, borderRadius: 14 }}
-    />
-  ) : (
-    <View
-      style={{
-        width: 28,
-        height: 28,
-        borderRadius: 14,
-        backgroundColor: isDark ? 'rgba(13,159,255,0.15)' : 'rgba(13,159,255,0.12)',
-        borderWidth: 1,
-        borderColor: isDark ? 'rgba(13,159,255,0.4)' : 'rgba(13,159,255,0.35)',
+  const renderAvatar = (size: number) =>
+    isHttpAvatar ? (
+      <Image
+        source={{ uri: avatarUri }}
+        alt={`${displayName} avatar`}
+        style={{ width: size, height: size, borderRadius: size / 2 }}
+      />
+    ) : (
+      <View
+        style={{
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: isDark ? 'rgba(13,159,255,0.15)' : 'rgba(13,159,255,0.12)',
+          borderWidth: 1,
+          borderColor: isDark ? 'rgba(13,159,255,0.4)' : 'rgba(13,159,255,0.35)',
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <Icon name="account-circle-outline" size={size * 0.68} color={accentColor} />
+      </View>
+    );
+
+  /** HeroUI Menu.Item anatomy: muted leading icon + title, ≥44pt row. */
+  const MenuItem = ({
+    icon,
+    label,
+    danger = false,
+    onPress,
+    disabled = false,
+  }: {
+    icon: string;
+    label: string;
+    danger?: boolean;
+    onPress: () => void;
+    disabled?: boolean;
+  }) => (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'center',
-      }}
+        gap: 12,
+        minHeight: 44,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        opacity: disabled ? 0.5 : pressed ? 0.55 : 1,
+      })}
     >
-      <Icon name="account-circle-outline" size={19} color={accentColor} />
-    </View>
+      <View
+        style={{
+          width: 30,
+          height: 30,
+          borderRadius: 15,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: danger ? dangerSoftBg : isDark ? '#24242c' : '#f0f0f2',
+        }}
+      >
+        <Icon name={icon} size={16} color={danger ? dangerColor : mutedColor} />
+      </View>
+      <Text
+        style={{
+          fontSize: 14,
+          fontWeight: '500',
+          color: danger ? dangerColor : textColor,
+        }}
+      >
+        {label}
+      </Text>
+    </Pressable>
   );
 
   return (
     <View style={{ position: 'relative' }}>
       {/* Popup panel — IN-TREE (absolute inside the drawer Modal's window):
-          either the menu (Settings / Sign out) or the sign-out confirm. */}
+          either the account menu or the sign-out confirm. */}
       {menuOpen && (
         <View
           style={{
@@ -126,8 +190,8 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
             backgroundColor: surfaceColor,
             borderWidth: 1,
             borderColor,
-            borderRadius: 14,
-            paddingVertical: 6,
+            borderRadius: 18,
+            overflow: 'hidden',
             shadowColor: '#000',
             shadowOpacity: 0.35,
             shadowRadius: 14,
@@ -136,14 +200,14 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
         >
           {confirming ? (
             <>
+              {/* Confirm state — same card, HeroUI alert-style content */}
               <Text
                 style={{
                   fontSize: 15,
                   fontWeight: '600',
                   color: textColor,
-                  paddingHorizontal: 14,
-                  paddingTop: 8,
-                  paddingBottom: 2,
+                  paddingHorizontal: 16,
+                  paddingTop: 14,
                 }}
               >
                 Sign out
@@ -153,24 +217,27 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
                   fontSize: 13,
                   lineHeight: 18,
                   color: mutedColor,
-                  paddingHorizontal: 14,
-                  paddingBottom: 8,
+                  paddingHorizontal: 16,
+                  paddingTop: 4,
+                  paddingBottom: 14,
                 }}
               >
                 Clear the stored session on this device? A guest session is re-minted automatically on next boot.
               </Text>
-              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, paddingHorizontal: 10, paddingBottom: 6 }}>
+              <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 12, paddingBottom: 12 }}>
                 <Pressable
                   onPress={closeMenu}
                   accessibilityRole="button"
                   accessibilityLabel="Cancel sign out"
                   style={({ pressed }) => ({
+                    flex: 1,
                     minHeight: 40,
-                    paddingHorizontal: 16,
-                    borderRadius: 10,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor,
                     alignItems: 'center',
                     justifyContent: 'center',
-                    backgroundColor: rowBg,
+                    backgroundColor: isDark ? '#24242c' : '#f4f4f5',
                     opacity: pressed ? 0.7 : 1,
                   })}
                 >
@@ -182,9 +249,9 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
                   accessibilityRole="button"
                   accessibilityLabel="Confirm sign out"
                   style={({ pressed }) => ({
+                    flex: 1,
                     minHeight: 40,
-                    paddingHorizontal: 16,
-                    borderRadius: 10,
+                    borderRadius: 12,
                     alignItems: 'center',
                     justifyContent: 'center',
                     backgroundColor: dangerColor,
@@ -199,43 +266,43 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
             </>
           ) : (
             <>
-              {/* Item 1 — Settings */}
-              <Pressable
-                onPress={handleSettingsPress}
-                style={({ pressed }) => ({
+              {/* Identity block — the example's user-menu header
+                  (Avatar + name + email), then a hairline, then items. */}
+              <View
+                style={{
                   flexDirection: 'row',
                   alignItems: 'center',
-                  minHeight: 44,
+                  gap: 12,
                   paddingHorizontal: 14,
-                  opacity: pressed ? 0.6 : 1,
-                })}
-                accessibilityRole="button"
-                accessibilityLabel="Settings"
+                  paddingTop: 14,
+                  paddingBottom: 12,
+                }}
               >
-                <Icon name="cog-outline" size={18} color={textColor} />
-                <Text style={{ fontSize: 14, fontWeight: '500', color: textColor, marginLeft: 10 }}>
-                  Settings
-                </Text>
-              </Pressable>
-              {/* Item 2 — Sign out */}
-              <Pressable
-                onPress={handleSignOutPress}
-                style={({ pressed }) => ({
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  minHeight: 44,
-                  paddingHorizontal: 14,
-                  paddingBottom: 4,
-                  opacity: pressed ? 0.6 : 1,
-                })}
-                accessibilityRole="button"
-                accessibilityLabel="Sign out"
-              >
-                <Icon name="logout" size={18} color={dangerColor} />
-                <Text style={{ fontSize: 14, fontWeight: '500', color: dangerColor, marginLeft: 10 }}>
-                  Sign out
-                </Text>
-              </Pressable>
+                {renderAvatar(40)}
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text
+                    numberOfLines={1}
+                    style={{ fontSize: 15, fontWeight: '600', color: textColor }}
+                  >
+                    {displayName}
+                  </Text>
+                  <Text numberOfLines={1} style={{ fontSize: 12, color: mutedColor, marginTop: 1 }}>
+                    {subtitle}
+                  </Text>
+                </View>
+              </View>
+              <View style={{ height: 1, backgroundColor: separatorColor }} />
+              <View style={{ paddingVertical: 6 }}>
+                {/* Item 1 — Settings */}
+                <MenuItem icon="cog-outline" label="Settings" onPress={handleSettingsPress} />
+                {/* Item 2 — Sign out (danger variant) */}
+                <MenuItem
+                  icon="logout"
+                  label="Sign out"
+                  danger
+                  onPress={handleSignOutPress}
+                />
+              </View>
             </>
           )}
         </View>
@@ -267,7 +334,7 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
           opacity: pressed ? 0.7 : 1,
         })}
       >
-        {avatar}
+        {renderAvatar(28)}
         <View style={{ flex: 1, marginLeft: 10 }}>
           <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: '600', color: textColor }}>
             {displayName}
