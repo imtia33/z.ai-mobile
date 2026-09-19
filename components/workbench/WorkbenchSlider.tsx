@@ -1,0 +1,285 @@
+/**
+ * WorkbenchSlider.tsx — RN port of Amplify `app/components/ui/Slider.tsx`
+ * (the exact slider Amplify's Header renders for the workbench Code | Preview
+ * toggle; the Render tab is intentionally NOT ported — user directive).
+ *
+ * Faithful property map (Amplify → RN):
+ *   · container `inline-flex gap-1 p-0.5 rounded-full border` bg=depth-3
+ *     (--muted) + inset shadow — RN has no inset shadows and the shadow is
+ *     2% opacity: visually omitted (noted, not approximated elsewhere)
+ *   · option button `h-8 px-2.5 rounded-full` (32dp tall, 10dp side padding)
+ *   · icon `w-3.5` (14dp); active = --primary #0d9fff, inactive = --muted-foreground
+ *     (#737373 light / #a3a3a3 dark)
+ *   · active pill: Amplify's framer-motion `layoutId` morph — one absolute
+ *     pill animating x + width between options with the SAME spring physics:
+ *     `{ stiffness: 160, damping: 24 }` (Amplify: "Slower, elegant luxury
+ *     spring physics for a deliberate premium transition"); bg white (light)
+ *     / zinc-700/50 (dark), shadow `0 1px 3px rgba(0,0,0,0.06), 0 1px 1px rgba(0,0,0,0.04)`
+ *   · label (active only): width 0→auto, opacity 0→1, marginLeft 0→6 with the
+ *     same spring; `text-[10px] font-semibold tracking-wide uppercase` in
+ *     --primary (text-[10px] → 10, tracking-wide → 0.25px @ 10px)
+ *   · transition-colors duration-200 → icon/label colors interpolate 200ms
+ *
+ * Reanimated drives x/width/opacity/color on the UI thread — the RN
+ * equivalent of the framer layoutId morph. No LayoutAnimation, no CSS.
+ */
+
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useColorScheme,
+  type LayoutChangeEvent,
+} from 'react-native';
+import Animated, {
+  interpolateColor,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+
+/** Amplify smoothSpring — verbatim physics (mass defaults to 1 in both libs). */
+const SPRING = { stiffness: 160, damping: 24, mass: 1 } as const;
+
+export interface SliderOption<V extends string> {
+  value: V;
+  label: string;
+  /** MaterialCommunityIcons glyph name (Amplify passes a phosphor icon component). */
+  icon: string;
+}
+
+interface WorkbenchSliderProps<V extends string> {
+  selected: V;
+  options: readonly SliderOption<V>[];
+  onSelect: (value: V) => void;
+}
+
+interface OptionMetrics {
+  x: number;
+  width: number;
+}
+
+const ACCENT = '#0d9fff'; // --primary, both themes
+const LIGHT = {
+  track: '#f7f7f7', // --muted oklch(0.97 0 0)
+  border: '#e5e5e5', // --border oklch(0.922 0 0)
+  mutedFg: '#737373', // --muted-foreground oklch(0.556 0 0)
+  pill: '#ffffff',
+};
+const DARK = {
+  track: '#333333', // --muted oklch(0.269 0 0)
+  border: '#333333', // --border oklch(0.269 0 0)
+  mutedFg: '#a3a3a3', // --muted-foreground oklch(0.708 0 0)
+  pill: 'rgba(63,63,70,0.5)', // zinc-700/50
+};
+
+export function WorkbenchSlider<V extends string>({
+  selected,
+  options,
+  onSelect,
+}: WorkbenchSliderProps<V>) {
+  const isDark = useColorScheme() === 'dark';
+  const palette = isDark ? DARK : LIGHT;
+
+  // Measured per-option geometry — the framer layoutId equivalent reads these.
+  const [metrics, setMetrics] = useState<Partial<Record<string, OptionMetrics>>>({});
+
+  const pillX = useSharedValue(0);
+  const pillW = useSharedValue(0);
+  const pillOpacity = useSharedValue(0);
+
+  useEffect(() => {
+    const m = metrics[selected];
+    if (!m) return;
+    pillX.value = withSpring(m.x, SPRING);
+    pillW.value = withSpring(m.width, SPRING);
+    pillOpacity.value = withTiming(1, { duration: 80 }); // hide until first measure
+  }, [selected, metrics, pillX, pillW, pillOpacity]);
+
+  const pillStyle = useAnimatedStyle(() => ({
+    transform: [{ translateX: pillX.value }],
+    width: pillW.value,
+    opacity: pillOpacity.value,
+  }));
+
+  const onOptionLayout = useCallback((value: string) => (e: LayoutChangeEvent) => {
+    const { x, width } = e.nativeEvent.layout;
+    setMetrics((prev) => {
+      const cur = prev[value];
+      if (cur && Math.abs(cur.x - x) < 0.5 && Math.abs(cur.width - width) < 0.5) return prev;
+      return { ...prev, [value]: { x, width } };
+    });
+  }, []);
+
+  return (
+    <View
+      style={[styles.track, { backgroundColor: palette.track, borderColor: palette.border }]}
+      accessibilityRole="tablist"
+    >
+      {/* Active pill — one shared element morphing between options (layoutId) */}
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.pill,
+          { backgroundColor: palette.pill },
+          isDark ? { elevation: 1 } : { shadowOpacity: 0.06, elevation: 1 },
+          pillStyle,
+        ]}
+      />
+      {options.map((option) => (
+        <OptionButton
+          key={option.value}
+          value={option.value}
+          label={option.label}
+          icon={option.icon}
+          isActive={option.value === selected}
+          mutedFg={palette.mutedFg}
+          onSelect={() => onSelect(option.value)}
+          onLayout={onOptionLayout(option.value)}
+        />
+      ))}
+    </View>
+  );
+}
+
+interface OptionButtonProps {
+  value: string;
+  label: string;
+  icon: string;
+  isActive: boolean;
+  mutedFg: string;
+  /** Pre-bound to the option's value by WorkbenchSlider. */
+  onSelect: () => void;
+  onLayout: (e: LayoutChangeEvent) => void;
+}
+
+function OptionButton({
+  value,
+  label,
+  icon,
+  isActive,
+  mutedFg,
+  onSelect,
+  onLayout,
+}: OptionButtonProps) {
+  // Label expand/collapse (Amplify Text Expand/Collapse Animation) — the
+  // natural label width is measured once off-flow, then the visible wrapper
+  // springs width 0 ↔ measured with the same luxury spring.
+  const naturalW = useSharedValue(0);
+  const targetW = useSharedValue(0);
+  const labelOpacity = useSharedValue(isActive ? 1 : 0);
+  const labelMargin = useSharedValue(isActive ? 6 : 0);
+  const colorPhase = useSharedValue(isActive ? 1 : 0); // 0 = mutedFg, 1 = accent
+
+  useEffect(() => {
+    targetW.value = withSpring(isActive ? naturalW.value : 0, SPRING);
+    labelOpacity.value = withSpring(isActive ? 1 : 0, SPRING);
+    labelMargin.value = withSpring(isActive ? 6 : 0, SPRING);
+    colorPhase.value = withTiming(isActive ? 1 : 0, { duration: 200 });
+  }, [isActive, naturalW, targetW, labelOpacity, labelMargin, colorPhase]);
+
+  const labelStyle = useAnimatedStyle(() => ({
+    width: targetW.value,
+    opacity: labelOpacity.value,
+    marginLeft: labelMargin.value,
+  }));
+
+  const iconStyle = useAnimatedStyle(() => ({
+    color: interpolateColor(colorPhase.value, [0, 1], [mutedFg, ACCENT]),
+  }));
+
+  const labelTextStyle = useAnimatedStyle(() => ({
+    color: interpolateColor(colorPhase.value, [0, 1], [mutedFg, ACCENT]),
+  }));
+
+  const measureLabel = useCallback(
+    (e: LayoutChangeEvent) => {
+      const w = e.nativeEvent.layout.width;
+      if (Math.abs(naturalW.value - w) < 0.5) return;
+      naturalW.value = w;
+      if (isActive) targetW.value = withSpring(w, SPRING);
+    },
+    [isActive, naturalW, targetW],
+  );
+
+  return (
+    <Pressable
+      onPress={onSelect}
+      onLayout={onLayout}
+      accessibilityRole="tab"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: isActive }}
+      style={styles.option}
+    >
+      {/* Icon — 14dp (w-3.5), color transition-colors duration-200 */}
+      <AnimatedIcon style={iconStyle} name={icon} size={14} />
+      {/* Label — active-only text, width spring 0 ↔ natural (overflow hidden) */}
+      <Animated.View style={[styles.labelClip, labelStyle]}>
+        <Animated.Text style={[styles.labelText, labelTextStyle]} numberOfLines={1}>
+          {label}
+        </Animated.Text>
+      </Animated.View>
+      {/* Off-flow measurer: the natural label width (text-[10px] uppercase) */}
+      <Text style={styles.labelMeasure} onLayout={measureLabel}>
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+const AnimatedIcon = Animated.createAnimatedComponent(Icon);
+
+const styles = StyleSheet.create({
+  track: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4, // gap-1
+    padding: 2, // p-0.5
+    borderRadius: 999,
+    borderWidth: 1,
+    alignSelf: 'center',
+    // Amplify: shadow-[inset_0_1px_2px_rgba(0,0,0,0.02)] — inset shadows do
+    // not exist in RN; at 2% black it is invisible, intentionally omitted.
+  },
+  pill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    borderRadius: 999,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 1 },
+    shadowRadius: 3, // 0 1px 3px rgba(0,0,0,0.06) (+ 0 1px 1px 4%, folded)
+  },
+  option: {
+    height: 32, // h-8
+    paddingHorizontal: 10, // px-2.5
+    borderRadius: 999,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  labelClip: {
+    overflow: 'hidden',
+    justifyContent: 'center',
+    minWidth: 0,
+  },
+  labelText: {
+    fontSize: 10, // text-[10px]
+    fontWeight: '600', // font-semibold
+    textTransform: 'uppercase',
+    letterSpacing: 0.25, // tracking-wide @ 10px
+  },
+  labelMeasure: {
+    position: 'absolute',
+    opacity: 0,
+    fontSize: 10,
+    fontWeight: '600',
+    textTransform: 'uppercase',
+    letterSpacing: 0.25,
+  },
+});

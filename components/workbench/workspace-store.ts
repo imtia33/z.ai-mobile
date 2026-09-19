@@ -6,8 +6,9 @@
  * across tab remounts and lets viewer.tsx / preview.tsx deep-link without params.
  */
 
-/** Workbench view — Amplify WorkbenchViewType + mobile "logs" stand-in for the terminal. */
-export type WorkbenchView = 'code' | 'preview' | 'logs';
+/** Workbench view — Amplify WorkbenchViewType (code | preview; the Render tab
+ *  and the mobile "logs" terminal stand-in are intentionally not ported). */
+export type WorkbenchView = 'code' | 'preview';
 
 export interface ActiveWorkspace {
   chatId: string; // sent as-is (chat- prefix allowed) to /workspaces/* endpoints — R8 §9.1

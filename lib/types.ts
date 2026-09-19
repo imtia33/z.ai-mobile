@@ -11,6 +11,9 @@ export interface ChatMeta {
   mcp_servers: string[];
   models: string[];
   workspace_id: string;
+  /** Intern-mode bot id — the web sends it as `workspace_id` to the R8
+   *  workspace endpoints (bundle T0e/QC parity). */
+  bot_id?: string;
   tags?: string[];
 }
 

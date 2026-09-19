@@ -1,14 +1,14 @@
 /**
  * WorkbenchScreen (route: `/(chat)/workspace/files`) — the Amplify Workbench port.
  *
- * Amplify anatomy (Workbench.client.tsx + MobileWorkbenchTabBar.tsx), mobile-adapted:
- *   · one workbench panel with a segmented tab bar — Code | Preview | Logs
- *     (Logs = mobile stand-in for Amplify's terminal pane)
+ * Amplify anatomy (Workbench.client.tsx + Header Slider), mobile-adapted:
+ *   · ONE header row — back | Code|Preview WorkbenchSlider | refresh. The old
+ *     title/subtitle text and the second (MobileWorkbenchTabBar) bar are gone
+ *     per user directive; the terminal is not ported (no z.ai terminal API).
  *   · showVeil: "Initializing project…" veil while booting && no files (exact intent)
  *   · "Loading workspace…" center state while !hasFiles
  *   · Code tab  = FileTree (ls-tree) + Agent output artifact cards
  *   · Preview   = PreviewPane (PreviewHeader anatomy + R8 preview/deploymentUrl WebView)
- *   · Logs      = TerminalPane (R8 lifecycle SSE + persisted Bash traces)
  * Data source (PORT CHARTER): R8 server-side workspace via components/workbench/*.
  * No WebContainers, no local FS execution.
  *
@@ -16,20 +16,25 @@
  * redirects '/(chat)/workspace' → '/(chat)/workspace/files'.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { ScreenContainer } from '@/components/ScreenContainer';
-import { WorkbenchTabs } from '@/components/workbench/WorkbenchTabs';
+import { WorkbenchSlider } from '@/components/workbench/WorkbenchSlider';
 import type { WorkbenchView } from '@/components/workbench/workspace-store';
 import { FileTree } from '@/components/workbench/FileTree';
 import { PreviewPane } from '@/components/workbench/PreviewPane';
-import { TerminalPane } from '@/components/workbench/TerminalPane';
 import { AgentOutput } from '@/components/workbench/AgentOutput';
-import { EmptyState, ErrorState, LoadingState, StatusDot, Veil } from '@/components/workbench/WorkspaceStates';
+import { EmptyState, ErrorState, LoadingState, Veil } from '@/components/workbench/WorkspaceStates';
 import { useWorkspace } from '@/components/workbench/useWorkspace';
 import type { MessageFile } from '@/lib/types';
+
+/** Slider options — Amplify Header sliderOptions minus the Render tab (user: don't add it). */
+const VIEW_OPTIONS = [
+  { value: 'code', label: 'Code', icon: 'code-tags' }, // Amplify i-ph:code
+  { value: 'preview', label: 'Preview', icon: 'eye-outline' }, // Amplify i-ph:eye
+] as const;
 
 export default function WorkbenchScreen() {
   const router = useRouter();
@@ -45,6 +50,18 @@ export default function WorkbenchScreen() {
   const [currentRoute, setCurrentRoute] = useState('/');
   const [selectedFile, setSelectedFile] = useState<string | undefined>(undefined);
   const [manualId, setManualId] = useState('');
+  const { refreshTree } = ws;
+
+  // Web parity (workspace:file_list staleTime 1s): refetch the tree whenever
+  // the workbench regains focus (skip the initial mount — the hook already
+  // loads it), so agent writes that happened elsewhere show up on return.
+  const mountedRef = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (mountedRef.current) refreshTree();
+      else mountedRef.current = true;
+    }, [refreshTree]),
+  );
 
   // Chat-scoped PFS files (R6 §1 #7) rendered in the same artifact surface as
   // chat.files — best-effort, deduped by id against the R3 record's own artifacts.
@@ -130,57 +147,44 @@ export default function WorkbenchScreen() {
       );
     }
 
-    if (view === 'preview') {
-      return (
-        <PreviewPane
-          chatId={ws.chatId}
-          workspaceId={ws.workspaceId}
-          routes={ws.routes}
-          currentRoute={currentRoute}
-          onRouteChange={setCurrentRoute}
-        />
-      );
-    }
-
     return (
-      <TerminalPane
+      <PreviewPane
         chatId={ws.chatId}
         workspaceId={ws.workspaceId}
-        flags={ws.flags}
-        statusOk={ws.statusOk}
+        routes={ws.routes}
+        currentRoute={currentRoute}
+        onRouteChange={setCurrentRoute}
       />
     );
   };
 
   return (
     <ScreenContainer>
-      {/* Header — matches ChatHeader row anatomy */}
+      {/* ONE header row — back | Code|Preview slider (Amplify Header) | refresh.
+          Title/subtitle text removed per user directive ("remove the text"). */}
       <View style={styles.header}>
         <Pressable
           onPress={() => router.back()}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
           style={styles.headerBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
         >
           <Icon name="arrow-left" size={22} color="#f5f5f7" />
         </Pressable>
         <View style={styles.headerCenter}>
-          <Text style={styles.headerTitle} numberOfLines={1}>
-            {ws.title ?? 'Workbench'}
-          </Text>
-          <View style={styles.headerSub}>
-            <StatusDot ok={ws.statusOk} />
-            <Text style={styles.headerSubtitle} numberOfLines={1}>
-              {ws.chatId ? `workspace · ${ws.chatId}` : 'server-side sandbox (R8)'}
-            </Text>
-          </View>
+          <WorkbenchSlider selected={view} options={VIEW_OPTIONS} onSelect={setView} />
         </View>
-        <Pressable onPress={ws.refresh} hitSlop={10} style={styles.headerBtn} accessibilityLabel="Refresh workspace">
+        <Pressable
+          onPress={ws.refresh}
+          hitSlop={10}
+          style={styles.headerBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Refresh workspace"
+        >
           <Icon name="refresh" size={20} color="#9aa0a8" />
         </Pressable>
       </View>
-
-      {/* Segmented tab bar — sticky under header (Amplify MobileWorkbenchTabBar) */}
-      <WorkbenchTabs selected={view} onSelect={setView} />
 
       {/* Body */}
       <View style={styles.body}>
@@ -205,17 +209,14 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: '#23252b',
     backgroundColor: '#0a0a0c',
   },
   headerBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  headerCenter: { flex: 1, alignItems: 'center', marginHorizontal: 4 },
-  headerTitle: { color: '#f5f5f7', fontSize: 16, fontWeight: '600' },
-  headerSub: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2 },
-  headerSubtitle: { color: '#7a8087', fontSize: 11, maxWidth: 220 },
+  headerCenter: { flex: 1, alignItems: 'center' },
   body: { flex: 1, overflow: 'hidden' },
   codeBody: { flex: 1 },
   manualRow: { flexDirection: 'row', gap: 8, marginTop: 16 },

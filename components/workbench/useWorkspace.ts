@@ -15,7 +15,9 @@
  *
  * Once active: POST /workspaces/files/ls-tree (R8 §4.1) → real file tree (folders/files
  * built client-side by FileTree) + GET /storage/pfs/chats/{id}/files (R6 §1 #7,
- * best-effort) merged into the artifact list.
+ * best-effort) merged into the artifact list. The web query is staleTime 1s
+ * (workspace:file_list) — RN refreshes via refreshTree() on screen focus + the
+ * refresh button.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -96,9 +98,12 @@ export function useWorkspace(paramsChatId?: string, paramsWorkspaceId?: string):
   const [treeError, setTreeError] = useState<string | null>(null);
   const [limitPrompting, setLimitPrompting] = useState(false);
   const [tick, setTick] = useState(0);
+  const [treeTick, setTreeTick] = useState(0);
   const boundRef = useRef<string | null>(null);
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
+  /** Silent tree-only refetch (web staleTime-1s parity) — no resolution rerun. */
+  const refreshTree = useCallback(() => setTreeTick((t) => t + 1), []);
   const bindChatId = useCallback((id: string | null) => {
     boundRef.current = id;
     // Keep the store in sync — later remounts (tab switches, viewer/preview deep links)
@@ -156,13 +161,16 @@ export function useWorkspace(paramsChatId?: string, paramsWorkspaceId?: string):
 
       const ws: ActiveWorkspace = {
         chatId: candidate.chat.id,
-        // R3 §2.4: meta.workspace_id ("same as chat.id by default") — only forwarded when
-        // it actually differs (intern mode bot_id); R8 §6.4 regular agent mode omits it.
+        // Web parity (bundle T0e/QC): ls-tree + content send `workspace_id:
+        // chat.meta.bot_id` — intern-mode bot id. Falls back to the R3 §2.4
+        // meta.workspace_id rule (only when it differs from chat.id).
         workspaceId:
           paramsWorkspaceId ||
-          (candidate.chat.meta?.workspace_id && candidate.chat.meta.workspace_id !== candidate.chat.id
-            ? candidate.chat.meta.workspace_id
-            : undefined),
+          (typeof candidate.chat.meta?.bot_id === 'string' && candidate.chat.meta.bot_id
+            ? candidate.chat.meta.bot_id
+            : candidate.chat.meta?.workspace_id && candidate.chat.meta.workspace_id !== candidate.chat.id
+              ? candidate.chat.meta.workspace_id
+              : undefined),
         title: candidate.chat.title,
         flags: candidate.flags.length ? candidate.flags : ['web_dev'],
       };
@@ -192,7 +200,7 @@ export function useWorkspace(paramsChatId?: string, paramsWorkspaceId?: string):
             ws.chatId,
             ws.flags,
             {
-              onMessage: () => undefined, // lifecycle lines stream into TerminalPane
+              onMessage: () => undefined, // lifecycle lines (no terminal pane on mobile)
               onWorkspaceLimit: async () => {
                 setLimitPrompting(true);
                 try {
@@ -256,7 +264,7 @@ export function useWorkspace(paramsChatId?: string, paramsWorkspaceId?: string):
     return () => {
       cancelled = true;
     };
-  }, [resolution.phase, chatId, workspaceId, tick]);
+  }, [resolution.phase, chatId, workspaceId, tick, treeTick]);
 
   const routes = useMemo(() => parseRoutes(paths), [paths]);
 
@@ -275,6 +283,7 @@ export function useWorkspace(paramsChatId?: string, paramsWorkspaceId?: string):
     treeError,
     limitPrompting,
     refresh,
+    refreshTree,
     bindChatId,
   };
 }
@@ -299,5 +308,7 @@ interface WorkspaceState {
   /** True while the limit modal chain is open. */
   limitPrompting: boolean;
   refresh: () => void;
+  /** Tree-only silent refetch (screen-focus parity with the web's 1s staleTime). */
+  refreshTree: () => void;
   bindChatId: (chatId: string | null) => void;
 }

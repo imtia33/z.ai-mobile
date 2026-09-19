@@ -20,10 +20,8 @@
  * Terminal note (R8 §5.5/§6.1): there is NO standalone terminal endpoint and NO WebSocket
  * anywhere ("enable_websocket": false — R7/R1 config captures; zai_api_route_analysis §1.4).
  * Bash tool_calls stream through /api/v2/chat/completions ({type:"tool_calls"} content_blocks
- * per R2 §5.3) and the web client emits WORKSPACE_TERMINAL_UPDATE
- * ({messageId,id,input,output,done,active,desc}, R8 §5.5). TerminalPane consumes lifecycle
- * SSE here + the persisted tool traces from GET /api/v1/chats/{id} (R3 §1.2 C3).
- * Full research: /home/z/my-project/reviews/research-terminal-data.md.
+ * per R2 §5.3). The mobile workbench has NO terminal pane (user directive) — the persisted
+ * tool traces remain visible in the chat transcript instead.
  */
 
 import { api } from '../../lib/api';
