@@ -152,9 +152,10 @@ export async function fetchChatMessages(
  * equivalent for one flattened string.
  */
 export function normalizeServerMessage(m: Message): Message {
-  if (m.role !== 'assistant' || (typeof m.content === 'string' && m.content.length > 0)) return m;
+  if (m.role !== 'assistant') return m;
+  const hasText = typeof m.content === 'string' && m.content.length > 0;
+  if (hasText) return m;
   const blocks = Array.isArray(m.content_blocks) ? m.content_blocks : [];
-  if (blocks.length === 0) return m;
   const text = blocks
     .filter((b): b is ContentBlock & { content: string } => b?.type === 'text' && typeof b.content === 'string' && b.content.length > 0)
     .map(b => b.content)
@@ -163,9 +164,13 @@ export function normalizeServerMessage(m: Message): Message {
     .filter((b): b is ContentBlock & { content: string } => b?.type === 'reasoning' && typeof b.content === 'string' && b.content.length > 0)
     .map(b => b.content)
     .join('\n\n');
+  // Server records can carry content: null (tool-only / aborted assistant
+  // turns). Every consumer assumes a string — m.content.trim() on null threw
+  // "Cannot read property 'trim' of null" and aborted the whole chat open.
+  // Coerce the normalized shape to a string, always.
   return {
     ...m,
-    ...(text ? { content: text } : {}),
+    content: text || '',
     ...(thinking && !m.thinkingContent ? { thinkingContent: thinking } : {}),
   };
 }

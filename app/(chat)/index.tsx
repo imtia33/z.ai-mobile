@@ -525,7 +525,7 @@ export default function ChatScreen() {
         setChatLoading(false);
         topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
       });
-      const emptyAssistant = list.filter(m => m.role === 'assistant' && !m.content.trim()).length;
+      const emptyAssistant = list.filter(m => m.role === 'assistant' && !(m.content ?? '').trim()).length;
       console.log('[chat] opened chat:', chat.id, 'messages:', list.length, `(batched: ${batched}, type: ${chat.type}, emptyAssistant: ${emptyAssistant})`);
     } catch (e) {
       console.warn('[chat] open chat failed:', e);
@@ -988,8 +988,8 @@ export default function ChatScreen() {
     // R2 §2 (api-body-audit N1): full linearized history — recomputed per
     // attempt so a captcha retry carries the same context as the first try.
     const historyMessages = messagesRef.current
-      .filter(m => m.id !== spec.assistantId && m.id !== spec.userMsgId && m.content.trim().length > 0)
-      .map(m => ({ role: m.role, content: m.content }));
+      .filter(m => m.id !== spec.assistantId && m.id !== spec.userMsgId && (m.content ?? '').trim().length > 0)
+      .map(m => ({ role: m.role, content: m.content ?? '' }));
 
     // Fresh block pipeline per attempt (captcha retry re-streams from zero).
     blockAccumulatorRef.current = null;
