@@ -37,6 +37,7 @@ import Reanimated, { FadeInDown, Easing } from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { Shimmer } from '@/components/chat/markdown/ThinkingPanel';
+import { prewarmMarkdownPipeline } from '@/components/chat/markdown/MarkdownRenderer';
 import { theme, resolveScheme, alpha } from '@/constants/tokens';
 
 import { ChatHeader } from '@/components/chat/ChatHeader';
@@ -822,6 +823,13 @@ export default function ChatScreen() {
       // priority changes.
       // Task 31: the swap renders ONLY the newest window (MESSAGE_WINDOW);
       // startTransition keeps taps/typing responsive through the burst.
+      // Render-performance round: parse the incoming slice BEFORE the swap
+      // commit so row mounts during the one-pass burst hit the markdown LRU
+      // instead of paying remend+parse on the JS thread mid-burst (~0.1-2ms
+      // per row — every ms there is frame budget the row view-trees need).
+      for (const m of list) {
+        if (m.role === 'assistant' && m.content) prewarmMarkdownPipeline(m.content, false);
+      }
       React.startTransition(() => {
         applyMessages(() => list);
         const nextWindowStart = Math.max(0, list.length - MESSAGE_WINDOW);
@@ -2098,9 +2106,18 @@ export default function ChatScreen() {
                 </View>
               ) : null
             }
-            initialNumToRender={6}
-            maxToRenderPerBatch={8}
-            updateCellsBatchingPeriod={50}
+            // Render-performance round (user: "messages render one at a time
+            // and it's slow — web is faster"): the whole Task-31 window mounts
+            // in ONE commit — web parity with Amplify, which renders every
+            // message in a single map() pass. There is no batch cascade, so
+            // the newest on-screen row exists in the SAME commit as the
+            // oldest and the land-at-bottom latch settles in one hop; the
+            // Round-40 reveal mask already hides this burst behind the
+            // skeleton. Follow-up batches (load-older prepends, live appends)
+            // are frame-aligned instead of a 50ms tick.
+            initialNumToRender={Math.max(visibleMessages.length, 6)}
+            maxToRenderPerBatch={16}
+            updateCellsBatchingPeriod={16}
             windowSize={9}
           />
           {/* Task 31 skeleton + Round 40 reveal mask — one surface, two jobs:

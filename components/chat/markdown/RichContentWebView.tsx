@@ -26,9 +26,17 @@
  * Memoization: memo on (kind, source, isDark, textColor, mutedColor, fontSize)
  * — completed messages never re-mount their WebViews. The Chart.js grid ink
  * is derived in-component from theme(scheme) (correlates 1:1 with isDark).
+ *
+ * Mount deferral (render-performance round): a WebView cold-start is the
+ * most expensive thing a row can mount (native view spawn + CDN scripts).
+ * During a history swap-burst or fast scroll dozens of rows mount at once
+ * and their WebViews would saturate scheduling ahead of actual row paints,
+ * so the web page spawns only AFTER interactions settle (InteractionManager
+ * — the same idiom as CodeBlock's deferred highlighting); the placeholder
+ * + spinner hold the layout until then.
  */
-import React, { memo, useCallback, useMemo, useState } from 'react';
-import { StyleSheet, Text, View, useColorScheme } from 'react-native';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { InteractionManager, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { Spinner } from 'heroui-native';
 import { WebView } from 'react-native-webview';
 
@@ -230,6 +238,21 @@ function RichContentWebViewImpl({
   const [height, setHeight] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
 
+  // Deferred spawn: the WebView element mounts only after interactions
+  // settle (see header note). setState runs in the interaction task —
+  // never synchronously in the effect body (compiler constraint).
+  const [webReady, setWebReady] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    const handle = InteractionManager.runAfterInteractions(() => {
+      if (!cancelled) setWebReady(true);
+    });
+    return () => {
+      cancelled = true;
+      handle.cancel();
+    };
+  }, []);
+
   // Adjust-state-during-render (React's documented prop→state reset, compiler
   // safe): a new source is a new page, so a sticky failure is cleared to give
   // the reload a fresh chance. Height is KEPT across reloads to avoid a
@@ -283,22 +306,24 @@ function RichContentWebViewImpl({
 
   return (
     <View style={[styles.container, { height: height ?? PLACEHOLDER_HEIGHT[kind] }]}>
-      {/* Hidden (opacity 0) until the first height message lands so partial
-          content never flashes behind the spinner. */}
-      <WebView
-        source={{ html }}
-        javaScriptEnabled
-        scrollEnabled={false}
-        originWhitelist={['*']}
-        setSupportMultipleWindows={false}
-        backgroundColor="transparent"
-        style={[styles.web, { opacity: height === null ? 0 : 1 }]}
-        onMessage={handleMessage}
-        onError={markFailed}
-        onHttpError={markFailed}
-        onLoadingError={markFailed}
-        onRenderProcessGone={markFailed}
-      />
+      {/* Deferred (webReady) + hidden (opacity 0) until the first height
+          message lands so partial content never flashes behind the spinner. */}
+      {webReady && (
+        <WebView
+          source={{ html }}
+          javaScriptEnabled
+          scrollEnabled={false}
+          originWhitelist={['*']}
+          setSupportMultipleWindows={false}
+          backgroundColor="transparent"
+          style={[styles.web, { opacity: height === null ? 0 : 1 }]}
+          onMessage={handleMessage}
+          onError={markFailed}
+          onHttpError={markFailed}
+          onLoadingError={markFailed}
+          onRenderProcessGone={markFailed}
+        />
+      )}
       {height === null && (
         <View style={styles.loading} pointerEvents="none">
           <Spinner size="sm" />
