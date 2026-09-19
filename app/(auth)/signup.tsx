@@ -2,7 +2,7 @@
  * Signup — mobile-adapted Amplify auth form anatomy, z.ai-substance content.
  *
  * FORM (Amplify): brand block, clean card rows, primary button, secondary links —
- * same variables.scss intent as the login screen (brand tile, #0d9fff primary,
+ * same variables.scss intent as the login screen (brand tile, chatAccent primary,
  * bordered surfaces, 44px+ targets).
  *
  * SUBSTANCE (z.ai documented APIs): there is no mobile-native signup endpoint in the
@@ -33,12 +33,35 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { useSession } from '@/lib/session';
 import { AuthBottomSheet, type AuthBottomSheetRef } from '@/components/AuthWebView';
 import { ScreenContainer } from '@/components/ScreenContainer';
+import { theme, resolveScheme, type SchemeName } from '@/constants/tokens';
 
-function authPalette(isDark: boolean) {
-  return isDark
-    ? { bg: '#0a0a0c', surface: '#141414', border: '#333333', text: '#f5f5f7', muted: '#9aa', primary: '#0d9fff', danger: '#ef4444' }
-    : { bg: '#ffffff', surface: '#fafafa', border: '#e5e5e5', text: '#0a0a0c', muted: '#666', primary: '#0d9fff', danger: '#ef4444' };
+interface AuthPalette {
+  bg: string;
+  surface: string;
+  border: string;
+  text: string;
+  muted: string;
+  primary: string;
+  danger: string;
+  accentForeground: string;
 }
+
+// Palette sourced from the sanctioned token sheet (constants/tokens.ts) —
+// same mapping as login's makePalette; the brand identity stays via
+// c.chatAccent (the ratified chat-accent token), NO visual shift.
+const makePalette = (scheme: SchemeName): AuthPalette => {
+  const c = theme(scheme);
+  return {
+    bg: c.fieldBackground,
+    surface: c.surface,
+    border: c.border,
+    text: c.foreground,
+    muted: c.muted,
+    primary: c.chatAccent,
+    danger: c.danger,
+    accentForeground: c.accentForeground,
+  };
+};
 
 // What an account unlocks — every claim is a documented permission (R1 §4.1/§4.3, R8).
 const ACCOUNT_BENEFITS: Array<{ icon: string; label: string; detail: string }> = [
@@ -62,8 +85,7 @@ const ACCOUNT_BENEFITS: Array<{ icon: string; label: string; detail: string }> =
 export default function SignupScreen() {
   const router = useRouter();
   const { refresh } = useSession();
-  const isDark = useColorScheme() === 'dark';
-  const t = authPalette(isDark);
+  const t = makePalette(resolveScheme(useColorScheme()));
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -140,7 +162,7 @@ export default function SignupScreen() {
               marginBottom: 16,
             }}
           >
-            <Text style={{ fontSize: 30, fontWeight: 'bold', color: '#fff' }}>Z</Text>
+            <Text style={{ fontSize: 30, fontWeight: 'bold', color: t.accentForeground }}>Z</Text>
           </View>
           <Text style={{ fontSize: 24, fontWeight: 'bold', color: t.text }}>Create your account</Text>
           <Text style={{ fontSize: 14, color: t.muted, marginTop: 4 }}>Account creation happens on chat.z.ai</Text>
@@ -184,7 +206,7 @@ export default function SignupScreen() {
 
           {/* Primary — link out to the captcha-gated signup on the real site */}
           <Button variant="primary" size="lg" onPress={() => void openChatZai()} isDisabled={loading}>
-            {loading ? <ActivityIndicator color="#fff" /> : 'Open chat.z.ai to sign up'}
+            {loading ? <ActivityIndicator color={t.accentForeground} /> : 'Open chat.z.ai to sign up'}
           </Button>
 
           {/* Secondary — the in-app path: the real z.ai auth page in the sheet */}

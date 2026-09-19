@@ -3,7 +3,7 @@
  * captured web HTML (thoughtblockidea.txt, origin/main b4b9983):
  *
  *   <div class="w-full thinking-chain-container my-4" data-direct="false">
- *     <button class="flex items-center gap-1 pl-1 text-[#0D0D0D] dark:text-[#fff]/30">
+ *     <button class="flex items-center gap-1 pl-1 text-[#0D0D0D] dark:text-[#fff]/30"> <!-- leaf: quoted capture -->
  *       [sparkle svg 16 · text-text-tertiary]
  *       <span class="text-sm text-text-tertiary capitalize">Thought Process</span>
  *       [chevron svg 16 · transition-transform]
@@ -12,7 +12,7 @@
  *       <div class="w-full max-h-[306px] overflow-y-auto scrollbar-none">
  *         <div class="thinking-block w-full flex pl-1 gap-2 max-w-4/5">
  *           <div class="flex flex-col items-center mx-2">
- *             <div class="min-h-2.5 flex-1 w-[1px] border-l border-[#0d0d0d]/12 dark:border-[#fff]/12"/>
+ *             <div class="min-h-2.5 flex-1 w-[1px] border-l border-[#0d0d0d]/12 dark:border-[#fff]/12"/> <!-- leaf: quoted capture -->
  *           </div>
  *           <blockquote class="text-sm leading-6 text-black/40 dark:text-white/40">…md…</blockquote>
  *         </div>
@@ -23,6 +23,8 @@
  * NO card/surface — the chain flows inline under the message exactly like
  * the web (user directive: "the thought process should not be in a card").
  * Header + chevron are the web's exact stroke SVGs (react-native-svg).
+ * (The hexes quoted in the capture above are leaf: verbatim provenance of
+ * the web classes — the runtime colors read theme(scheme) tokens.)
  *
  * CRASH FIX (this file previously caused `stod: no conversion`
  * CppExceptions on Android — app died on toggle/close + scroll): the old
@@ -72,7 +74,8 @@ import Reanimated, {
 } from 'react-native-reanimated';
 
 import { MarkdownRenderer, prewarmMarkdownPipeline } from './MarkdownRenderer';
-import { getAmplifyTokens } from './amplifyTokens';
+
+import { theme, resolveScheme } from '@/constants/tokens';
 
 // ─── Shimmer (ai-elements/shimmer.tsx — pulse opacity loop) ──────────────
 
@@ -163,9 +166,8 @@ export interface ThinkingPanelProps {
 const CHEVRON_TIMING = { duration: 200, easing: Easing.out(Easing.cubic) };
 
 function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'reasoning' }: ThinkingPanelProps) {
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
-  const tokens = useMemo(() => getAmplifyTokens(isDark), [isDark]);
+  const scheme = resolveScheme(useColorScheme()); // Rule 5: dark-first default
+  const c = theme(scheme);
 
   // Task 32 (user: "while tokens are being streamed for reasoning tokens
   // lets not keep it open... but when we open it should stream and render as
@@ -208,12 +210,12 @@ function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'rea
 
   const label = isStreaming ? (
     <Shimmer duration={1}>
-      <Text style={[styles.label, { color: tokens.textTertiary }]}>
+      <Text style={[styles.label, { color: c.elements.textTertiary }]}>
         {variant === 'code_interpreter' ? 'Analyzing...' : 'Thinking...'}
       </Text>
     </Shimmer>
   ) : (
-    <Text style={[styles.label, { color: tokens.textTertiary }]}>
+    <Text style={[styles.label, { color: c.elements.textTertiary }]}>
       {variant === 'code_interpreter' ? 'Analyzed' : 'Thought Process'}
     </Text>
   );
@@ -228,12 +230,12 @@ function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'rea
         style={styles.trigger}
         hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
       >
-        <SparkleIcon color={tokens.textTertiary} />
+        <SparkleIcon color={c.elements.textTertiary} />
         {label}
         {/* (collapsed first-line summary REMOVED — user: reasoning content
             must be visible only in the opened state) */}
         <Reanimated.View style={chevronStyle}>
-          <ChevronIcon color={tokens.textTertiary} />
+          <ChevronIcon color={c.elements.textTertiary} />
         </Reanimated.View>
       </Pressable>
 
@@ -252,7 +254,7 @@ function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'rea
                 <View key={i} style={[styles.step, i > 0 && { marginTop: 6 }]}>
                   {/* rail — web: flex flex-col items-center mx-2 → 1px 12% line */}
                   <View style={styles.railCol}>
-                    <View style={[styles.rail, { backgroundColor: tokens.thoughtRail }]} />
+                    <View style={[styles.rail, { backgroundColor: `${c.foreground}1F` }]} />
                   </View>
                   {/* step body — web blockquote text-sm leading-6 black/40|white/40
                       via MarkdownRenderer variant="thought" */}

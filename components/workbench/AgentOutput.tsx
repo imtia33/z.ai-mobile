@@ -12,11 +12,12 @@
  * open. If a file happens to be a workspace path (no URL), it hands off to the viewer.
  */
 
-import React, { memo } from 'react';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { memo, useMemo } from 'react';
+import { Linking, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import type { MessageFile } from '../../lib/types';
 import { getFileTypeIconClass, getGlyphColor } from './file-icon-map';
+import { agentScenes, resolveScheme, theme, type ColorPalette } from '@/constants/tokens';
 
 interface AgentOutputProps {
   files: MessageFile[];
@@ -56,13 +57,59 @@ function hostOf(url: string): string {
   }
 }
 
+/**
+ * Web-dev scene identity — section icon/title/badge keep the sanctioned
+ * agentScenes.web_dev hue via hex-alpha derivation (token-derived, no raw
+ * literals): B3 ≈ 70% text alpha, 2E ≈ 18% badge fill.
+ */
+const WEB_DEV = agentScenes.web_dev;
+const SCENE_TEXT = `${WEB_DEV}B3`;
+const SCENE_FILL = `${WEB_DEV}2E`;
+
+const createStyles = (t: ColorPalette) =>
+  StyleSheet.create({
+    section: { marginTop: 8, paddingHorizontal: 12 },
+    sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
+    sectionTitle: { color: SCENE_TEXT, fontSize: 11, fontWeight: '700', letterSpacing: 0.8, textTransform: 'uppercase' },
+    count: {
+      color: SCENE_TEXT,
+      fontSize: 10,
+      fontWeight: '700',
+      backgroundColor: SCENE_FILL,
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+      borderRadius: 8,
+      overflow: 'hidden',
+    },
+    card: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      minHeight: 44,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      borderRadius: 10,
+      backgroundColor: t.surfaceSecondary,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: t.border,
+      marginBottom: 6,
+    },
+    cardText: { flex: 1 },
+    cardName: { color: t.foreground, fontSize: 13, fontWeight: '500' },
+    cardMeta: { color: t.muted, fontSize: 11, marginTop: 1 },
+    more: { color: t.muted, fontSize: 11, textAlign: 'center', paddingVertical: 4 },
+  });
+
 export const AgentOutput = memo(({ files, onOpenWorkspaceFile }: AgentOutputProps) => {
+  const scheme = resolveScheme(useColorScheme());
+  const t = theme(scheme);
+  const styles = useMemo(() => createStyles(t), [t]);
   if (!files || files.length === 0) return null;
 
   return (
     <View style={styles.section}>
       <View style={styles.sectionHeader}>
-        <Icon name="gesture-tap-button" size={15} color="#8945E9" />
+        <Icon name="gesture-tap-button" size={15} color={WEB_DEV} />
         <Text style={styles.sectionTitle}>Agent output</Text>
         <Text style={styles.count}>{files.length}</Text>
       </View>
@@ -93,7 +140,7 @@ export const AgentOutput = memo(({ files, onOpenWorkspaceFile }: AgentOutputProp
                 {isUrl ? hostOf(file.url) : 'workspace file'}
               </Text>
             </View>
-            <Icon name="chevron-right" size={16} color="#686868" />
+            <Icon name="chevron-right" size={16} color={t.muted} />
           </Pressable>
         );
       })}
@@ -104,35 +151,4 @@ export const AgentOutput = memo(({ files, onOpenWorkspaceFile }: AgentOutputProp
   );
 });
 
-const styles = StyleSheet.create({
-  section: { marginTop: 8, paddingHorizontal: 12 },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
-  sectionTitle: { color: '#b9a7e6', fontSize: 11, fontWeight: '700', letterSpacing: 0.8, textTransform: 'uppercase' },
-  count: {
-    color: '#b9a7e6',
-    fontSize: 10,
-    fontWeight: '700',
-    backgroundColor: 'rgba(137, 69, 233, 0.18)',
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 8,
-    overflow: 'hidden',
-  },
-  card: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    minHeight: 44,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: '#141419',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#23252b',
-    marginBottom: 6,
-  },
-  cardText: { flex: 1 },
-  cardName: { color: '#e8eaee', fontSize: 13, fontWeight: '500' },
-  cardMeta: { color: '#7a8087', fontSize: 11, marginTop: 1 },
-  more: { color: '#7a8087', fontSize: 11, textAlign: 'center', paddingVertical: 4 },
-});
+AgentOutput.displayName = 'AgentOutput';

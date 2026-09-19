@@ -24,14 +24,16 @@
  * repeat blocks cheap. First network miss needs connectivity (documented).
  *
  * Memoization: memo on (kind, source, isDark, textColor, mutedColor, fontSize)
- * — completed messages never re-mount their WebViews.
+ * — completed messages never re-mount their WebViews. The Chart.js grid ink
+ * is derived in-component from theme(scheme) (correlates 1:1 with isDark).
  */
 import React, { memo, useCallback, useMemo, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { Spinner } from 'heroui-native';
 import { WebView } from 'react-native-webview';
 
-import { MONO_FONT } from './amplifyTokens';
+import { theme, resolveScheme, fonts } from '@/constants/tokens';
+
 
 export type RichContentKind = 'math' | 'math-inline' | 'mermaid' | 'chart';
 
@@ -127,6 +129,7 @@ function buildHtml(
   isDark: boolean,
   textColor: string,
   fontSize: number,
+  gridColor: string,
 ): string {
   const SRC = scriptSafeJson(source);
 
@@ -179,7 +182,7 @@ function buildHtml(
     try { return JSON.parse(SRC); } catch (e1) { return (new Function('return (' + SRC + ')'))(); }
   })();
   Chart.defaults.color = ${JSON.stringify(textColor)};
-  Chart.defaults.borderColor = 'rgba(128,128,128,0.25)';
+  Chart.defaults.borderColor = ${JSON.stringify(gridColor)};
   Chart.defaults.font.family = ${JSON.stringify(BODY_FONT_STACK)};
   new Chart(document.getElementById('chart'), cfg);
 } catch (e) { __postError(e && e.message || e); }`);
@@ -239,9 +242,14 @@ function RichContentWebViewImpl({
   }
 
   const resolvedFontSize = fontSize ?? DEFAULT_FONT_SIZE[kind];
+  // Chart.js grid-line ink — 25% separator, resolved from the sanctioned
+  // palette here (the string is interpolated into the WebView HTML template
+  // exactly like textColor above).
+  const scheme = resolveScheme(useColorScheme());
+  const gridColor = `${theme(scheme).separator}40`;
   const html = useMemo(
-    () => buildHtml(kind, source, isDark, textColor, resolvedFontSize),
-    [kind, source, isDark, textColor, resolvedFontSize],
+    () => buildHtml(kind, source, isDark, textColor, resolvedFontSize, gridColor),
+    [kind, source, isDark, textColor, resolvedFontSize, gridColor],
   );
 
   // All state transitions happen in event handlers (compiler constraint —
@@ -323,7 +331,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   fallbackText: {
-    fontFamily: MONO_FONT,
+    fontFamily: fonts.mono,
     fontSize: 12,
     lineHeight: 17,
   },

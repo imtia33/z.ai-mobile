@@ -4,13 +4,15 @@
  * Per the Keystone reference app pattern (NOT Stack.Protected).
  */
 import { useEffect } from 'react';
-import { View, ActivityIndicator } from 'react-native';
+import { View, ActivityIndicator, useColorScheme } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSession } from '@/lib/session';
+import { theme, resolveScheme } from '@/constants/tokens';
 
 export default function Index() {
   const router = useRouter();
   const { user, isLoading } = useSession();
+  const c = theme(resolveScheme(useColorScheme()));
 
   useEffect(() => {
     if (isLoading) return;
@@ -25,8 +27,8 @@ export default function Index() {
   }, [user, isLoading, router]);
 
   return (
-    <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: '#0a0a0c' }}>
-      <ActivityIndicator size="large" color="#0d9fff" />
+    <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: c.background }}>
+      <ActivityIndicator size="large" color={c.chatAccent} />
     </View>
   );
 }

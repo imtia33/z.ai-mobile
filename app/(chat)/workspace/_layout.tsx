@@ -8,14 +8,17 @@
  * `index` still redirects to `files` (ChatHeader pushes '/(chat)/workspace').
  */
 import { Stack } from 'expo-router';
+import { useColorScheme } from 'react-native';
+import { theme, resolveScheme } from '@/constants/tokens';
 
 export default function WorkspaceLayout() {
+  const c = theme(resolveScheme(useColorScheme()));
   return (
     <Stack
       screenOptions={{
         headerShown: false,
         animation: 'none',
-        contentStyle: { backgroundColor: '#0a0a0c' },
+        contentStyle: { backgroundColor: c.background },
       }}
     >
       <Stack.Screen name="index" />

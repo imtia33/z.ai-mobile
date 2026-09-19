@@ -33,6 +33,8 @@ import React from 'react';
 import { View, Text, Pressable, useColorScheme, Alert, StyleSheet } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
+import { theme, resolveScheme, dropdownShadowStyle } from '@/constants/tokens';
+
 interface HistoryRowProps {
   /** Chat title (summary). Falls back to the italic "New chat" placeholder. */
   title: string;
@@ -61,16 +63,16 @@ export function HistoryRow({
   onTogglePin,
   onDelete,
 }: HistoryRowProps) {
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const scheme = resolveScheme(useColorScheme());
+  const c = theme(scheme);
 
-  const textColor = isDark ? '#d1d5db' : '#374151'; // gray-300 / gray-700
-  const activeTextColor = isDark ? '#f5f5f7' : '#0a0a0c'; // gray-900 dark:white
-  const placeholderColor = isDark ? '#6b7280' : '#9ca3af'; // gray-400/500
-  const activeRowBg = isDark ? 'rgba(31,41,55,0.30)' : 'rgba(249,250,251,0.80)'; // gray-800/30 dark · gray-50/80 light
-  const menuBg = isDark ? '#1a1a1f' : '#ffffff';
-  const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
-  const dangerColor = '#ef4444';
+  const textColor = c.mutedForeground;
+  const activeTextColor = c.foreground;
+  const placeholderColor = c.muted;
+  const activeRowBg = c.elements.itemBackgroundActive;
+  const menuBg = c.overlay;
+  const borderColor = c.border;
+  const dangerColor = c.danger;
 
   /*
    * Display label: fall back to "New chat" when no title has been generated
@@ -156,7 +158,7 @@ export function HistoryRow({
             style={StyleSheet.absoluteFill}
           />
           {/* ⋯ menu — plain RN Views (no new deps) */}
-          <View style={[styles.menu, { backgroundColor: menuBg, borderColor }]}>
+          <View style={[styles.menu, dropdownShadowStyle(scheme), { backgroundColor: menuBg, borderColor }]}>
             <Pressable
               onPress={handleRenamePress}
               accessibilityRole="button"
@@ -234,11 +236,8 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     zIndex: 30,
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOpacity: 0.25,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 4 },
+    // shadow + elevation come from dropdownShadowStyle(scheme) at the call
+    // site (theme-fix-F) — was a hardcoded black shadow block.
   },
   menuItem: {
     flexDirection: 'row',

@@ -7,7 +7,7 @@
  */
 
 import React, { useMemo } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { ScreenContainer } from '@/components/ScreenContainer';
@@ -15,9 +15,13 @@ import { PreviewPane } from '@/components/workbench/PreviewPane';
 import { EmptyState } from '@/components/workbench/WorkspaceStates';
 import { getActiveWorkspace, type ActiveWorkspace } from '@/components/workbench/workspace-store';
 import { previewUrlFor } from '@/components/workbench/workspace-api';
+import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
 
 export default function PreviewScreen() {
   const router = useRouter();
+  const scheme = resolveScheme(useColorScheme());
+  const c = theme(scheme);
+  const styles = useMemo(() => createStyles(c), [c]);
   const params = useLocalSearchParams<{ chatId?: string; workspace_id?: string }>();
 
   const ws = useMemo<ActiveWorkspace | null>(() => {
@@ -35,7 +39,7 @@ export default function PreviewScreen() {
     <ScreenContainer>
       <View style={styles.header}>
         <Pressable onPress={() => router.back()} hitSlop={10} style={styles.headerBtn}>
-          <Icon name="arrow-left" size={22} color="#f5f5f7" />
+          <Icon name="arrow-left" size={22} color={c.foreground} />
         </Pressable>
         <View style={styles.headerCenter}>
           <Text style={styles.title}>Preview</Text>
@@ -62,18 +66,20 @@ export default function PreviewScreen() {
   );
 }
 
-const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: '#23252b',
-    backgroundColor: '#0a0a0c',
-  },
-  headerBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  headerCenter: { flex: 1, alignItems: 'center', marginHorizontal: 4 },
-  title: { color: '#f5f5f7', fontSize: 16, fontWeight: '600' },
-  subtitle: { color: '#7a8087', fontSize: 11, marginTop: 2 },
-});
+/** Scheme-aware styles — factory over the sanctioned token palette. */
+const createStyles = (c: ColorPalette) =>
+  StyleSheet.create({
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 8,
+      paddingVertical: 10,
+      borderBottomWidth: 1,
+      borderBottomColor: c.border,
+      backgroundColor: c.background,
+    },
+    headerBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+    headerCenter: { flex: 1, alignItems: 'center', marginHorizontal: 4 },
+    title: { color: c.foreground, fontSize: 16, fontWeight: '600' },
+    subtitle: { color: c.muted, fontSize: 11, marginTop: 2 },
+  });

@@ -33,6 +33,7 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { getImagePicker, getDocumentPicker } from '@/lib/native-caps';
 import { showToast } from '@/lib/toast';
 import type { PickedAsset } from '@/lib/files';
+import { theme, resolveScheme, alpha } from '@/constants/tokens';
 
 export type AttachSource = 'camera' | 'photos' | 'files';
 
@@ -64,13 +65,13 @@ const showRebuildToast = () =>
 
 export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onAssets }, ref) => {
   const sheetRef = useRef<BottomSheetMethods>(null);
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const scheme = resolveScheme(useColorScheme());
+  const c = theme(scheme);
 
-  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
-  const mutedColor = isDark ? '#9aa' : '#666';
-  const cardBg = isDark ? '#141418' : '#f8f8fa';
-  const separatorColor = isDark ? '#232329' : '#ececf0';
+  const textColor = c.foreground;
+  const mutedColor = c.muted;
+  const cardBg = c.surface;
+  const separatorColor = c.elements.dividerColor;
 
   useImperativeHandle(ref, () => ({
     present: () => sheetRef.current?.present(),
@@ -174,7 +175,7 @@ export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onAssets }, ref)
     <BottomSheetModal
       ref={sheetRef}
       enablePanDownToClose={true}
-      backgroundStyle={{ backgroundColor: isDark ? '#0a0a0c' : '#fff' }}
+      backgroundStyle={{ backgroundColor: c.background }}
     >
       <BottomSheetView style={{ width: '100%', paddingHorizontal: 16, paddingBottom: 28, paddingTop: 4 }}>
         {/* Header — HeroUI BottomSheet.Title/Description anatomy */}
@@ -226,12 +227,12 @@ export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onAssets }, ref)
                     width: 44,
                     height: 44,
                     borderRadius: 22,
-                    backgroundColor: 'rgba(13, 159, 255, 0.12)',
+                    backgroundColor: alpha.chatAccent[10],
                     alignItems: 'center',
                     justifyContent: 'center',
                   }}
                 >
-                  <Icon name={opt.icon} size={21} color="#0d9fff" />
+                  <Icon name={opt.icon} size={21} color={c.chatAccent} />
                 </View>
                 <View style={{ flex: 1 }}>
                   <Text style={{ fontSize: 15, fontWeight: '600', color: textColor }}>
@@ -254,3 +255,5 @@ export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onAssets }, ref)
     </BottomSheetModal>
   );
 });
+
+AttachSheet.displayName = 'AttachSheet';

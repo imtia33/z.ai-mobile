@@ -13,6 +13,7 @@ import {
   type BottomSheetMethods,
 } from '@expo/ui/community/bottom-sheet';
 import { SecureStore } from '@/lib/secure-store-weak';
+import { theme, resolveScheme } from '@/constants/tokens';
 
 const AUTH_URL = 'https://chat.z.ai/auth';
 
@@ -53,8 +54,8 @@ export const AuthBottomSheet = forwardRef<
   }
 >(({ onClose, onAccountCaptured }, ref) => {
   const sheetRef = useRef<BottomSheetMethods>(null);
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const scheme = resolveScheme(useColorScheme());
+  const c = theme(scheme);
   const hasClosed = useRef(false);
 
   useImperativeHandle(ref, () => ({
@@ -332,35 +333,35 @@ export const AuthBottomSheet = forwardRef<
           onClose(false);
         }
       }}
-      backgroundStyle={{ backgroundColor: isDark ? '#0a0a0c' : '#fff' }}
+      backgroundStyle={{ backgroundColor: c.background }}
     >
       <BottomSheetView style={{ flex: 1 }}>
         {/* Header */}
         <View style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 8 }}>
-          <Text style={{ color: isDark ? '#f5f5f7' : '#0a0a0c', fontSize: 16, fontWeight: '700' }}>
+          <Text style={{ color: c.foreground, fontSize: 16, fontWeight: '700' }}>
             Sign in to Zai
           </Text>
-          <Text style={{ color: isDark ? '#9aa' : '#666', fontSize: 12, marginTop: 2 }}>
+          <Text style={{ color: c.muted, fontSize: 12, marginTop: 2 }}>
             Swipe down to cancel
           </Text>
         </View>
 
         {/* The real z.ai auth page */}
-        <View style={{ flex: 1, backgroundColor: isDark ? '#0a0a0c' : '#fff' }}>
+        <View style={{ flex: 1, backgroundColor: c.background }}>
           <WebView
             source={{ uri: AUTH_URL }}
             onMessage={handleMessage}
             onShouldStartLoadWithRequest={handleNavigation}
             injectedJavaScript={INJECTED_JS}
-            style={{ flex: 1, backgroundColor: isDark ? '#0a0a0c' : '#fff' }}
+            style={{ flex: 1, backgroundColor: c.background }}
             javaScriptEnabled
             domStorageEnabled
             cookiesEnabled
             sharedCookiesEnabled
             startInLoadingState={true}
             renderLoading={() => (
-              <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: isDark ? '#0a0a0c' : '#fff' }}>
-                <ActivityIndicator size="large" color="#0d9fff" />
+              <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: c.background }}>
+                <ActivityIndicator size="large" color={c.chatAccent} />
               </View>
             )}
           />
@@ -369,3 +370,5 @@ export const AuthBottomSheet = forwardRef<
     </BottomSheetModal>
   );
 });
+
+AuthBottomSheet.displayName = 'AuthBottomSheet';

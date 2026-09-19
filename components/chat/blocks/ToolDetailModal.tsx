@@ -31,7 +31,7 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 
 import { HeroModal } from './HeroModal';
 import { ToolIconChip } from './ToolCallCard';
-import { getAmplifyTokens, MONO_FONT, type AmplifyTokens } from '../markdown/amplifyTokens';
+import { fonts, theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
 import { getToolMeta } from '@/lib/blocks';
 import {
   AlertCircleIcon,
@@ -51,6 +51,11 @@ export interface ToolDetail {
   /** Round 39: execution duration from the result metadata (ms). */
   duration?: number;
 }
+
+// Shiki dark-plus leaf (lib/highlight.ts loads dark-plus only): the raw-JSON
+// <pre> keeps the dark-plus token color in both schemes until light-plus is
+// added there.
+const codeFg = '#d4d4d4';
 
 type PillState = 'running' | 'done' | 'error';
 
@@ -154,34 +159,34 @@ function SpinningLoader({ size, color }: { size: number; color: string }) {
   );
 }
 
-function StatusPill({ state, tokens }: { state: PillState; tokens: AmplifyTokens }) {
+function StatusPill({ state, p }: { state: PillState; p: ColorPalette }) {
   if (state === 'running') {
     return (
-      <View style={[styles.pill, { backgroundColor: tokens.bgDepth3 }]}>
-        <SpinningLoader size={11} color={tokens.textSecondary} />
-        <Text style={[styles.pillText, { color: tokens.textSecondary }]}>Running</Text>
+      <View style={[styles.pill, { backgroundColor: p.elements.bgDepth3 }]}>
+        <SpinningLoader size={11} color={p.muted} />
+        <Text style={[styles.pillText, { color: p.muted }]}>Running</Text>
       </View>
     );
   }
   if (state === 'error') {
     return (
-      <View style={[styles.pill, { backgroundColor: 'rgba(227, 0, 11, 0.10)' }]}>
-        <AlertCircleIcon size={11} color={tokens.iconError} />
-        <Text style={[styles.pillText, { color: tokens.iconError }]}>Error</Text>
+      <View style={[styles.pill, { backgroundColor: p.elements.itemBackgroundDanger }]}>
+        <AlertCircleIcon size={11} color={p.elements.iconError} />
+        <Text style={[styles.pillText, { color: p.elements.iconError }]}>Error</Text>
       </View>
     );
   }
   return (
-    <View style={[styles.pill, { backgroundColor: 'rgba(11, 165, 45, 0.12)' }]}>
-      <CheckIcon size={11} color={tokens.iconSuccess} />
-      <Text style={[styles.pillText, { color: tokens.iconSuccess }]}>Done</Text>
+    <View style={[styles.pill, { backgroundColor: p.successSoft }]}>
+      <CheckIcon size={11} color={p.elements.iconSuccess} />
+      <Text style={[styles.pillText, { color: p.elements.iconSuccess }]}>Done</Text>
     </View>
   );
 }
 
 /** Copy affordance for path/url values (RN core Clipboard — the same module
  *  app/(chat)/workspace/viewer.tsx uses; no clipboard package in the build). */
-function CopyPathButton({ value, tokens }: { value: string; tokens: AmplifyTokens }) {
+function CopyPathButton({ value, p }: { value: string; p: ColorPalette }) {
   const [copied, setCopied] = useState(false);
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   React.useEffect(() => () => {
@@ -207,7 +212,7 @@ function CopyPathButton({ value, tokens }: { value: string; tokens: AmplifyToken
       <MaterialCommunityIcons
         name={copied ? 'check' : 'content-copy'}
         size={12}
-        color={copied ? tokens.iconSuccess : tokens.textTertiary}
+        color={copied ? p.elements.iconSuccess : p.elements.textTertiary}
       />
     </Pressable>
   );
@@ -220,11 +225,11 @@ const MAX_DEPTH = 2; // nested key-value expansion depth, then pretty JSON
 
 /** String value cell: paths/code mono + copy; long strings clamp with
  *  expand-on-tap ("line-truncated with expand-on-tap"). */
-function StringValue({ text, tokens, error }: { text: string; tokens: AmplifyTokens; error?: boolean }) {
+function StringValue({ text, p, error }: { text: string; p: ColorPalette; error?: boolean }) {
   const [expanded, setExpanded] = useState(false);
   const mono = looksLikeCode(text);
   const clampable = text.length > LONG_STRING || text.split('\n').length > 4;
-  const color = error ? tokens.iconError : tokens.textPrimary;
+  const color = error ? p.elements.iconError : p.elements.textPrimary;
   const body = (
     <Text
       selectable
@@ -240,14 +245,14 @@ function StringValue({ text, tokens, error }: { text: string; tokens: AmplifyTok
         {clampable ? (
           <Pressable accessibilityRole="button" onPress={() => setExpanded((v) => !v)} style={styles.flexText}>
             {body}
-            <Text style={[styles.expandHint, { color: tokens.textTertiary }]}>
+            <Text style={[styles.expandHint, { color: p.elements.textTertiary }]}>
               {expanded ? 'Tap to collapse' : 'Tap to expand'}
             </Text>
           </Pressable>
         ) : (
           <View style={styles.flexText}>{body}</View>
         )}
-        <CopyPathButton value={text} tokens={tokens} />
+        <CopyPathButton value={text} p={p} />
       </View>
     );
   }
@@ -259,7 +264,7 @@ function StringValue({ text, tokens, error }: { text: string; tokens: AmplifyTok
       onPress={() => setExpanded((v) => !v)}
     >
       {body}
-      <Text style={[styles.expandHint, { color: tokens.textTertiary }]}>
+      <Text style={[styles.expandHint, { color: p.elements.textTertiary }]}>
         {expanded ? 'Tap to collapse' : 'Tap to expand'}
       </Text>
     </Pressable>
@@ -272,19 +277,19 @@ function StringValue({ text, tokens, error }: { text: string; tokens: AmplifyTok
 function NodeSummary({
   label,
   value,
-  tokens,
+  p,
   error,
   depth,
 }: {
   label: string;
   value: unknown;
-  tokens: AmplifyTokens;
+  p: ColorPalette;
   error?: boolean;
   depth: number;
 }) {
   const [open, setOpen] = useState(false);
   if (depth >= MAX_DEPTH) {
-    return <StringValue text={pretty(value)} tokens={tokens} error={error} />;
+    return <StringValue text={pretty(value)} p={p} error={error} />;
   }
   return (
     <View style={styles.nodeWrap}>
@@ -295,19 +300,19 @@ function NodeSummary({
         style={styles.nodeToggle}
         hitSlop={4}
       >
-        <Text style={[styles.nodeLabel, { color: tokens.textSecondary }]}>{label}</Text>
+        <Text style={[styles.nodeLabel, { color: p.muted }]}>{label}</Text>
         <View style={{ transform: [{ rotate: open ? '180deg' : '0deg' }], opacity: 0.7 }}>
-          <ChevronDownIcon size={12} color={tokens.textSecondary} />
+          <ChevronDownIcon size={12} color={p.muted} />
         </View>
       </Pressable>
       {open && (
-        <View style={[styles.nodeCard, { backgroundColor: tokens.bgDepth1, borderColor: tokens.borderSoft }]}>
+        <View style={[styles.nodeCard, { backgroundColor: p.elements.bgDepth1, borderColor: `${p.border}80` }]}>
           {Array.isArray(value) ? (
-            <IndexedRows items={value} tokens={tokens} error={error} depth={depth + 1} />
+            <IndexedRows items={value} p={p} error={error} depth={depth + 1} />
           ) : (
             <KeyValueEntries
               entries={Object.entries(value as Record<string, unknown>)}
-              tokens={tokens}
+              p={p}
               error={error}
               depth={depth + 1}
             />
@@ -320,28 +325,28 @@ function NodeSummary({
 
 function ValueCell({
   value,
-  tokens,
+  p,
   error,
   depth = 0,
 }: {
   value: unknown;
-  tokens: AmplifyTokens;
+  p: ColorPalette;
   error?: boolean;
   depth?: number;
 }) {
   if (value === null || value === undefined) {
-    return <Text style={[styles.monoValue, { color: tokens.textTertiary }]}>null</Text>;
+    return <Text style={[styles.monoValue, { color: p.elements.textTertiary }]}>null</Text>;
   }
-  if (typeof value === 'string') return <StringValue text={value} tokens={tokens} error={error} />;
+  if (typeof value === 'string') return <StringValue text={value} p={p} error={error} />;
   if (typeof value === 'number' || typeof value === 'boolean') {
-    return <Text style={[styles.monoValue, { color: tokens.textPrimary }]}>{String(value)}</Text>;
+    return <Text style={[styles.monoValue, { color: p.elements.textPrimary }]}>{String(value)}</Text>;
   }
   if (Array.isArray(value)) {
     return (
       <NodeSummary
         label={`${value.length} item${value.length === 1 ? '' : 's'}`}
         value={value}
-        tokens={tokens}
+        p={p}
         error={error}
         depth={depth}
       />
@@ -353,30 +358,30 @@ function ValueCell({
       <NodeSummary
         label={`${keys.length} field${keys.length === 1 ? '' : 's'}`}
         value={value}
-        tokens={tokens}
+        p={p}
         error={error}
         depth={depth}
       />
     );
   }
-  return <Text style={[styles.monoValue, { color: tokens.textPrimary }]}>{String(value)}</Text>;
+  return <Text style={[styles.monoValue, { color: p.elements.textPrimary }]}>{String(value)}</Text>;
 }
 
 /** One key-value card body: key line (humanized, small caps) + value cell,
  *  hairline separators between rows. */
 function KeyValueEntries({
   entries,
-  tokens,
+  p,
   error,
   depth = 0,
 }: {
   entries: Array<[string, unknown]>;
-  tokens: AmplifyTokens;
+  p: ColorPalette;
   error?: boolean;
   depth?: number;
 }) {
   if (entries.length === 0) {
-    return <Text style={[styles.emptyText, { color: tokens.textTertiary }]}>No fields</Text>;
+    return <Text style={[styles.emptyText, { color: p.elements.textTertiary }]}>No fields</Text>;
   }
   return (
     <View>
@@ -385,11 +390,11 @@ function KeyValueEntries({
           key={`${k}-${i}`}
           style={[
             styles.kvRow,
-            i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: tokens.border },
+            i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: p.border },
           ]}
         >
-          <Text style={[styles.kvKey, { color: tokens.textTertiary }]}>{humanizeKey(k)}</Text>
-          <ValueCell value={v} tokens={tokens} error={error} depth={depth} />
+          <Text style={[styles.kvKey, { color: p.elements.textTertiary }]}>{humanizeKey(k)}</Text>
+          <ValueCell value={v} p={p} error={error} depth={depth} />
         </View>
       ))}
     </View>
@@ -399,12 +404,12 @@ function KeyValueEntries({
 /** Array result body — item rows with index chips (capped at MAX_ITEMS). */
 function IndexedRows({
   items,
-  tokens,
+  p,
   error,
   depth = 0,
 }: {
   items: unknown[];
-  tokens: AmplifyTokens;
+  p: ColorPalette;
   error?: boolean;
   depth?: number;
 }) {
@@ -417,19 +422,19 @@ function IndexedRows({
           style={[
             styles.kvRow,
             styles.itemRow,
-            i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: tokens.border },
+            i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: p.border },
           ]}
         >
-          <View style={[styles.indexChip, { backgroundColor: tokens.bgDepth3 }]}>
-            <Text style={[styles.indexText, { color: tokens.textTertiary }]}>{i + 1}</Text>
+          <View style={[styles.indexChip, { backgroundColor: p.elements.bgDepth3 }]}>
+            <Text style={[styles.indexText, { color: p.elements.textTertiary }]}>{i + 1}</Text>
           </View>
           <View style={styles.flexText}>
-            <ValueCell value={item} tokens={tokens} error={error} depth={depth} />
+            <ValueCell value={item} p={p} error={error} depth={depth} />
           </View>
         </View>
       ))}
       {items.length > MAX_ITEMS && (
-        <Text style={[styles.moreText, { color: tokens.textTertiary }]}>
+        <Text style={[styles.moreText, { color: p.elements.textTertiary }]}>
           +{items.length - MAX_ITEMS} more item{items.length - MAX_ITEMS === 1 ? '' : 's'}
         </Text>
       )}
@@ -440,11 +445,11 @@ function IndexedRows({
 /** Structured section surface — soft card, error tone on isError. */
 function DetailCard({
   children,
-  tokens,
+  p,
   error,
 }: {
   children: React.ReactNode;
-  tokens: AmplifyTokens;
+  p: ColorPalette;
   error?: boolean;
 }) {
   return (
@@ -452,8 +457,8 @@ function DetailCard({
       style={[
         styles.card,
         {
-          backgroundColor: error ? 'rgba(227, 0, 11, 0.08)' : tokens.bgDepth2,
-          borderColor: error ? tokens.iconError : tokens.border,
+          backgroundColor: error ? p.elements.itemBackgroundDanger : p.elements.bgDepth2,
+          borderColor: error ? p.elements.iconError : p.border,
         },
       ]}
     >
@@ -462,10 +467,12 @@ function DetailCard({
   );
 }
 
-function JsonBlock({ text, tone, tokens }: { text: string; tone: 'default' | 'error'; tokens: AmplifyTokens }) {
+function JsonBlock({ text, tone, p }: { text: string; tone: 'default' | 'error'; p: ColorPalette }) {
   return (
-    <View style={[styles.jsonBlock, tone === 'error' && styles.jsonBlockError]}>
-      <Text style={[styles.jsonText, { color: tone === 'error' ? tokens.iconError : tokens.codeFg }]} selectable>
+    <View
+      style={[styles.jsonBlock, tone === 'error' && { backgroundColor: p.elements.itemBackgroundDanger }]}
+    >
+      <Text style={[styles.jsonText, { color: tone === 'error' ? p.elements.iconError : codeFg }]} selectable>
         {text}
       </Text>
     </View>
@@ -479,13 +486,13 @@ function RawJsonDisclosure({
   resultJson,
   hasResult,
   isError,
-  tokens,
+  p,
 }: {
   argsJson: string;
   resultJson: string;
   hasResult: boolean;
   isError: boolean;
-  tokens: AmplifyTokens;
+  p: ColorPalette;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -497,19 +504,19 @@ function RawJsonDisclosure({
         style={styles.rawToggle}
         hitSlop={{ top: 6, bottom: 6 }}
       >
-        <Text style={[styles.rawLabel, { color: tokens.textTertiary }]}>Raw JSON</Text>
+        <Text style={[styles.rawLabel, { color: p.elements.textTertiary }]}>Raw JSON</Text>
         <View style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}>
-          <ChevronDownIcon size={12} color={tokens.textTertiary} />
+          <ChevronDownIcon size={12} color={p.elements.textTertiary} />
         </View>
       </Pressable>
       {open && (
         <View style={styles.rawBody}>
-          <Text style={[styles.rawSection, { color: tokens.textTertiary }]}>Arguments</Text>
-          <JsonBlock text={argsJson} tone="default" tokens={tokens} />
+          <Text style={[styles.rawSection, { color: p.elements.textTertiary }]}>Arguments</Text>
+          <JsonBlock text={argsJson} tone="default" p={p} />
           {hasResult && (
             <>
-              <Text style={[styles.rawSection, { color: tokens.textTertiary }]}>Result</Text>
-              <JsonBlock text={resultJson} tone={isError ? 'error' : 'default'} tokens={tokens} />
+              <Text style={[styles.rawSection, { color: p.elements.textTertiary }]}>Result</Text>
+              <JsonBlock text={resultJson} tone={isError ? 'error' : 'default'} p={p} />
             </>
           )}
         </View>
@@ -522,8 +529,7 @@ function RawJsonDisclosure({
 
 function ToolDetailModalImpl({ detail, onClose }: { detail: ToolDetail | null; onClose: () => void }) {
   const colorScheme = useColorScheme();
-  const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
-  const tokens = getAmplifyTokens(isDark);
+  const p = theme(resolveScheme(colorScheme));
 
   const argsJson = useMemo(() => pretty(detail?.args), [detail?.args]);
   const resultJson = useMemo(() => pretty(detail?.result), [detail?.result]);
@@ -549,36 +555,36 @@ function ToolDetailModalImpl({ detail, onClose }: { detail: ToolDetail | null; o
       dismissLabel="Close tool details"
     >
       <View style={styles.gap}>
-        {!!detail?.meta && <Text style={[styles.meta, { color: tokens.textSecondary }]}>{detail.meta}</Text>}
+        {!!detail?.meta && <Text style={[styles.meta, { color: p.muted }]}>{detail.meta}</Text>}
 
         {/* status row — Running / Done / Error pill + duration (ms metadata) */}
         <View style={styles.statusRow}>
-          <StatusPill state={state} tokens={tokens} />
+          <StatusPill state={state} p={p} />
           {typeof detail?.duration === 'number' && Number.isFinite(detail.duration) && (
-            <Text style={[styles.duration, { color: tokens.textTertiary }]}>{formatDuration(detail.duration)}</Text>
+            <Text style={[styles.duration, { color: p.elements.textTertiary }]}>{formatDuration(detail.duration)}</Text>
           )}
         </View>
 
         {argsInfo && (
           <>
-            <Text style={[styles.sectionLabel, { color: tokens.textSecondary }]}>Inputs</Text>
-            <DetailCard tokens={tokens}>
+            <Text style={[styles.sectionLabel, { color: p.muted }]}>Inputs</Text>
+            <DetailCard p={p}>
               {argsInfo.kind === 'entries' ? (
-                <KeyValueEntries entries={argsInfo.entries} tokens={tokens} />
+                <KeyValueEntries entries={argsInfo.entries} p={p} />
               ) : (
-                <StringValue text={argsInfo.text} tokens={tokens} />
+                <StringValue text={argsInfo.text} p={p} />
               )}
             </DetailCard>
           </>
         )}
 
-        <Text style={[styles.sectionLabel, { color: tokens.textSecondary }]}>Result</Text>
+        <Text style={[styles.sectionLabel, { color: p.muted }]}>Result</Text>
         {detail?.result !== undefined ? (
-          <DetailCard tokens={tokens} error={detail.isError === true}>
-            <ResultValue result={detail.result} isError={detail.isError === true} tokens={tokens} />
+          <DetailCard p={p} error={detail.isError === true}>
+            <ResultValue result={detail.result} isError={detail.isError === true} p={p} />
           </DetailCard>
         ) : (
-          <Text style={[styles.pendingText, { color: tokens.textSecondary }]}>Still running…</Text>
+          <Text style={[styles.pendingText, { color: p.muted }]}>Still running…</Text>
         )}
 
         <RawJsonDisclosure
@@ -586,7 +592,7 @@ function ToolDetailModalImpl({ detail, onClose }: { detail: ToolDetail | null; o
           resultJson={resultJson}
           hasResult={detail?.result !== undefined}
           isError={detail?.isError === true}
-          tokens={tokens}
+          p={p}
         />
       </View>
     </HeroModal>
@@ -598,35 +604,35 @@ function ToolDetailModalImpl({ detail, onClose }: { detail: ToolDetail | null; o
 function ResultValue({
   result,
   isError,
-  tokens,
+  p,
 }: {
   result: unknown;
   isError: boolean;
-  tokens: AmplifyTokens;
+  p: ColorPalette;
 }) {
   const parsed = useMemo(() => normalizeResult(result), [result]);
   if (parsed === null || parsed === undefined) {
-    return <Text style={[styles.emptyText, { color: tokens.textTertiary }]}>—</Text>;
+    return <Text style={[styles.emptyText, { color: p.elements.textTertiary }]}>—</Text>;
   }
   if (typeof parsed === 'string') {
     if (!parsed.trim()) {
-      return <Text style={[styles.emptyText, { color: tokens.textTertiary }]}>(empty)</Text>;
+      return <Text style={[styles.emptyText, { color: p.elements.textTertiary }]}>(empty)</Text>;
     }
-    return <StringValue text={parsed} tokens={tokens} error={isError} />;
+    return <StringValue text={parsed} p={p} error={isError} />;
   }
   if (Array.isArray(parsed)) {
-    return <IndexedRows items={parsed} tokens={tokens} error={isError} />;
+    return <IndexedRows items={parsed} p={p} error={isError} />;
   }
   if (typeof parsed === 'object') {
     return (
       <KeyValueEntries
         entries={Object.entries(parsed as Record<string, unknown>)}
-        tokens={tokens}
+        p={p}
         error={isError}
       />
     );
   }
-  return <Text style={[styles.monoValue, { color: isError ? tokens.iconError : tokens.textPrimary }]}>{String(parsed)}</Text>;
+  return <Text style={[styles.monoValue, { color: isError ? p.elements.iconError : p.elements.textPrimary }]}>{String(parsed)}</Text>;
 }
 
 const styles = StyleSheet.create({
@@ -698,7 +704,7 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   monoValue: {
-    fontFamily: MONO_FONT,
+    fontFamily: fonts.mono,
     fontSize: 12,
     lineHeight: 18,
   },
@@ -796,9 +802,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#1e1e1e', // Shiki dark-plus <pre> surface
     borderRadius: 8,
     padding: 12,
-  },
-  jsonBlockError: {
-    backgroundColor: 'rgba(227, 0, 11, 0.08)',
   },
   jsonText: {
     fontFamily: 'Menlo',

@@ -13,7 +13,8 @@ import { ExternalLink } from './external-link';
 import { ThemedText } from './themed-text';
 import { ThemedView } from './themed-view';
 
-import { Colors, MaxContentWidth, Spacing } from '@/constants/theme';
+import { MaxContentWidth, Spacing } from '@/constants/theme';
+import { theme, resolveScheme } from '@/constants/tokens';
 
 export default function AppTabs() {
   return (
@@ -49,7 +50,7 @@ export function TabButton({ children, isFocused, ...props }: TabTriggerSlotProps
 
 export function CustomTabList(props: TabListProps) {
   const scheme = useColorScheme();
-  const colors = Colors[scheme === 'unspecified' ? 'light' : scheme];
+  const c = theme(resolveScheme(scheme === 'unspecified' ? null : scheme));
 
   return (
     <View {...props} style={styles.tabListContainer}>
@@ -64,7 +65,7 @@ export function CustomTabList(props: TabListProps) {
           <Pressable style={styles.externalPressable}>
             <ThemedText type="link">Docs</ThemedText>
             <SymbolView
-              tintColor={colors.text}
+              tintColor={c.foreground}
               name={{ ios: 'arrow.up.right.square', web: 'link' }}
               size={12}
             />

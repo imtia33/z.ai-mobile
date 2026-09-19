@@ -38,10 +38,71 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { useSession } from '@/lib/session';
 import { useAppTheme } from '@/lib/theme';
+import { theme, dropdownShadowStyle, alpha, type ColorPalette } from '@/constants/tokens';
 
 interface Props {
   /** Opens the settings sheet — the screen closes the drawer first. */
   onOpenSettings: () => void;
+}
+
+/** HeroUI Menu.Item anatomy: muted leading icon + title, ≥44pt row.
+ *  MODULE SCOPE on purpose (react-hooks/static-components): defining it
+ *  inside DrawerUserBar created a new component identity every render —
+ *  the parent now passes its resolved palette in via `c`. */
+function MenuItem({
+  icon,
+  label,
+  danger = false,
+  onPress,
+  disabled = false,
+  c,
+}: {
+  icon: string;
+  label: string;
+  danger?: boolean;
+  onPress: () => void;
+  disabled?: boolean;
+  c: ColorPalette;
+}) {
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={({ pressed }) => ({
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
+        minHeight: 44,
+        paddingHorizontal: 14,
+        paddingVertical: 10,
+        opacity: disabled ? 0.5 : pressed ? 0.55 : 1,
+      })}
+    >
+      <View
+        style={{
+          width: 30,
+          height: 30,
+          borderRadius: 15,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: danger ? c.dangerSoft : c.surfaceSecondary,
+        }}
+      >
+        <Icon name={icon} size={16} color={danger ? c.danger : c.muted} />
+      </View>
+      <Text
+        style={{
+          fontSize: 14,
+          fontWeight: '500',
+          color: danger ? c.danger : c.foreground,
+        }}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
 }
 
 export function DrawerUserBar({ onOpenSettings }: Props) {
@@ -55,14 +116,17 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
   const [confirming, setConfirming] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
 
-  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
-  const mutedColor = isDark ? '#9aa' : '#666';
-  const surfaceColor = isDark ? '#1a1a1f' : '#ffffff';
-  const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
-  const separatorColor = isDark ? '#26262c' : '#ececf0';
-  const dangerSoftBg = isDark ? 'rgba(239,68,68,0.12)' : 'rgba(239,68,68,0.08)';
-  const dangerColor = '#ef4444';
-  const accentColor = '#0d9fff';
+  // Token-anchored role colors (was isDark hex/rgba ternaries) — see the
+  // note at useAppTheme: the theme context IS the effective scheme.
+  const c = theme(isDark ? 'dark' : 'light');
+
+  const textColor = c.foreground;
+  const mutedColor = c.muted;
+  const surfaceColor = c.overlay;
+  const borderColor = c.border;
+  const separatorColor = c.separator;
+  const dangerColor = c.danger;
+  const accentColor = c.chatAccent;
 
   const displayName = user?.name && user.name.trim().length > 0 ? user.name : 'Account';
   const subtitle = user?.email && user.email.trim().length > 0 ? user.email : 'z.ai account';
@@ -113,9 +177,9 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
           width: size,
           height: size,
           borderRadius: size / 2,
-          backgroundColor: isDark ? 'rgba(13,159,255,0.15)' : 'rgba(13,159,255,0.12)',
+          backgroundColor: c.elements.itemBackgroundAccent,
           borderWidth: 1,
-          borderColor: isDark ? 'rgba(13,159,255,0.4)' : 'rgba(13,159,255,0.35)',
+          borderColor: alpha.chatAccent[40],
           alignItems: 'center',
           justifyContent: 'center',
         }}
@@ -124,58 +188,8 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
       </View>
     );
 
-  /** HeroUI Menu.Item anatomy: muted leading icon + title, ≥44pt row. */
-  const MenuItem = ({
-    icon,
-    label,
-    danger = false,
-    onPress,
-    disabled = false,
-  }: {
-    icon: string;
-    label: string;
-    danger?: boolean;
-    onPress: () => void;
-    disabled?: boolean;
-  }) => (
-    <Pressable
-      onPress={onPress}
-      disabled={disabled}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      style={({ pressed }) => ({
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 12,
-        minHeight: 44,
-        paddingHorizontal: 14,
-        paddingVertical: 10,
-        opacity: disabled ? 0.5 : pressed ? 0.55 : 1,
-      })}
-    >
-      <View
-        style={{
-          width: 30,
-          height: 30,
-          borderRadius: 15,
-          alignItems: 'center',
-          justifyContent: 'center',
-          backgroundColor: danger ? dangerSoftBg : isDark ? '#24242c' : '#f0f0f2',
-        }}
-      >
-        <Icon name={icon} size={16} color={danger ? dangerColor : mutedColor} />
-      </View>
-      <Text
-        style={{
-          fontSize: 14,
-          fontWeight: '500',
-          color: danger ? dangerColor : textColor,
-        }}
-      >
-        {label}
-      </Text>
-    </Pressable>
-  );
+  /** HeroUI Menu.Item anatomy — rendered via the module-scope MenuItem
+   *  (see top of file); the palette is threaded so it stays scheme-aware. */
 
   return (
     <View style={{ position: 'relative' }}>
@@ -189,16 +203,13 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
             right: 12,
             bottom: 60,
             zIndex: 10,
+            ...dropdownShadowStyle(isDark ? 'dark' : 'light'),
             elevation: 10,
             backgroundColor: surfaceColor,
             borderWidth: 1,
             borderColor,
             borderRadius: 18,
             overflow: 'hidden',
-            shadowColor: '#000',
-            shadowOpacity: 0.35,
-            shadowRadius: 14,
-            shadowOffset: { width: 0, height: 6 },
           }}
         >
           {confirming ? (
@@ -240,7 +251,7 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
                     borderColor,
                     alignItems: 'center',
                     justifyContent: 'center',
-                    backgroundColor: isDark ? '#24242c' : '#f4f4f5',
+                    backgroundColor: c.surfaceSecondary,
                     opacity: pressed ? 0.7 : 1,
                   })}
                 >
@@ -261,7 +272,7 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
                     opacity: signingOut ? 0.5 : pressed ? 0.8 : 1,
                   })}
                 >
-                  <Text style={{ fontSize: 14, fontWeight: '600', color: '#ffffff' }}>
+                  <Text style={{ fontSize: 14, fontWeight: '600', color: c.dangerForeground }}>
                     {signingOut ? 'Signing out…' : 'Sign out'}
                   </Text>
                 </Pressable>
@@ -297,7 +308,7 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
               <View style={{ height: 1, backgroundColor: separatorColor }} />
               <View style={{ paddingVertical: 6 }}>
                 {/* Item 1 — Settings */}
-                <MenuItem icon="cog-outline" label="Settings" onPress={handleSettingsPress} />
+                <MenuItem icon="cog-outline" label="Settings" onPress={handleSettingsPress} c={c} />
                 {/* Item 2 — Dark mode (HeroUI Switch — user directive: the
                     heroui example's switch variant in the user menu). Flip
                     drives the Appearance override at the app root. When the
@@ -325,7 +336,7 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
                       borderRadius: 15,
                       alignItems: 'center',
                       justifyContent: 'center',
-                      backgroundColor: isDark ? '#24242c' : '#f0f0f2',
+                      backgroundColor: c.surfaceSecondary,
                     }}
                   >
                     <Icon
@@ -352,6 +363,7 @@ export function DrawerUserBar({ onOpenSettings }: Props) {
                   label="Sign out"
                   danger
                   onPress={handleSignOutPress}
+                  c={c}
                 />
               </View>
             </>

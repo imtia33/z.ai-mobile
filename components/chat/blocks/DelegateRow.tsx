@@ -52,7 +52,7 @@ import {
   type ToolCallItem,
   type ToolCallsBlock,
 } from '@/lib/blocks';
-import { MONO_FONT } from '../markdown/amplifyTokens';
+import { fonts } from '@/constants/tokens';
 import { ToolInlineLabel, ToolStatusGlyph } from './ToolCallCard';
 import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
 
@@ -344,7 +344,7 @@ const styles = StyleSheet.create({
     opacity: 0.75,
   },
   subPreviewMono: {
-    fontFamily: MONO_FONT,
+    fontFamily: fonts.mono,
     fontSize: 11,
     opacity: 0.9,
   },

@@ -78,7 +78,7 @@ import {
 } from '@/lib/blocks';
 import { AgentIcon, WrenchIcon } from '@/components/icons/amplify-icons';
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer';
-import { getAmplifyTokens } from '../markdown/amplifyTokens';
+import { theme, resolveScheme } from '@/constants/tokens';
 import { Shimmer } from '../markdown/ThinkingPanel';
 import { ToolStatusGlyph } from './ToolCallCard';
 import { AskUserQuestionCard } from './AskUserQuestionCard';
@@ -201,8 +201,7 @@ const REASONING_MAX_HEIGHT = 220;
 
 function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSubmit }: SubagentChainProps) {
   const colorScheme = useColorScheme();
-  const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
-  const tokens = useMemo(() => getAmplifyTokens(isDark), [isDark]);
+  const p = useMemo(() => theme(resolveScheme(colorScheme)), [colorScheme]);
 
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   // ThinkingBox semantics: auto-EXPAND while streaming, auto-COLLAPSE when
@@ -265,22 +264,22 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
           glyph so a plain run never reads as "Subagent". */}
       <View style={styles.agentBadge}>
         {subagentSerial != null ? (
-          <AgentIcon size={20} color={tokens.textSecondary} />
+          <AgentIcon size={20} color={p.muted} />
         ) : (
-          <MaterialCommunityIcons name="tools" size={18} color={tokens.textSecondary} />
+          <MaterialCommunityIcons name="tools" size={18} color={p.muted} />
         )}
-        {active && <PulsingDot color={tokens.textSecondary} />}
+        {active && <PulsingDot color={p.muted} />}
       </View>
       {active ? (
         <Shimmer duration={1}>
-          <Text style={[styles.headerLabel, { color: tokens.textSecondary }]}>{labelText}</Text>
+          <Text style={[styles.headerLabel, { color: p.muted }]}>{labelText}</Text>
         </Shimmer>
       ) : (
-        <Text style={[styles.headerLabel, { color: tokens.textSecondary }]}>{labelText}</Text>
+        <Text style={[styles.headerLabel, { color: p.muted }]}>{labelText}</Text>
       )}
       {/* i-ph:caret-down-bold — closed rotates -90° (Amplify chevron) */}
       <Reanimated.View style={chevronStyle}>
-        <MaterialCommunityIcons name="chevron-down" size={16} color={tokens.textSecondary} />
+        <MaterialCommunityIcons name="chevron-down" size={16} color={p.muted} />
       </Reanimated.View>
     </Pressable>
   );
@@ -294,7 +293,7 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
       {isOpen && (
         <Reanimated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)}>
           {/* the curved elbow connector (ThinkingBox ::after) */}
-          <View style={[styles.elbow, { borderColor: tokens.border }]} />
+          <View style={[styles.elbow, { borderColor: p.border }]} />
 
           <View style={styles.list}>
             {steps.map((step, i) => {
@@ -304,10 +303,10 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                 return (
                   <View key={step.key} style={styles.stepRow}>
                     {/* rail line: mask gap behind the 20px icon */}
-                    {!isFirst && <View style={[styles.lineTop, { backgroundColor: tokens.border }]} />}
-                    {!isLast && <View style={[styles.lineBottom, { backgroundColor: tokens.border }]} />}
+                    {!isFirst && <View style={[styles.lineTop, { backgroundColor: p.border }]} />}
+                    {!isLast && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
                     <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
-                      <MaterialCommunityIcons name="book-open" size={20} color={tokens.textSecondary} />
+                      <MaterialCommunityIcons name="book-open" size={20} color={p.muted} />
                     </View>
                     <View style={styles.reasoningBody}>
                       {/* Round 37: max-height cap — long reasoning scrolls
@@ -359,10 +358,10 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                   }
                   style={styles.stepRow}
                 >
-                  {!isFirst && <View style={[styles.lineTop, { backgroundColor: tokens.border }]} />}
-                  {!isLast && <View style={[styles.lineBottom, { backgroundColor: tokens.border }]} />}
+                  {!isFirst && <View style={[styles.lineTop, { backgroundColor: p.border }]} />}
+                  {!isLast && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
                   <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
-                    <Glyph size={20} color={isError ? tokens.iconError : tokens.textSecondary} />
+                    <Glyph size={20} color={isError ? p.elements.iconError : p.muted} />
                   </View>
                   <View style={styles.toolBody}>
                     {isDelegate ? (
@@ -371,11 +370,11 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                         block={step.block}
                         index={step.index}
                         messageDone={messageDone}
-                        textSecondary={tokens.textSecondary}
-                        border={tokens.border}
+                        textSecondary={p.muted}
+                        border={p.border}
                       />
                     ) : (
-                      <Text style={[styles.toolLabel, { color: tokens.textSecondary }]} numberOfLines={1}>
+                      <Text style={[styles.toolLabel, { color: p.muted }]} numberOfLines={1}>
                         {label}
                       </Text>
                     )}
@@ -390,13 +389,13 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
             {/* i-ph:spinner-gap "Working…" row while the chain is active */}
             {active && (
               <View style={styles.stepRow}>
-                {steps.length > 0 && <View style={[styles.lineBottom, { backgroundColor: tokens.border }]} />}
+                {steps.length > 0 && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
                 <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
-                  <SpinningIcon color={tokens.textSecondary} />
+                  <SpinningIcon color={p.muted} />
                 </View>
                 <View style={styles.toolBody}>
                   <Shimmer duration={1}>
-                    <Text style={[styles.workingLabel, { color: tokens.textSecondary }]}>Working…</Text>
+                    <Text style={[styles.workingLabel, { color: p.muted }]}>Working…</Text>
                   </Shimmer>
                 </View>
               </View>

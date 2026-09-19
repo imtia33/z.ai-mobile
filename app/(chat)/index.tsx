@@ -37,6 +37,7 @@ import Reanimated, { FadeInDown, Easing } from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { Shimmer } from '@/components/chat/markdown/ThinkingPanel';
+import { theme, resolveScheme, alpha } from '@/constants/tokens';
 
 import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatInputBar, type ChatInputBarRef } from '@/components/chat/ChatInputBar';
@@ -120,7 +121,8 @@ export default function ChatScreen() {
   // when it changes after mount (effect below).
   const { user, token, sessionEpoch } = useSession();
   const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const scheme = resolveScheme(colorScheme);
+  const c = theme(scheme);
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -2091,7 +2093,7 @@ export default function ChatScreen() {
               loadingOlder ? (
                 <View style={{ paddingVertical: 10, alignItems: 'center' }}>
                   <Shimmer duration={1}>
-                    <Text style={{ fontSize: 12, color: isDark ? '#9aa' : '#666' }}>Loading earlier messages…</Text>
+                    <Text style={{ fontSize: 12, color: c.muted }}>Loading earlier messages…</Text>
                   </Shimmer>
                 </View>
               ) : null
@@ -2123,17 +2125,17 @@ export default function ChatScreen() {
                 alignItems: 'center',
                 justifyContent: 'center',
                 marginBottom: 20,
-                backgroundColor: isDark ? 'rgba(13,159,255,0.13)' : 'rgba(13,159,255,0.10)',
+                backgroundColor: c.elements.itemBackgroundAccent,
                 borderWidth: 1,
-                borderColor: isDark ? 'rgba(13,159,255,0.22)' : 'rgba(13,159,255,0.18)',
+                borderColor: alpha.chatAccent[20],
               }}
             >
-              <Icon name="sparkles" size={30} color="#0d9fff" />
+              <Icon name="sparkles" size={30} color={c.chatAccent} />
             </View>
-            <Text style={{ fontSize: 24, fontWeight: '700', letterSpacing: -0.4, color: isDark ? '#f5f5f7' : '#0a0a0c', textAlign: 'center', marginBottom: 8 }}>
+            <Text style={{ fontSize: 24, fontWeight: '700', letterSpacing: -0.4, color: c.foreground, textAlign: 'center', marginBottom: 8 }}>
               How can I help you today?
             </Text>
-            <Text style={{ fontSize: 14, lineHeight: 20, color: isDark ? '#9aa0a8' : '#667085', textAlign: 'center' }}>
+            <Text style={{ fontSize: 14, lineHeight: 20, color: c.muted, textAlign: 'center' }}>
               Using {selectedModelName} · {isAgentMode ? 'Agent mode' : 'Chat mode'}
             </Text>
           </Reanimated.View>

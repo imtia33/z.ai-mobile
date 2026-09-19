@@ -16,8 +16,30 @@ import { BottomSheetModalProvider } from '@expo/ui/community/bottom-sheet';
 import { SessionProvider } from '@/lib/session';
 import { ThemeProvider as AppThemeProvider, useAppTheme } from '@/lib/theme';
 import { ToastHost } from '@/lib/toast';
+import { theme } from '@/constants/tokens';
 
 SplashScreen.preventAutoHideAsync();
+
+/** Token-derived navigation themes — expo-router's stock DarkTheme/DefaultTheme
+ *  are non-HeroUI palettes; these re-anchor every nav slot to constants/tokens. */
+const navDark = {
+  ...DarkTheme,
+  primary: theme('dark').accent,
+  background: theme('dark').background,
+  card: theme('dark').surface,
+  text: theme('dark').foreground,
+  border: theme('dark').border,
+  notification: theme('dark').danger,
+};
+const navLight = {
+  ...DefaultTheme,
+  primary: theme('light').accent,
+  background: theme('light').background,
+  card: theme('light').surface,
+  text: theme('light').foreground,
+  border: theme('light').border,
+  notification: theme('light').danger,
+};
 
 /**
  * RootLayout — provider stack only. The theme context (AppThemeProvider)
@@ -43,6 +65,7 @@ function RootShell() {
   // Theme override (lib/theme): the stored pref applied via
   // Appearance.setColorScheme — every useColorScheme() below reflects it.
   const { isDark } = useAppTheme();
+  const c = theme(isDark ? 'dark' : 'light');
 
   // Load fonts — don't block the app (per Keystone reference pattern)
   const [fontsLoaded, fontError] = useFonts({
@@ -66,8 +89,8 @@ function RootShell() {
     <HeroUINativeProvider config={{ devInfo: { stylingPrinciples: false } }}>
       <ToastHost />
       <BottomSheetModalProvider>
-        <ThemeProvider value={isDark ? DarkTheme : DefaultTheme}>
-          <View style={{ flex: 1, width: '100%', backgroundColor: isDark ? '#0a0a0c' : '#fff' }}>
+        <ThemeProvider value={isDark ? navDark : navLight}>
+          <View style={{ flex: 1, width: '100%', backgroundColor: c.background }}>
             <StatusBar
               translucent
               backgroundColor="transparent"

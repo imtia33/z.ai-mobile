@@ -40,6 +40,7 @@ import {
 } from './workspace-api';
 import { copyText } from '@/lib/native-caps';
 import { showToast, showErrorToast, showMiniToast } from '@/lib/toast';
+import { resolveScheme, theme } from '@/constants/tokens';
 
 /** Imperative handle — the workbench only needs present/close/dismiss. */
 export type PublishSheetRef = Pick<BottomSheetMethods, 'present' | 'close' | 'dismiss'>;
@@ -55,8 +56,8 @@ type Phase = 'form' | 'busy' | 'success';
 
 export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, workspaceId, onPublished }, ref) => {
   const sheetRef = useRef<BottomSheetModal>(null);
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const scheme = resolveScheme(useColorScheme());
+  const t = theme(scheme);
 
   const [phase, setPhase] = useState<Phase>('form');
   const [name, setName] = useState('');
@@ -65,13 +66,13 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
   const [loadingPrefill, setLoadingPrefill] = useState(false);
   const [deployedUrl, setDeployedUrl] = useState('');
 
-  // Palette — same family as the workbench header (dark-first surfaces).
-  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
-  const mutedColor = isDark ? '#9aa0a8' : '#667085';
-  const cardBg = isDark ? '#141418' : '#f8f8fa';
-  const separatorColor = isDark ? '#232329' : '#ececf0';
-  const sheetBg = isDark ? '#0a0a0c' : '#ffffff';
-  const accent = '#0d9fff';
+  // Palette — sanctioned theme tokens (HeroUI dark-first palette).
+  const textColor = t.foreground;
+  const mutedColor = t.muted;
+  const cardBg = t.surfaceSecondary;
+  const separatorColor = t.border;
+  const sheetBg = t.background;
+  const accent = t.chatAccent;
 
   const reset = () => {
     setPhase('form');
@@ -170,8 +171,8 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
           <>
             {/* Success — web dialog: "Deployment Successful!" */}
             <View style={styles.successHero}>
-              <View style={[styles.successBadge, { backgroundColor: 'rgba(90,247,142,0.14)' }]}>
-                <Icon name="check-circle" size={26} color="#5af78e" />
+              <View style={[styles.successBadge, { backgroundColor: t.successSoft }]}>
+                <Icon name="check-circle" size={26} color={t.success} />
               </View>
               <Text style={[styles.title, { color: textColor }]}>Deployment Successful!</Text>
               <Text style={[styles.subtitle, { color: mutedColor }]}>
@@ -209,8 +210,8 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
                 accessibilityRole="button"
                 accessibilityLabel="Open deployed site"
               >
-                <Icon name="open-in-new" size={17} color="#ffffff" />
-                <Text style={styles.primaryBtnText}>Open</Text>
+                <Icon name="open-in-new" size={17} color={t.accentForeground} />
+                <Text style={[styles.primaryBtnText, { color: t.accentForeground }]}>Open</Text>
               </Pressable>
             </View>
           </>
@@ -228,7 +229,7 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
             <View
               style={[
                 styles.urlField,
-                { backgroundColor: cardBg, borderColor: error ? '#e03131' : separatorColor },
+                { backgroundColor: cardBg, borderColor: error ? t.danger : separatorColor },
               ]}
             >
               <Text style={[styles.urlFixed, { color: mutedColor }]} numberOfLines={1}>
@@ -247,7 +248,7 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
                 spellCheck={false}
                 keyboardType="ascii-capable"
                 placeholder="my-project"
-                placeholderTextColor={isDark ? '#4a4f57' : '#b0b6bf'}
+                placeholderTextColor={t.fieldPlaceholder}
                 selectionColor={accent}
                 style={[styles.urlInput, { color: accent }]}
               />
@@ -256,7 +257,7 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
               </Text>
             </View>
             {/* Validation / hint — web F() messages, shown under the field */}
-            <Text style={[styles.fieldHint, { color: error ? '#e03131' : mutedColor }]} numberOfLines={2}>
+            <Text style={[styles.fieldHint, { color: error ? t.danger : mutedColor }]} numberOfLines={2}>
               {error ??
                 'Lowercase letters, numbers and hyphens — this is the address people will visit.'}
             </Text>
@@ -272,11 +273,11 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
               accessibilityLabel={buttonLabel}
             >
               {busy ? (
-                <ActivityIndicator size="small" color="#ffffff" />
+                <ActivityIndicator size="small" color={t.accentForeground} />
               ) : (
-                <Icon name={isUpdate ? 'pencil' : 'cloud-upload-outline'} size={17} color="#ffffff" />
+                <Icon name={isUpdate ? 'pencil' : 'cloud-upload-outline'} size={17} color={t.accentForeground} />
               )}
-              <Text style={styles.publishBtnText}>{buttonLabel}</Text>
+              <Text style={[styles.publishBtnText, { color: t.accentForeground }]}>{buttonLabel}</Text>
             </Pressable>
 
             {isUpdate && !busy && (
@@ -356,7 +357,7 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   publishBtnText: {
-    color: '#ffffff',
+    // text color rides inline: t.accentForeground
     fontSize: 15,
     fontWeight: '600',
   },
@@ -426,7 +427,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
   primaryBtnText: {
-    color: '#ffffff',
+    // text color rides inline: t.accentForeground
     fontSize: 14,
     fontWeight: '600',
   },

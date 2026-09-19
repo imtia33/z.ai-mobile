@@ -67,6 +67,7 @@ import { fetchModels } from '@/lib/chat-api';
 import { showErrorToast } from '@/lib/toast';
 import { curateModels, getModelTags } from '@/lib/model-list';
 import type { Model } from '@/lib/types';
+import { theme, resolveScheme, primitives } from '@/constants/tokens';
 
 interface Props {
   selectedModel: string;
@@ -93,21 +94,21 @@ export function ModelPicker({
   onSelect,
   isAgentMode = false,
 }: Props) {
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const scheme = resolveScheme(useColorScheme());
+  const c = theme(scheme);
 
-  // Amplify identity — accent #0d9fff (user directive: Amplify's exact accent
-  // for selected/focus states; --amplify-elements-focus = #0d9fff).
-  const accentColor = '#0d9fff';
+  // Amplify chat-surface identity — the ratified c.chatAccent token for
+  // selected/focus states (was the --amplify-elements-focus hex).
+  const accentColor = c.chatAccent;
 
-  // Trigger pill tokens (dark-first, Rule 5) — preserved from the previous
+  // Trigger pill tokens (theme tokens) — preserved from the previous
   // build so the composer look is unchanged. Raw-RN pill: its 8px radius is
   // the pre-existing chip shape (HeroUI radius tokens own every HeroUI
   // component; this View is not one).
-  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
-  const mutedColor = isDark ? '#9aa' : '#666';
-  const chipBg = isDark ? '#24242c' : '#f4f4f5';
-  const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
+  const textColor = c.foreground;
+  const mutedColor = c.muted;
+  const chipBg = c.default;
+  const borderColor = c.border;
 
   const [models, setModels] = useState<Model[]>([]);
   const [loading, setLoading] = useState(false);
@@ -190,7 +191,7 @@ export function ModelPicker({
         justifyContent: 'center',
       }}
     >
-      <Icon name="alpha-z" size={12} color="#fff" />
+      <Icon name="alpha-z" size={12} color={primitives.white} />
     </View>
   );
 

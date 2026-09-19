@@ -10,7 +10,8 @@
  *   - tabs/settings/SettingsTab.tsx → row anatomy: label + description + control (justify-between)
  *     inside rounded-lg cards → SettingsRow / SectionCard below.
  *   - tabs/profile/ProfileTab.tsx   → identity card (avatar + name + email) → ProfilePane.
- *   - styles/variables.scss         → #0d9fff primary, #E5E5E5/#333333 borders, depth surfaces.
+ *   - styles/variables.scss         → primary/border/depth-surface intent
+ *     (all of it re-anchored onto constants/tokens.ts in theme-fix-F).
  *
  * MOUNTING (user directive, round 8): the /settings route is gone — this
  * screen now mounts inside SettingsSheet, a two-detent (60%/92%)
@@ -73,52 +74,31 @@ import type { Model, ModelCapabilities, Chat } from '@/lib/types';
 import { AuthBottomSheet, type AuthBottomSheetRef, type CapturedAccountProfile } from '@/components/AuthWebView';
 import { listAccounts, saveAccount, removeAccount, type AccountProfile } from '@/lib/accounts';
 import { showToast, showErrorToast } from '@/lib/toast';
+import { theme, alpha, resolveScheme, type ColorPalette } from '@/constants/tokens';
 
-// ─── Palette (Amplify variables.scss intent + app conventions, dark-first) ──
+// ─── Palette (token-anchored — constants/tokens.ts is the single source) ────
+// theme-fix-F: the hand-written Palette interface + hardcoded palette(isDark)
+// function are DELETED. The legacy Amplify key names survive as a thin MAPPED
+// VIEW over theme(scheme) so every pane call site below stays untouched —
+// each value is a pure token read now.
 
-interface Palette {
-  bg: string;
-  surface: string;
-  surfaceAlt: string;
-  border: string;
-  text: string;
-  muted: string;
-  primary: string;
-  primarySoft: string;
-  primaryBorder: string;
-  danger: string;
-  success: string;
+function makePalette(c: ColorPalette) {
+  return {
+    bg: c.background,
+    surface: c.surface,
+    surfaceAlt: c.surfaceSecondary,
+    border: c.border,
+    text: c.foreground,
+    muted: c.muted,
+    primary: c.chatAccent, // ratified chat identity
+    primarySoft: c.elements.itemBackgroundAccent, // accent-soft
+    primaryBorder: alpha.chatAccent[30],
+    danger: c.danger,
+    success: c.success,
+  };
 }
 
-function palette(isDark: boolean): Palette {
-  return isDark
-    ? {
-        bg: '#0a0a0c',
-        surface: '#141414', // TabTile dark surface (Amplify `dark:bg-[#141414]`)
-        surfaceAlt: '#1a1a1f',
-        border: '#333333', // TabTile dark border (Amplify `dark:border-[#333333]`)
-        text: '#f5f5f7',
-        muted: '#9aa',
-        primary: '#0d9fff', // variables.scss --primary
-        primarySoft: 'rgba(13,159,255,0.12)', // TabTile active `dark:bg-blue-500/10`
-        primaryBorder: 'rgba(13,159,255,0.3)',
-        danger: '#ef4444',
-        success: '#22c55e',
-      }
-    : {
-        bg: '#ffffff',
-        surface: '#fafafa', // SettingsTab light row bg (#FAFAFA)
-        surfaceAlt: '#f4f4f5',
-        border: '#e5e5e5', // TabTile light border (#E5E5E5)
-        text: '#0a0a0c',
-        muted: '#666',
-        primary: '#0d9fff',
-        primarySoft: 'rgba(13,159,255,0.08)',
-        primaryBorder: 'rgba(13,159,255,0.35)',
-        danger: '#ef4444',
-        success: '#16a34a',
-      };
-}
+type Palette = ReturnType<typeof makePalette>;
 
 // ─── Tabs config (mirrors core/constants.tsx TAB_LABELS/DESCRIPTIONS/ICONS) ─
 
@@ -479,7 +459,11 @@ function ModelsPane({ t, isApiKey }: { t: Palette; isApiKey: boolean }) {
   }, []);
 
   useEffect(() => {
-    void load();
+    // queueMicrotask: load() flips `loading` synchronously, and calling it
+    // directly in the effect body is a react-hooks/set-state-in-effect
+    // violation. Deferring keeps the exact same semantics (the Retry button
+    // still calls load() directly from its event handler).
+    queueMicrotask(() => void load());
   }, [load]);
 
   return (
@@ -713,7 +697,7 @@ function AboutPane({ t }: { t: Palette }) {
           UI architecture, screen anatomy and interaction patterns are ported from the Amplify
           codebase — this screen mirrors app/components/@settings/core/ControlPanel.tsx (tabs list +
           content panes) with SettingsTab row styling. Every network call targets a documented z.ai
-          endpoint (zai-docs R1–R12 + MASTER_SPEC). Amplify's backend stack is not ported; no invented
+          endpoint (zai-docs R1–R12 + MASTER_SPEC). Amplify’s backend stack is not ported; no invented
           endpoints. Auth stays the R1 WebView token-exchange flow — there is no server auth to invent.
         </Text>
       </SectionCard>
@@ -888,7 +872,9 @@ function AccountsPane({
   }, []);
 
   useEffect(() => {
-    void reload();
+    // queueMicrotask: same react-hooks/set-state-in-effect deferral as the
+    // Models pane — reload() sets `loading` synchronously before its await.
+    queueMicrotask(() => void reload());
   }, [reload, epoch]);
 
   useEffect(() => {
@@ -1043,7 +1029,7 @@ function AccountsPane({
 
       <SectionCard title="How switching works" icon="information-outline" t={t}>
         <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
-          Each account's session token is stored securely on this device. Switching rewrites the
+          Each account’s session token is stored securely on this device. Switching rewrites the
           active token — no password re-entry, and the other account stays signed in on the server.
           Removing an account only forgets it here; it does not sign that account out of z.ai.
         </Text>
@@ -1070,9 +1056,10 @@ interface SettingsScreenProps {
 export function SettingsScreen({ onClose }: SettingsScreenProps) {
   const router = useRouter();
   const { user, authMethod, isApiKey, signOut, sessionEpoch, switchAccount } = useSession();
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
-  const t = useMemo(() => palette(isDark), [isDark]);
+  // The theme context IS the effective scheme (Appearance override applied at
+  // the root) — same source DrawerUserBar reads.
+  const { isDark } = useAppTheme();
+  const t = useMemo(() => makePalette(theme(isDark ? 'dark' : 'light')), [isDark]);
   const [activeTab, setActiveTab] = useState<TabId>('profile');
   const { width } = useWindowDimensions();
   const isWide = width >= 768;
@@ -1243,8 +1230,8 @@ export type SettingsSheetRef = BottomSheetMethods;
 
 export const SettingsSheet = forwardRef<SettingsSheetRef>(function SettingsSheet(_props, ref) {
   const sheetRef = useRef<BottomSheetMethods>(null);
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const scheme = resolveScheme(useColorScheme());
+  const c = theme(scheme);
 
   useImperativeHandle(ref, () => ({
     present: () => sheetRef.current?.present(),
@@ -1264,7 +1251,7 @@ export const SettingsSheet = forwardRef<SettingsSheetRef>(function SettingsSheet
       enableDynamicSizing={false}
       enableOverDrag={false}
       enablePanDownToClose={true}
-      backgroundStyle={{ backgroundColor: isDark ? '#0a0a0c' : '#fff' }}
+      backgroundStyle={{ backgroundColor: c.background }}
     >
       <BottomSheetView style={{ flex: 1 }}>
         <SettingsScreen onClose={() => sheetRef.current?.close()} />

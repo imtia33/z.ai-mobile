@@ -25,7 +25,7 @@ import { Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native'
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import type { MessageStatusHistory } from '@/lib/types';
-import { getAmplifyTokens, MONO_FONT } from './amplifyTokens';
+import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/tokens';
 import { Shimmer } from './ThinkingPanel';
 
 export interface StatusHistoryGroupProps {
@@ -64,19 +64,63 @@ function iconForAction(action: string): string {
   return 'wrench'; // Item.tsx:198 default
 }
 
+const styles = StyleSheet.create({
+  group: {
+    // ToolInvocationGroup: my-2 border rounded-md overflow-hidden
+    // (border/bg are themed inline — borderColor c.border / bg c.elements.bgDepth2)
+    marginTop: 8,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderRadius: 6,
+    overflow: 'hidden',
+  },
+  row: {
+    // ToolInvocationItem row: flex items-center gap-2 p-2 text-sm bg depth-2
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    minHeight: 40,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+  },
+  rowLabel: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  rowStatus: {
+    fontSize: 12,
+  },
+  details: {
+    // Item.tsx details drawer: p-3 text-xs font-mono bg depth-3
+    padding: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  detailsText: {
+    fontFamily: fonts.mono,
+    fontSize: 11,
+    lineHeight: 16,
+  },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+  },
+});
+
+type ChipStyles = typeof styles;
+
 function StatusRow({
   entry,
   pending,
   failed,
   showDivider,
-  tokens,
+  c,
   styles,
 }: {
   entry: MessageStatusHistory;
   pending: boolean;
   failed: boolean;
   showDivider: boolean;
-  tokens: ReturnType<typeof getAmplifyTokens>;
+  c: ColorPalette;
   styles: ChipStyles;
 }) {
   const [showDetails, setShowDetails] = useState(false);
@@ -96,50 +140,48 @@ function StatusRow({
         accessibilityRole="button"
         accessibilityLabel={showDetails ? `Hide details for ${label}` : `Show details for ${label}`}
         onPress={() => setShowDetails(!showDetails)}
-        style={({ pressed }) => [styles.row, pressed && { backgroundColor: tokens.bgDepth3 }]}
+        style={({ pressed }) => [styles.row, pressed && { backgroundColor: c.elements.bgDepth3 }]}
         hitSlop={{ top: 2, bottom: 2 }}
       >
         <MaterialCommunityIcons
           name={iconForAction(typeof entry.action === 'string' ? entry.action : '')}
           size={16}
-          color={tokens.textSecondary}
+          color={c.elements.iconSecondary}
         />
-        <Text style={[styles.rowLabel, { color: tokens.textPrimary }]} numberOfLines={1}>
+        <Text style={[styles.rowLabel, { color: c.elements.textPrimary }]} numberOfLines={1}>
           {pending ? `${label}...` : label}
         </Text>
         {pending ? (
           <Shimmer duration={1}>
-            <Text style={[styles.rowStatus, { color: tokens.textSecondary }]}>Running</Text>
+            <Text style={[styles.rowStatus, { color: c.elements.textSecondary }]}>Running</Text>
           </Shimmer>
         ) : (
-          <Text style={[styles.rowStatus, { color: failed ? tokens.iconError : tokens.iconSuccess }]}>
+          <Text style={[styles.rowStatus, { color: failed ? c.elements.iconError : c.elements.iconSuccess }]}>
             {failed ? 'Failed' : 'Done'}
           </Text>
         )}
       </Pressable>
 
       {showDetails && (
-        <View style={[styles.details, { backgroundColor: tokens.bgDepth3, borderTopColor: tokens.border }]}>
-          <Text style={[styles.detailsText, { color: tokens.textSecondary }]} selectable>
+        <View style={[styles.details, { backgroundColor: c.elements.bgDepth3, borderTopColor: c.border }]}>
+          <Text style={[styles.detailsText, { color: c.elements.textSecondary }]} selectable>
             {details}
           </Text>
         </View>
       )}
-      {showDivider && <View style={[styles.divider, { backgroundColor: tokens.border }]} />}
+      {showDivider && <View style={[styles.divider, { backgroundColor: c.border }]} />}
     </View>
   );
 }
 
 function StatusHistoryGroupImpl({ statuses, isStreaming = false }: StatusHistoryGroupProps) {
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme !== 'light';
-  const tokens = getAmplifyTokens(isDark);
-  const styles = useMemo(() => makeStyles(tokens), [tokens]);
+  const scheme = resolveScheme(useColorScheme()); // Rule 5: dark-first default
+  const c = theme(scheme);
 
   if (!statuses || statuses.length === 0) return null;
 
   return (
-    <View style={[styles.group, { borderColor: tokens.border, backgroundColor: tokens.bgDepth2 }]}>
+    <View style={[styles.group, { borderColor: c.border, backgroundColor: c.elements.bgDepth2 }]}>
       {statuses.map((entry, i) => {
         const isLast = i === statuses.length - 1;
         // R2 §5.1 payloads are opaque; an explicit error-ish field wins,
@@ -157,58 +199,13 @@ function StatusHistoryGroupImpl({ statuses, isStreaming = false }: StatusHistory
             pending={pending}
             failed={failed}
             showDivider={!isLast}
-            tokens={tokens}
+            c={c}
             styles={styles}
           />
         );
       })}
     </View>
   );
-}
-
-type ChipStyles = ReturnType<typeof makeStyles>;
-
-function makeStyles(_tokens: ReturnType<typeof getAmplifyTokens>) {
-  return StyleSheet.create({
-    group: {
-      // ToolInvocationGroup: my-2 border rounded-md overflow-hidden
-      marginTop: 8,
-      marginBottom: 8,
-      borderWidth: 1,
-      borderRadius: 6,
-      overflow: 'hidden',
-    },
-    row: {
-      // ToolInvocationItem row: flex items-center gap-2 p-2 text-sm bg depth-2
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 8,
-      minHeight: 40,
-      paddingHorizontal: 8,
-      paddingVertical: 8,
-    },
-    rowLabel: {
-      flex: 1,
-      fontSize: 14,
-      fontWeight: '500',
-    },
-    rowStatus: {
-      fontSize: 12,
-    },
-    details: {
-      // Item.tsx details drawer: p-3 text-xs font-mono bg depth-3
-      padding: 12,
-      borderTopWidth: StyleSheet.hairlineWidth,
-    },
-    detailsText: {
-      fontFamily: MONO_FONT,
-      fontSize: 11,
-      lineHeight: 16,
-    },
-    divider: {
-      height: StyleSheet.hairlineWidth,
-    },
-  });
 }
 
 export const StatusHistoryGroup = memo(

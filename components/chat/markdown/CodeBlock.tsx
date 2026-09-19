@@ -31,25 +31,22 @@
  * module-level LRU-ish Map (Amplify keeps html per code via the effect
  * dependency — same keying, one level deeper for cross-message reuse).
  */
-import React, { memo, useEffect, useRef, useState } from 'react';
-import { InteractionManager, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { InteractionManager, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { copyText } from '@/lib/native-caps';
 import { showMiniToast } from '@/lib/toast';
 import { highlightCode, type HighlightToken } from '@/lib/highlight';
-import { MONO_FONT, CODE_FONT_SIZE } from './amplifyTokens';
+import { theme, resolveScheme, primitives, fonts, typography, type ColorPalette } from '@/constants/tokens';
 import { normalizeLang } from './parser';
 
-// Fixed dark-plus surface — lib/highlight.ts loads only the dark-plus theme
-// (static import, Metro-safe), so the code block keeps the VS Code Dark+
-// chrome in both light and dark app themes (documented follow-up: add
-// light-plus there to theme this with the app).
-const CODE_BG = '#1e1e1e';
-const CODE_BAR_BG = '#181818';
-const CODE_BAR_BORDER = '#2a2a2a';
-const ACCENT = '#0d9fff'; // --primary (Amplify variables.scss:249)
-const CODE_LABEL = '#8a8a8a';
+// Shiki dark-plus surface: lib/highlight.ts loads only the dark-plus theme
+// (static import, Metro-safe), so the code BODY keeps the VS Code Dark+
+// surface in both light and dark app themes (documented follow-up: add
+// light-plus there to theme the body with the app). The bar/border/accent/
+// label CHROME below is theme-aware via makeStyles().
+const CODE_BG = '#1e1e1e'; // leaf: Shiki dark-plus background
 
 const SHIKI_ITALIC = 1; // shiki FontStyle.Italic
 const SHIKI_BOLD = 2; // shiki FontStyle.Bold
@@ -92,6 +89,9 @@ export interface CodeBlockProps {
 }
 
 function CodeBlockImpl({ code, lang = 'plaintext', closed = true, streaming = false }: CodeBlockProps) {
+  const scheme = resolveScheme(useColorScheme()); // Rule 5: dark-first default
+  const c = theme(scheme);
+  const styles = useMemo(() => makeStyles(c), [c]);
   const effectiveLang = normalizeLang(lang);
   const cacheKey = `${effectiveLang}::${code}`;
 
@@ -187,7 +187,7 @@ function CodeBlockImpl({ code, lang = 'plaintext', closed = true, streaming = fa
             <MaterialCommunityIcons
               name={copied ? 'check' : 'clipboard-text'}
               size={16}
-              color="#ffffff"
+              color={c.accentForeground}
             />
           </View>
           {copied && <Text style={styles.copiedLabel}>Copied</Text>}
@@ -217,7 +217,7 @@ function CodeBlockImpl({ code, lang = 'plaintext', closed = true, streaming = fa
                     <Text
                       key={ti}
                       style={{
-                        color: tok.color || '#d4d4d4',
+                        color: tok.color || '#d4d4d4', // leaf: Shiki dark-plus default token color
                         fontWeight: tok.fontStyle && tok.fontStyle & SHIKI_BOLD ? 'bold' : undefined,
                         fontStyle: tok.fontStyle && tok.fontStyle & SHIKI_ITALIC ? 'italic' : undefined,
                         textDecorationLine:
@@ -241,68 +241,70 @@ function CodeBlockImpl({ code, lang = 'plaintext', closed = true, streaming = fa
   );
 }
 
-const styles = StyleSheet.create({
-  container: {
-    backgroundColor: CODE_BG,
-    borderRadius: 8, // pre { border-radius: 8px }
-    overflow: 'hidden',
-  },
-  bar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: CODE_BAR_BG,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: CODE_BAR_BORDER,
-    height: 36,
-    paddingLeft: 12,
-  },
-  lang: {
-    flex: 1,
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    color: CODE_LABEL,
-  },
-  copyHit: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingRight: 6,
-  },
-  copyChip: {
-    width: 28,
-    height: 28,
-    borderRadius: 6,
-    backgroundColor: ACCENT,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  copyChipCopied: {
-    backgroundColor: '#0a8ad6',
-  },
-  copiedLabel: {
-    fontSize: 12,
-    color: CODE_LABEL,
-    marginLeft: 6,
-  },
-  codeContent: {
-    paddingVertical: 16, // pre { padding: 16px 14px }
-    paddingHorizontal: 14,
-    minWidth: '100%',
-  },
-  codeLine: {
-    fontFamily: MONO_FONT,
-    fontSize: CODE_FONT_SIZE,
-    // User report: "reduce the space threshold in codeblocks — rowspace is
-    // quite gapped". 20 → 18 (≈1.38× of the 13px mono face; the Shiki web
-    // <pre> reads tighter than the old 1.54× rhythm).
-    lineHeight: 18,
-    color: '#d4d4d4',
-  },
-  codePlain: {
-    color: '#d4d4d4',
-  },
-});
+function makeStyles(c: ColorPalette) {
+  return StyleSheet.create({
+    container: {
+      backgroundColor: CODE_BG, // leaf — see the note above CODE_BG
+      borderRadius: 8, // pre { border-radius: 8px }
+      overflow: 'hidden',
+    },
+    bar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      backgroundColor: c.elements.messagesCodeBackground,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: c.border,
+      height: 36,
+      paddingLeft: 12,
+    },
+    lang: {
+      flex: 1,
+      fontFamily: fonts.mono,
+      fontSize: 11,
+      textTransform: 'uppercase',
+      letterSpacing: 0.5,
+      color: c.muted,
+    },
+    copyHit: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingRight: 6,
+    },
+    copyChip: {
+      width: 28,
+      height: 28,
+      borderRadius: 6,
+      backgroundColor: c.chatAccent,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    copyChipCopied: {
+      backgroundColor: primitives.accent[600], // copied state — accent shade 600
+    },
+    copiedLabel: {
+      fontSize: 12,
+      color: c.muted,
+      marginLeft: 6,
+    },
+    codeContent: {
+      paddingVertical: 16, // pre { padding: 16px 14px }
+      paddingHorizontal: 14,
+      minWidth: '100%',
+    },
+    codeLine: {
+      fontFamily: fonts.mono,
+      fontSize: typography.code.fontSize,
+      // User report: "reduce the space threshold in codeblocks — rowspace is
+      // quite gapped". 20 → 18 (≈1.38× of the 13px mono face; the Shiki web
+      // <pre> reads tighter than the old 1.54× rhythm).
+      lineHeight: 18,
+      color: '#d4d4d4', // leaf: Shiki dark-plus default token color
+    },
+    codePlain: {
+      color: '#d4d4d4', // leaf: Shiki dark-plus default token color
+    },
+  });
+}
 
 export const CodeBlock = memo(
   CodeBlockImpl,

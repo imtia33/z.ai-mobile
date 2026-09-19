@@ -27,6 +27,7 @@
  *     sequence the web renders.
  */
 import type { ChatCompletionData, ContentBlock, Message } from '@/lib/types';
+import { theme } from '@/constants/tokens';
 import {
   AgentIcon,
   BookIcon,
@@ -173,7 +174,7 @@ export type ToolIconComponent = React.ComponentType<AmplifyIconProps>;
 
 /** Adapter: MaterialCommunityIcons glyph name → ToolIconComponent. */
 function mciIcon(name: string): ToolIconComponent {
-  return function MaterialGlyph({ size = 16, color = '#000000' }) {
+  return function MaterialGlyph({ size = 16, color = theme('dark').foreground }) {
     return React.createElement(MaterialCommunityIcons, { name, size, color });
   };
 }

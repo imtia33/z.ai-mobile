@@ -68,7 +68,7 @@ import { ToolCallsGroup } from './blocks/ToolCallsGroup';
 import { SubagentChain } from './blocks/SubagentChain';
 import { TodoListCard } from './blocks/TodoListCard';
 import { GlmSegmentView } from './blocks/GlmBlockCards';
-import { getAmplifyTokens } from './markdown/amplifyTokens';
+import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
 
 export interface ChatMessageBubbleProps {
   message: Message;
@@ -101,7 +101,7 @@ function openSource(url: string) {
 // See more / See less toggle under the text.
 const USER_TEXT_MAX_LINES = 6;
 
-function UserMessageView({ message, tokens, styles }: { message: Message; tokens: ReturnType<typeof getAmplifyTokens>; styles: Styles }) {
+function UserMessageView({ message, tokens, styles }: { message: Message; tokens: ColorPalette; styles: Styles }) {
   const files = message.files ?? [];
   const images = files.filter(isImageFile);
   const otherFiles = files.filter((f) => !isImageFile(f));
@@ -125,11 +125,11 @@ function UserMessageView({ message, tokens, styles }: { message: Message; tokens
           "remove user name and profile icon from user bubbles") */}
 
       {/* bubble — bg depth-2, border, rounded-2xl rounded-tr-sm, px-3.5 py-2.5 */}
-      <View style={[styles.userBubble, { backgroundColor: tokens.bgDepth2, borderColor: tokens.border }]}>
+      <View style={[styles.userBubble, { backgroundColor: tokens.elements.bgDepth2, borderColor: tokens.border }]}>
         {images.length > 0 && (
           <View style={styles.userImages}>
             {images.map((f, i) => (
-              <View key={`img-${i}`} style={[styles.userImageFrame, { borderColor: tokens.borderSoft, backgroundColor: tokens.bgDepth1 }]}>
+              <View key={`img-${i}`} style={[styles.userImageFrame, { borderColor: `${tokens.border}80`, backgroundColor: tokens.elements.bgDepth1 }]}>
                 <Image
                   source={{ uri: f.url }}
                   style={styles.userImage}
@@ -141,9 +141,9 @@ function UserMessageView({ message, tokens, styles }: { message: Message; tokens
           </View>
         )}
         {otherFiles.map((f, i) => (
-          <View key={`file-${i}`} style={[styles.userFileChip, { backgroundColor: tokens.bgDepth3 }]}>
-            <MaterialCommunityIcons name="file-document-outline" size={14} color={tokens.textSecondary} />
-            <Text style={[styles.userFileName, { color: tokens.textSecondary }]} numberOfLines={1}>
+          <View key={`file-${i}`} style={[styles.userFileChip, { backgroundColor: tokens.elements.bgDepth3 }]}>
+            <MaterialCommunityIcons name="file-document-outline" size={14} color={tokens.elements.textSecondary} />
+            <Text style={[styles.userFileName, { color: tokens.elements.textSecondary }]} numberOfLines={1}>
               {f.name ?? f.url.split('/').pop() ?? 'file'}
             </Text>
           </View>
@@ -166,13 +166,13 @@ function UserMessageView({ message, tokens, styles }: { message: Message; tokens
             style={styles.userSeeMore}
             hitSlop={{ top: 6, bottom: 6, left: 8, right: 8 }}
           >
-            <Text style={[styles.userSeeMoreLabel, { color: tokens.textSecondary }]}>
+            <Text style={[styles.userSeeMoreLabel, { color: tokens.elements.textSecondary }]}>
               {expanded ? 'See less' : 'See more'}
             </Text>
             <MaterialCommunityIcons
               name={expanded ? 'chevron-up' : 'chevron-down'}
               size={14}
-              color={tokens.textSecondary}
+              color={tokens.elements.textSecondary}
             />
           </Pressable>
         )}
@@ -183,24 +183,24 @@ function UserMessageView({ message, tokens, styles }: { message: Message; tokens
 
 // ─── Source chips (Amplify citations; Message.sources — R2 §5.2) ─────────
 
-function SourceChip({ source, tokens, styles }: { source: MessageSource; tokens: ReturnType<typeof getAmplifyTokens>; styles: Styles }) {
+function SourceChip({ source, tokens, styles }: { source: MessageSource; tokens: ColorPalette; styles: Styles }) {
   return (
     <Pressable
       accessibilityRole="link"
       accessibilityLabel={`Open source: ${source.title}`}
       onPress={() => openSource(source.url)}
-      style={({ pressed }) => [styles.sourceChip, { backgroundColor: pressed ? tokens.bgDepth3 : tokens.bgDepth2, borderColor: tokens.border }]}
+      style={({ pressed }) => [styles.sourceChip, { backgroundColor: pressed ? tokens.elements.bgDepth3 : tokens.elements.bgDepth2, borderColor: tokens.border }]}
       hitSlop={{ top: 4, bottom: 4 }}
     >
       {source.favicon ? (
         <Image source={{ uri: source.favicon }} style={styles.sourceFavicon} />
       ) : (
-        <MaterialCommunityIcons name="web" size={14} color={tokens.link} />
+        <MaterialCommunityIcons name="web" size={14} color={tokens.elements.messagesLinkColor} />
       )}
-      <Text style={[styles.sourceTitle, { color: tokens.link }]} numberOfLines={1}>
+      <Text style={[styles.sourceTitle, { color: tokens.elements.messagesLinkColor }]} numberOfLines={1}>
         {source.title}
       </Text>
-      <MaterialCommunityIcons name="open-in-new" size={12} color={tokens.textTertiary} />
+      <MaterialCommunityIcons name="open-in-new" size={12} color={tokens.elements.textTertiary} />
     </Pressable>
   );
 }
@@ -382,7 +382,7 @@ function CopyRawButton({
   styles,
 }: {
   raw: string;
-  tokens: ReturnType<typeof getAmplifyTokens>;
+  tokens: ColorPalette;
   styles: Styles;
 }) {
   const [copied, setCopied] = useState(false);
@@ -419,9 +419,9 @@ function CopyRawButton({
       <MaterialCommunityIcons
         name={copied ? 'check' : 'content-copy'}
         size={14}
-        color={tokens.textTertiary}
+        color={tokens.elements.textTertiary}
       />
-      <Text style={[styles.copyLabel, { color: tokens.textTertiary }]}>{copied ? 'Copied' : 'Copy'}</Text>
+      <Text style={[styles.copyLabel, { color: tokens.elements.textTertiary }]}>{copied ? 'Copied' : 'Copy'}</Text>
     </Pressable>
   );
 }
@@ -438,7 +438,7 @@ function AssistantMessageView({
   message: Message;
   isStreaming: boolean;
   onAskSubmit?: (text: string) => void;
-  tokens: ReturnType<typeof getAmplifyTokens>;
+  tokens: ColorPalette;
   styles: Styles;
 }) {
   const hasThinking = typeof message.thinkingContent === 'string' && message.thinkingContent.length > 0;
@@ -501,7 +501,7 @@ function AssistantMessageView({
       {isStreaming && !hasBlocks && !message.content && !hasThinking && !hasStatuses && (
         <View style={styles.pendingRow}>
           <Shimmer duration={1}>
-            <Text style={[styles.pendingText, { color: tokens.textTertiary }]}>Thinking...</Text>
+            <Text style={[styles.pendingText, { color: tokens.elements.textTertiary }]}>Thinking...</Text>
           </Shimmer>
         </View>
       )}
@@ -521,9 +521,10 @@ function AssistantMessageView({
 // ─── Root + memo ─────────────────────────────────────────────────────────
 
 function ChatMessageBubbleImpl({ message, isStreaming = false, onAskSubmit }: ChatMessageBubbleProps) {
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
-  const tokens = getAmplifyTokens(isDark);
+  // theme(scheme) — the sanctioned palette (replaces the amplifyTokens shadow
+  // palette; the Amplify token keys map 1:1 onto the elements.* compat layer).
+  const scheme = resolveScheme(useColorScheme()); // Rule 5: dark-first default
+  const tokens = theme(scheme);
   const styles = useMemo(() => makeStyles(tokens), [tokens]);
 
   if (message.role === 'user') {
@@ -551,7 +552,7 @@ ChatMessageBubble.displayName = 'ChatMessageBubble';
 
 type Styles = ReturnType<typeof makeStyles>;
 
-function makeStyles(tokens: ReturnType<typeof getAmplifyTokens>) {
+function makeStyles(tokens: ColorPalette) {
   return StyleSheet.create({
     // ── user (UserMessage.tsx) ──
     userRoot: {
@@ -613,7 +614,7 @@ function makeStyles(tokens: ReturnType<typeof getAmplifyTokens>) {
       // select-and-copy without any native clipboard module.
       fontSize: 16,
       lineHeight: 25,
-      color: tokens.textPrimary,
+      color: tokens.elements.textPrimary,
     },
     // Round 37: See more / See less toggle under a capped user message.
     userSeeMore: {

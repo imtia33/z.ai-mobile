@@ -11,7 +11,7 @@
  *                      popup "needs to be more top like push it up a bit more
  *                      and needs to be less height"): paddingBottom 48 lifts
  *                      the dialog off the bottom edge.
- *   .modal__dialog     bg-overlay (light #fff / dark #18181b), radius
+ *   .modal__dialog     bg-overlay (theme().overlay), radius
  *                      min(32px, r3xl)=24, p-6 (24), column; enter = fade +
  *                      slide-from-bottom (v3: fade-in-0 zoom-in-105 +
  *                      slide-in-from-bottom-1 — the 4px slide reads as a
@@ -32,7 +32,7 @@ import { Modal, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } 
 import Svg, { Path } from 'react-native-svg';
 import Reanimated, { FadeIn, FadeInDown, FadeOut } from 'react-native-reanimated';
 
-import { getHeroV3Tokens } from '../markdown/amplifyTokens';
+import { theme, resolveScheme } from '@/constants/tokens';
 
 /** CloseIcon — the verbatim HeroUI v3 close-button glyph (16×16, evenodd). */
 function CloseIcon({ color }: { color: string }) {
@@ -65,8 +65,7 @@ export interface HeroModalProps {
 
 function HeroModalImpl({ visible, onClose, title, icon, children, footer, dismissLabel = 'Dismiss' }: HeroModalProps) {
   const colorScheme = useColorScheme();
-  const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
-  const hero = getHeroV3Tokens(isDark);
+  const p = theme(resolveScheme(colorScheme));
 
   return (
     <Modal
@@ -78,7 +77,7 @@ function HeroModalImpl({ visible, onClose, title, icon, children, footer, dismis
       animationType="fade"
     >
       {/* .modal__backdrop — dim + fade (opaque variant) */}
-      <View style={[styles.backdrop, { backgroundColor: hero.backdrop }]}>
+      <View style={[styles.backdrop, { backgroundColor: p.backdrop }]}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={dismissLabel}
@@ -94,7 +93,7 @@ function HeroModalImpl({ visible, onClose, title, icon, children, footer, dismis
           exiting={FadeOut.duration(100)}
           style={[
             styles.dialog,
-            { backgroundColor: isDark ? '#18181b' : '#ffffff' },
+            { backgroundColor: p.overlay },
           ]}
         >
           {/* .modal__close-trigger > CloseButton (24×24 r12 bg-default) */}
@@ -102,19 +101,19 @@ function HeroModalImpl({ visible, onClose, title, icon, children, footer, dismis
             accessibilityRole="button"
             accessibilityLabel={dismissLabel}
             onPress={onClose}
-            style={({ pressed }) => [styles.closeBtn, { backgroundColor: hero.default, transform: [{ scale: pressed ? 0.93 : 1 }] }]}
+            style={({ pressed }) => [styles.closeBtn, { backgroundColor: p.default, transform: [{ scale: pressed ? 0.93 : 1 }] }]}
             hitSlop={6}
           >
-            <CloseIcon color={hero.muted} />
+            <CloseIcon color={p.muted} />
           </Pressable>
 
           {(title || icon) && (
             <View style={styles.header}>
               {icon != null && (
-                <View style={[styles.iconChip, { backgroundColor: hero.default }]}>{icon}</View>
+                <View style={[styles.iconChip, { backgroundColor: p.default }]}>{icon}</View>
               )}
               {!!title && (
-                <Text style={[styles.heading, { color: hero.foreground }]} numberOfLines={2}>
+                <Text style={[styles.heading, { color: p.foreground }]} numberOfLines={2}>
                   {title}
                 </Text>
               )}
@@ -130,7 +129,7 @@ function HeroModalImpl({ visible, onClose, title, icon, children, footer, dismis
             showsVerticalScrollIndicator={false}
           >
             {typeof children === 'string' ? (
-              <Text style={[styles.bodyText, { color: hero.muted }]}>{children}</Text>
+              <Text style={[styles.bodyText, { color: p.muted }]}>{children}</Text>
             ) : (
               children
             )}

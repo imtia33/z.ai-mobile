@@ -9,10 +9,10 @@
  * Web verbatim pieces ported here:
  *   · header: icon (check when finished, else the list glyph) + title
  *     `text-sm font-medium` + count badge `px-1.5 h-4.5 rounded
- *     bg-[#000]/8 dark:bg-[#fff]/12 text-xs` + chevron `transition-all
- *     rotate-180` — body shown whenever items exist, default open.
+ *     bg-default text-xs` + chevron `transition-all rotate-180` — body
+ *     shown whenever items exist, default open.
  *   · item states (BY):
- *       completed   → 24×24 circle, fill #F9F5FF + ring #079455 + green check
+ *       completed   → 24×24 circle, fill successSoft + ring success + green check
  *       in_progress → spinning arc (web `animate-spin`) while the message
  *                     streams; the active form ("Running tests…") is the label
  *       otherwise   → empty circle, strokeOpacity 0.24 pending / 1 in_progress
@@ -31,12 +31,8 @@ import Reanimated, {
 } from 'react-native-reanimated';
 import Svg, { Circle, Path } from 'react-native-svg';
 
-import { getAmplifyTokens, getHeroV3Tokens, type AmplifyTokens } from '../markdown/amplifyTokens';
+import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
 import type { TodoItem } from '@/lib/blocks';
-
-// Web BY verbatim colors (hardcoded on the web for both themes).
-const CHECK_FILL = '#F9F5FF';
-const CHECK_GREEN = '#079455';
 
 /** Spinning arc — web `animate-spin` arc icon (1s linear infinite). */
 function InProgressSpin({ color }: { color: string }) {
@@ -61,11 +57,14 @@ function TodoStatusIcon({ status, messageDone, accent, muted }: {
   accent: string;
   muted: string;
 }) {
+  // Completed-circle colors read the sanctioned palette here (the web
+  // hardcoded both-theme leaf pair maps to successSoft / success).
+  const p = theme(resolveScheme(useColorScheme()));
   if (status === 'completed') {
     return (
       <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
-        <Circle cx="12" cy="12" r="10.5" fill={CHECK_FILL} stroke={CHECK_GREEN} strokeWidth={1.6} />
-        <Path d="M7.6 12.4l2.9 2.9 5.6-6.2" stroke={CHECK_GREEN} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+        <Circle cx="12" cy="12" r="10.5" fill={p.successSoft} stroke={p.success} strokeWidth={1.6} />
+        <Path d="M7.6 12.4l2.9 2.9 5.6-6.2" stroke={p.success} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
       </Svg>
     );
   }
@@ -78,7 +77,7 @@ function TodoStatusIcon({ status, messageDone, accent, muted }: {
         cx="12"
         cy="12"
         r="10.5"
-        stroke={status === 'in_progress' ? muted : muted}
+        stroke={muted}
         strokeWidth={1.6}
         strokeOpacity={status === 'in_progress' ? 1 : 0.24}
       />
@@ -89,17 +88,15 @@ function TodoStatusIcon({ status, messageDone, accent, muted }: {
   );
 }
 
-function todoText(t: TodoItem, tokens: AmplifyTokens): { color: string; fontWeight?: '600' } {
-  if (t.status === 'completed') return { color: tokens.textSecondary };
-  if (t.status === 'in_progress') return { color: tokens.textPrimary, fontWeight: '600' };
-  return { color: tokens.textPrimary };
+function todoText(t: TodoItem, p: ColorPalette): { color: string; fontWeight?: '600' } {
+  if (t.status === 'completed') return { color: p.muted };
+  if (t.status === 'in_progress') return { color: p.elements.textPrimary, fontWeight: '600' };
+  return { color: p.elements.textPrimary };
 }
 
 function TodoListCardImpl({ todos, messageDone = true }: { todos: TodoItem[]; messageDone?: boolean }) {
   const colorScheme = useColorScheme();
-  const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
-  const tokens = getAmplifyTokens(isDark);
-  const hero = getHeroV3Tokens(isDark);
+  const p = theme(resolveScheme(colorScheme));
   const [open, setOpen] = useState(true); // web QD: body open BY DEFAULT
 
   const completed = todos.filter((t) => t.status === 'completed').length;
@@ -116,7 +113,7 @@ function TodoListCardImpl({ todos, messageDone = true }: { todos: TodoItem[]; me
   if (todos.length === 0) return null;
 
   return (
-    <View style={[styles.card, { backgroundColor: tokens.bgDepth2, borderColor: tokens.border }]}>
+    <View style={[styles.card, { backgroundColor: p.elements.bgDepth2, borderColor: p.border }]}>
       {/* Header — web QD: icon + "Todos" + count badge + chevron; pressable */}
       <Pressable
         accessibilityRole="button"
@@ -126,18 +123,18 @@ function TodoListCardImpl({ todos, messageDone = true }: { todos: TodoItem[]; me
         style={({ pressed }) => [styles.header, pressed && { opacity: 0.85 }]}
       >
         {allDone ? (
-          <MaterialCommunityIcons name="check-circle" size={16} color={CHECK_GREEN} />
+          <MaterialCommunityIcons name="check-circle" size={16} color={p.success} />
         ) : (
-          <MaterialCommunityIcons name="format-list-checks" size={16} color={tokens.textSecondary} />
+          <MaterialCommunityIcons name="format-list-checks" size={16} color={p.muted} />
         )}
-        <Text style={[styles.title, { color: tokens.textPrimary }]}>Todos</Text>
-        <View style={[styles.countBadge, isDark ? styles.countBadgeDark : styles.countBadgeLight]}>
-          <Text style={[styles.countText, { color: tokens.textSecondary }]}>
+        <Text style={[styles.title, { color: p.elements.textPrimary }]}>Todos</Text>
+        <View style={[styles.countBadge, { backgroundColor: p.default }]}>
+          <Text style={[styles.countText, { color: p.muted }]}>
             {completed}/{todos.length}
           </Text>
         </View>
         <Reanimated.View style={chevronStyle}>
-          <MaterialCommunityIcons name="chevron-down" size={16} color={tokens.textSecondary} />
+          <MaterialCommunityIcons name="chevron-down" size={16} color={p.muted} />
         </Reanimated.View>
       </Pressable>
 
@@ -145,7 +142,7 @@ function TodoListCardImpl({ todos, messageDone = true }: { todos: TodoItem[]; me
       {open && (
         <Reanimated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={styles.body}>
           {todos.map((t, i) => {
-            const style = todoText(t, tokens);
+            const style = todoText(t, p);
             // In-progress shows its active form ("Running tests…") — the
             // z.ai/claude todo convention — falling back to the content.
             const label = t.status === 'in_progress' && t.activeForm ? t.activeForm : t.content;
@@ -155,8 +152,8 @@ function TodoListCardImpl({ todos, messageDone = true }: { todos: TodoItem[]; me
                   <TodoStatusIcon
                     status={t.status}
                     messageDone={messageDone}
-                    accent={hero.accent}
-                    muted={tokens.textSecondary}
+                    accent={p.accent}
+                    muted={p.muted}
                   />
                 </View>
                 <Text
@@ -199,8 +196,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  countBadgeLight: { backgroundColor: 'rgba(0,0,0,0.08)' },
-  countBadgeDark: { backgroundColor: 'rgba(255,255,255,0.12)' },
   countText: {
     fontSize: 11,
     fontWeight: '500',

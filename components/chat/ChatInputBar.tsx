@@ -58,6 +58,7 @@ import { ModelPicker } from './ModelPicker';
 import { AttachSheet, type AttachSheetRef } from './AttachSheet';
 import { ConfigSheet, type ChatConfig, type ConfigSheetRef } from './ConfigSheet';
 import type { PickedAsset, UploadedFile } from '@/lib/files';
+import { theme, resolveScheme, alpha, generateAlphaPalette, primitives } from '@/constants/tokens';
 
 /* ── Composer attachment model (R6 file pipeline, live in Task 39-3) ──────
  * Mirrors Amplify's `uploadedFiles: File[]` + `imageDataList: string[]` pair
@@ -138,6 +139,11 @@ const TEXTAREA_MAX_HEIGHT = 112;
 /* Amplify gap-2 = 8 between the card's children and inside the action row. */
 const ROW_GAP = 8;
 
+/* Black scrims dimming image previews while the upload runs / at the remove
+ * button — gray[950] alpha ramp (primitives #0A0A0A + NN hex, tokens idiom). */
+const SCRIM_35 = generateAlphaPalette(primitives.gray[950])[35];
+const SCRIM_55 = generateAlphaPalette(primitives.gray[950])[55];
+
 export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInputBar({
   onSend, onStop, isStreaming, disabled,
   selectedModel, modelName, modelLocked = false, onModelSelect,
@@ -152,7 +158,8 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
   placeholder,
 }, ref) {
   const colorScheme = useColorScheme();
-  const isDark = colorScheme !== 'light'; // dark-first (RULES.md §5)
+  const scheme = resolveScheme(colorScheme); // dark-first (RULES.md §5)
+  const c = theme(scheme);
   const [text, setText] = useState('');
   const inputRef = useRef<TextInput>(null);
   const attachSheetRef = useRef<AttachSheetRef>(null);
@@ -168,14 +175,15 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
     getAttachments: () => attachments ?? [],
   }), [onAttachmentsReplaced, attachments]);
 
-  /* ── Theme tokens — Amplify variables.scss depth ramp mapped to the
-   * app's established z.ai palette (Task-4f ruling: R12 accent canonical). */
-  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';        // textPrimary
-  const mutedColor = isDark ? '#9aa' : '#666';             // textSecondary/Tertiary
-  const cardBg = isDark ? '#1a1a1f' : '#ffffff';           // bg-depth-2 (card)
-  const btnBg = isDark ? '#24242c' : '#e4e4e7';            // bg-depth-3 (muted)
-  const borderColor = isDark ? '#2a2a30' : '#e4e4e7';      // elements-borderColor
-  const accentColor = '#4099ff';                           // R12 accent (4-f)
+  /* ── Theme tokens — theme(scheme) semantic palette (the Amplify ramp maps
+   * 1:1: textPrimary→foreground, depth-2→surface, depth-3→default,
+   * elements-borderColor→border, R12 accent→workbenchAccent). */
+  const textColor = c.foreground;        // textPrimary
+  const mutedColor = c.muted;            // textSecondary/Tertiary
+  const cardBg = c.surface;              // bg-depth-2 (card)
+  const btnBg = c.default;               // bg-depth-3 (muted)
+  const borderColor = c.border;          // elements-borderColor
+  const accentColor = c.workbenchAccent; // R12 accent (4-f)
 
   /* Send delivers text AND the attachment chips; the composer clears only
    * its own text — the screen clears the chips AFTER the turn spec captures
@@ -239,7 +247,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                   height: 64,
                   borderRadius: 12,
                   borderWidth: 1,
-                  borderColor: file.status === 'error' ? '#e5484d' : borderColor,
+                  borderColor: file.status === 'error' ? c.danger : borderColor,
                   overflow: 'hidden',
                 }}
               >
@@ -259,11 +267,11 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                       bottom: 0,
                       alignItems: 'center',
                       justifyContent: 'center',
-                      backgroundColor: 'rgba(0,0,0,0.35)',
+                      backgroundColor: SCRIM_35,
                     }}
                     pointerEvents="none"
                   >
-                    <ActivityIndicator size="small" color="#ffffff" />
+                    <ActivityIndicator size="small" color={primitives.white} />
                   </View>
                 )}
                 {file.status !== 'uploading' && (
@@ -281,10 +289,10 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                       borderRadius: 10,
                       alignItems: 'center',
                       justifyContent: 'center',
-                      backgroundColor: 'rgba(0,0,0,0.55)',
+                      backgroundColor: SCRIM_55,
                     }}
                   >
-                    <Icon name="close" size={13} color="#ffffff" />
+                    <Icon name="close" size={13} color={primitives.white} />
                   </Pressable>
                 )}
               </View>
@@ -300,8 +308,9 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                   paddingRight: 26,
                   backgroundColor: btnBg,
                   borderWidth: 1,
-                  borderColor: file.status === 'error' ? '#e5484d' : borderColor,
+                  borderColor: file.status === 'error' ? c.danger : borderColor,
                   borderRadius: 12,
+                  // shadow: tokens dropdownShadow idiom
                   shadowColor: '#000',
                   shadowOpacity: 0.2,
                   shadowRadius: 3,
@@ -312,7 +321,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                 <View
                   style={{
                     padding: 6,
-                    backgroundColor: isDark ? '#2e2e36' : '#d4d4d8',
+                    backgroundColor: c.default,
                     borderRadius: 8,
                   }}
                 >
@@ -334,7 +343,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                     style={{
                       fontSize: 12,
                       fontWeight: '500',
-                      color: file.status === 'error' ? '#e5484d' : textColor,
+                      color: file.status === 'error' ? c.danger : textColor,
                       maxWidth: 120,
                     }}
                   >
@@ -402,6 +411,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
           borderColor,
           padding: 12, // p-3
           gap: ROW_GAP,
+          // shadow: tokens dropdownShadow idiom
           shadowColor: '#000',
           shadowOpacity: 0.35,
           shadowRadius: 12,
@@ -450,7 +460,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
               style={({ pressed }) => [
                 iconBtn(),
                 {
-                  backgroundColor: pressed ? textColor + '22' : btnBg,
+                  backgroundColor: pressed ? `${c.foreground}22` : btnBg,
                 },
               ]}
             >
@@ -486,12 +496,12 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                 iconBtn(),
                 {
                   backgroundColor: isAgentMode
-                    ? 'rgba(64, 153, 255, 0.15)' // bg-accent-500/15
+                    ? alpha.workbenchAccent[15] // bg-accent-500/15
                     : pressed
-                      ? textColor + '22' // item-backgroundActive
+                      ? `${c.foreground}22` // item-backgroundActive
                       : btnBg,
                   borderWidth: isAgentMode ? 1 : 0,
-                  borderColor: isAgentMode ? 'rgba(64, 153, 255, 0.4)' : 'transparent',
+                  borderColor: isAgentMode ? alpha.workbenchAccent[40] : 'transparent',
                   opacity: modeLocked ? 0.45 : 1,
                 },
               ]}
@@ -514,7 +524,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
               accessibilityLabel="Chat settings"
               style={({ pressed }) => [
                 iconBtn(),
-                { backgroundColor: pressed ? textColor + '22' : btnBg },
+                { backgroundColor: pressed ? `${c.foreground}22` : btnBg },
               ]}
             >
               <Icon name="tune-vertical" size={18} color={mutedColor} />
@@ -560,14 +570,14 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                     width: 14,
                     height: 14,
                     borderRadius: 3,
-                    backgroundColor: '#ffffff',
+                    backgroundColor: primitives.white,
                   }}
                 />
               ) : (
                 <Icon
                   name="send" // MaterialCommunityIcons paper-plane (user directive 7-c)
                   size={22}
-                  color={canSend ? '#ffffff' : mutedColor}
+                  color={canSend ? primitives.white : mutedColor}
                 />
               )}
             </Pressable>

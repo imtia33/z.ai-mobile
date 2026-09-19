@@ -12,7 +12,7 @@
  * Amplify structure → ChatShell mapping (source in BaseChat.tsx):
  *
  *   <div className={classNames(styles.BaseChat, 'relative flex h-full w-full overflow-hidden')}>
- *     → root KeyboardAvoidingView (flex 1, bg #0a0a0c dark-first, overflow hidden)
+ *     → root KeyboardAvoidingView (flex 1, bg theme(scheme).background, overflow hidden)
  *
  *   _index.tsx: <header className="flex h-12 shrink-0 items-center px-4 w-full">
  *     → `header` slot in a 48px-high, paddingHorizontal 16, shrink-0 row
@@ -110,6 +110,7 @@ import Svg, {
   RadialGradient,
   Text as SvgText,
 } from 'react-native-svg';
+import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
 
 /** Reanimated's Animated.FlatList — kept as the ScrollShadow child so the
  * heroui cloneElement path (AnimatedComponent check) preserves our ref. */
@@ -141,14 +142,17 @@ export function SvgLinearGradientShim({
   end?: { x: number; y: number };
   style?: object;
 }) {
-  const idRef = useRef(`scroll-shadow-grad-${++gradientSeq}`);
+  // Lazy useState (not useRef().current) — the id is render data; reading it
+  // off a ref during render trips react-hooks/refs.
+  const [id] = useState(() => `scroll-shadow-grad-${++gradientSeq}`);
+  // leaf: gradient shadow fallback
   const list = colors && colors.length > 0 ? colors : ['transparent', '#000'];
   const last = locations ? locations[locations.length - 1] : 1;
   return (
     <Svg style={style} pointerEvents="none">
       <Defs>
         <SvgLinearGradient
-          id={idRef.current}
+          id={id}
           x1={start?.x ?? 0}
           y1={start?.y ?? 0}
           x2={end?.x ?? 0}
@@ -156,7 +160,7 @@ export function SvgLinearGradientShim({
         >
           {list.map((c, i) => (
             <Stop
-              key={`${idRef.current}-${i}`}
+              key={`${id}-${i}`}
               offset={locations ? String(locations[i]) : `${i / Math.max(list.length - 1, 1)}`}
               stopColor={c}
               stopOpacity={1}
@@ -164,7 +168,7 @@ export function SvgLinearGradientShim({
           ))}
         </SvgLinearGradient>
       </Defs>
-      <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${idRef.current})`} />
+      <Rect x="0" y="0" width="100%" height="100%" fill={`url(#${id})`} />
     </Svg>
   );
 }
@@ -223,7 +227,8 @@ export const EXAMPLE_PROMPTS: SuggestionItem[] = [
   { text: 'Build a weather app with API integration', icon: 'weather-sunny', category: 'automate' },
 ];
 
-/** EXACT port of Amplify CATEGORY_ICON_STYLES / CATEGORY_STYLES (dark + light). */
+/** EXACT port of Amplify CATEGORY_ICON_STYLES / CATEGORY_STYLES (dark + light).
+ *  leaf: decorative identity palette (theme-agnostic brand port) */
 const CATEGORY_TINTS: Record<SuggestionCategory, { dark: string; light: string }> = {
   build: { dark: '#60a5fa', light: '#2563eb' }, // blue-400 / blue-600
   design: { dark: '#22d3ee', light: '#0891b2' }, // cyan-400 / cyan-600
@@ -231,38 +236,10 @@ const CATEGORY_TINTS: Record<SuggestionCategory, { dark: string; light: string }
   automate: { dark: '#38bdf8', light: '#0284c7' }, // sky-400 / sky-600
 };
 
-// ─── Theme tokens (current app dark-first palette; R12 / review-4f accent) ───
-
-interface ShellColors {
-  bg: string; // z.ai ground (#0a0a0c per current app; light: white)
-  surface: string; // background-depth-1 analog
-  surface2: string; // background-depth-2 analog (scroll pill)
-  border: string; // amplify-elements-borderColor analog
-  textPrimary: string;
-  textSecondary: string;
-  accent: string;
-}
-
-const COLORS: { dark: ShellColors; light: ShellColors } = {
-  dark: {
-    bg: '#0a0a0c',
-    surface: '#1a1a1f',
-    surface2: '#24242c',
-    border: '#2a2a30',
-    textPrimary: '#f5f5f7',
-    textSecondary: '#99aaaa',
-    accent: '#4099ff',
-  },
-  light: {
-    bg: '#ffffff',
-    surface: '#f4f4f5',
-    surface2: '#e4e4e7',
-    border: '#e4e4e7',
-    textPrimary: '#0a0a0c',
-    textSecondary: '#666666',
-    accent: '#4099ff',
-  },
-};
+// ─── Theme tokens — resolved per call site via theme(scheme) (tokens.ts);
+// the former ShellColors {bg,surface,surface2,border,textPrimary,
+// textSecondary,accent} table mapped 1:1 onto background/surface/default/
+// border/foreground/muted/workbenchAccent and was dissolved.
 
 // ─── Public props ────────────────────────────────────────────────────────────
 
@@ -337,7 +314,9 @@ function FadeIn({
   move?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
-  const anim = useRef(new Animated.Value(0)).current;
+  // Lazy useState (not useRef().current) — the Animated.Value is render data;
+  // reading it off a ref during render trips react-hooks/refs.
+  const [anim] = useState(() => new Animated.Value(0));
   useEffect(() => {
     Animated.timing(anim, {
       toValue: 1,
@@ -366,10 +345,12 @@ function FadeIn({
 
 // ─── Intro visuals ───────────────────────────────────────────────────────────
 
-/** Unique-id helper for in-file SVG gradients. */
+/** Unique-id helper for in-file SVG gradients.
+ *  Lazy useState (not useRef().current) — the id is render data; reading it
+ *  off a ref during render trips react-hooks/refs. */
 function useSvgId(prefix: string): string {
-  const ref = useRef(`${prefix}-${++gradientSeq}`);
-  return ref.current;
+  const [id] = useState(() => `${prefix}-${++gradientSeq}`);
+  return id;
 }
 
 /**
@@ -382,6 +363,7 @@ function IntroGlow() {
   const purple = useSvgId('glow-purple');
   const fuchsia = useSvgId('glow-fuchsia');
   const pink = useSvgId('glow-pink');
+  // leaf: decorative identity palette (theme-agnostic brand port)
   const stops = [
     { id: purple, color: '#a855f7' }, // purple-500
     { id: fuchsia, color: '#d946ef' }, // fuchsia-500
@@ -414,6 +396,7 @@ function IntroGlow() {
  */
 function GradientHeadline({ text, isDark }: { text: string; isDark: boolean }) {
   const id = useSvgId('headline-gradient');
+  // leaf: decorative identity palette (theme-agnostic brand port)
   const from = isDark ? '#c084fc' : '#9333ea'; // purple-400 / purple-600
   const via = isDark ? '#e879f9' : '#c026d3'; // fuchsia-400 / fuchsia-600
   return (
@@ -478,24 +461,25 @@ function DividerHairline({ borderColor, mirror }: { borderColor: string; mirror?
 function ExamplePrompts({
   suggestions,
   onSuggestionPress,
-  colors,
+  c,
+  isDark,
 }: {
   suggestions: SuggestionItem[];
   onSuggestionPress?: (text: string) => void;
-  colors: ShellColors;
+  c: ColorPalette;
+  isDark: boolean;
 }) {
-  const isDark = colors === COLORS.dark;
   return (
     <View style={styles.examples}>
       {/* Divider row */}
       <View style={styles.examplesDividerRow}>
-        <DividerHairline borderColor={colors.border} />
+        <DividerHairline borderColor={c.border} />
         <Text
-          style={[styles.examplesDividerLabel, { color: colors.textSecondary, opacity: 0.6 }]}
+          style={[styles.examplesDividerLabel, { color: c.muted, opacity: 0.6 }]}
         >
           {'TRY ASKING'}
         </Text>
-        <DividerHairline borderColor={colors.border} mirror />
+        <DividerHairline borderColor={c.border} mirror />
       </View>
 
       {/* Chips row (fade-and-move-in) */}
@@ -507,7 +491,7 @@ function ExamplePrompts({
             tint={
               suggestion.tint ?? CATEGORY_TINTS[suggestion.category ?? 'build'][isDark ? 'dark' : 'light']
             }
-            colors={colors}
+            c={c}
             onPress={onSuggestionPress}
           />
         ))}
@@ -519,12 +503,12 @@ function ExamplePrompts({
 function SuggestionChip({
   suggestion,
   tint,
-  colors,
+  c,
   onPress,
 }: {
   suggestion: SuggestionItem;
   tint: string;
-  colors: ShellColors;
+  c: ColorPalette;
   onPress?: (text: string) => void;
 }) {
   const [pressed, setPressed] = useState(false);
@@ -539,7 +523,7 @@ function SuggestionChip({
       hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
       style={[
         styles.chip,
-        { borderColor: pressed ? tint : colors.border, backgroundColor: pressed ? colors.surface : 'transparent' },
+        { borderColor: pressed ? tint : c.border, backgroundColor: pressed ? c.surface : 'transparent' },
       ]}
     >
       <MaterialCommunityIcons
@@ -548,7 +532,7 @@ function SuggestionChip({
         color={tint}
         style={{ opacity: pressed ? 1 : 0.6 }}
       />
-      <Text style={[styles.chipLabel, { color: pressed ? tint : colors.textSecondary }]} numberOfLines={2}>
+      <Text style={[styles.chipLabel, { color: pressed ? tint : c.muted }]} numberOfLines={2}>
         {label}
       </Text>
     </Pressable>
@@ -567,13 +551,14 @@ function SuggestionChip({
  * sticky), bouncing arrow via Animated loop, minHeight 44 (RULES.md).
  */
 function ScrollToBottomPill({
-  colors,
+  c,
   onPress,
 }: {
-  colors: ShellColors;
+  c: ColorPalette;
   onPress: () => void;
 }) {
-  const bounce = useRef(new Animated.Value(0)).current;
+  // Lazy useState (not useRef().current) — see FadeIn note.
+  const [bounce] = useState(() => new Animated.Value(0));
   useEffect(() => {
     const loop = Animated.loop(
       Animated.sequence([
@@ -599,20 +584,20 @@ function ScrollToBottomPill({
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel="Go to last message"
-      style={[styles.scrollPill, { backgroundColor: colors.surface2, borderColor: colors.border }]}
+      style={[styles.scrollPill, { backgroundColor: c.default, borderColor: c.border }]}
     >
-      <Text style={[styles.scrollPillText, { color: colors.textPrimary }]}>
+      <Text style={[styles.scrollPillText, { color: c.foreground }]}>
         {'Go to last message'}
       </Text>
       <Animated.Text
         style={[
           styles.scrollPillIcon,
-          { color: colors.textPrimary, transform: [{ translateY: bounce }] },
+          { color: c.foreground, transform: [{ translateY: bounce }] },
         ]}
       >
         {/* Unicode ↓ rendered as tofu on some Android fonts — real icon glyph
             instead (user report: "the arrow ... does not render in android"). */}
-        <MaterialCommunityIcons name="arrow-down" size={15} color={colors.textPrimary} />
+        <MaterialCommunityIcons name="arrow-down" size={15} color={c.foreground} />
       </Animated.Text>
     </Pressable>
   );
@@ -641,9 +626,9 @@ export function ChatShell<T = unknown>({
   messagesContentContainerStyle,
   composerContainerStyle,
 }: ChatShellProps<T>) {
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
-  const colors = isDark ? COLORS.dark : COLORS.light;
+  const scheme = resolveScheme(useColorScheme());
+  const c = theme(scheme);
+  const isDark = scheme === 'dark';
   const { height: windowHeight } = useWindowDimensions();
 
   // ── StickToBottom port (Amplify useStickToBottom.tsx) ─────────────────────
@@ -715,8 +700,8 @@ export function ChatShell<T = unknown>({
   // scrollToBottom(): Amplify sets isAtBottom(true) unless preserveScrollPosition.
   const scrollToBottom = useCallback(
     (animated: boolean = true) => {
-      escapedFromLockSV.value = false;
-      atBottomSV.value = true;
+      escapedFromLockSV.value = false; // eslint-disable-line react-hooks/immutability -- reanimated SharedValue mutation is the sanctioned write API
+      atBottomSV.value = true; // eslint-disable-line react-hooks/immutability -- reanimated SharedValue mutation is the sanctioned write API
       setIsAtBottom(true);
       listRef.current?.scrollToEnd({ animated });
     },
@@ -740,7 +725,7 @@ export function ChatShell<T = unknown>({
         listRef.current?.scrollToEnd({ animated: false });
       }
       if (h < previous && isAtBottomRef.current) {
-        escapedFromLockSV.value = false;
+        escapedFromLockSV.value = false; // eslint-disable-line react-hooks/immutability -- reanimated SharedValue mutation is the sanctioned write API
       }
     },
     [escapedFromLockSV],
@@ -751,8 +736,8 @@ export function ChatShell<T = unknown>({
     if (isEmpty) {
       previousContentHeightRef.current = null;
       lastOffsetSV.value = 0;
-      escapedFromLockSV.value = false;
-      atBottomSV.value = true;
+      escapedFromLockSV.value = false; // eslint-disable-line react-hooks/immutability -- reanimated SharedValue mutation is the sanctioned write API
+      atBottomSV.value = true; // eslint-disable-line react-hooks/immutability -- reanimated SharedValue mutation is the sanctioned write API
       setIsAtBottom(true);
     }
   }, [isEmpty, lastOffsetSV, escapedFromLockSV, atBottomSV, setIsAtBottom]);
@@ -853,14 +838,15 @@ export function ChatShell<T = unknown>({
         <GradientHeadline text={introTitle} isDark={isDark} />
       </FadeIn>
       <FadeIn delay={SUBTITLE_DELAY_MS}>
-        <Text style={[styles.introSubtitle, { color: colors.textSecondary }]}>
+        <Text style={[styles.introSubtitle, { color: c.muted }]}>
           {introSubtitle}
         </Text>
       </FadeIn>
       <ExamplePrompts
         suggestions={suggestions && suggestions.length > 0 ? suggestions : EXAMPLE_PROMPTS}
         onSuggestionPress={onSuggestionPress}
-        colors={colors}
+        c={c}
+        isDark={isDark}
       />
     </ScrollView>
   );
@@ -869,7 +855,7 @@ export function ChatShell<T = unknown>({
     // BaseChat root: `relative flex h-full w-full overflow-hidden`
     <KeyboardAvoidingView
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      style={[styles.root, { backgroundColor: colors.bg }, style]}
+      style={[styles.root, { backgroundColor: c.background }, style]}
     >
       {/* _index.tsx header row: `flex h-12 shrink-0 items-center px-4 w-full` */}
       {header != null && <View style={styles.headerZone}>{header}</View>}
@@ -892,7 +878,7 @@ export function ChatShell<T = unknown>({
             )}
             {/* BaseChat <ScrollToBottom />: rendered while `!isAtBottom` */}
             {!isAtBottom && messageList != null && (
-              <ScrollToBottomPill colors={colors} onPress={() => scrollToBottom(true)} />
+              <ScrollToBottomPill c={c} onPress={() => scrollToBottom(true)} />
             )}
           </View>
         )}
@@ -1057,6 +1043,7 @@ const styles = StyleSheet.create({
     borderRadius: 8, // rounded-lg
     paddingHorizontal: 12,
     minHeight: 44, // RULES.md touch target
+    // shadow: tokens dropdownShadow idiom
     shadowColor: '#000',
     shadowOpacity: 0.25,
     shadowRadius: 8,

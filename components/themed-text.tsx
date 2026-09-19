@@ -1,27 +1,31 @@
-import { Platform, StyleSheet, Text, type TextProps } from 'react-native';
+import { Platform, StyleSheet, Text, useColorScheme, type TextProps } from 'react-native';
 
-import { Fonts, ThemeColor } from '@/constants/theme';
-import { useTheme } from '@/hooks/use-theme';
+import { Fonts } from '@/constants/theme';
+import { theme, resolveScheme } from '@/constants/tokens';
+
+/** Text roles (legacy ThemeColor subset — background roles live in
+ *  ThemedView). Re-anchored from constants/theme.ts in theme-fix-F. */
+type TextThemeColor = 'text' | 'textSecondary';
 
 export type ThemedTextProps = TextProps & {
   type?: 'default' | 'title' | 'small' | 'smallBold' | 'subtitle' | 'link' | 'linkPrimary' | 'code';
-  themeColor?: ThemeColor;
+  themeColor?: TextThemeColor;
 };
 
 export function ThemedText({ style, type = 'default', themeColor, ...rest }: ThemedTextProps) {
-  const theme = useTheme();
+  const c = theme(resolveScheme(useColorScheme()));
 
   return (
     <Text
       style={[
-        { color: theme[themeColor ?? 'text'] },
+        { color: themeColor === 'textSecondary' ? c.muted : c.foreground },
         type === 'default' && styles.default,
         type === 'title' && styles.title,
         type === 'small' && styles.small,
         type === 'smallBold' && styles.smallBold,
         type === 'subtitle' && styles.subtitle,
         type === 'link' && styles.link,
-        type === 'linkPrimary' && styles.linkPrimary,
+        type === 'linkPrimary' && [styles.linkPrimary, { color: c.accent }],
         type === 'code' && styles.code,
         style,
       ]}
@@ -63,7 +67,8 @@ const styles = StyleSheet.create({
   linkPrimary: {
     lineHeight: 30,
     fontSize: 14,
-    color: '#3c87f7',
+    // color moves inline ({ color: c.accent }) — the hardcoded legacy
+    // link blue is gone (theme-fix-F).
   },
   code: {
     fontFamily: Fonts.mono,

@@ -5,7 +5,7 @@
  * FORM (user directive: Amplify's exact identity):
  *   - Mode banner uses the ChatModeToggle pill anatomy verbatim (32×32
  *     rounded-lg icon squares; active = bg accent-500/15 + text accent-500
- *     + border accent-500/40 with the Amplify accent #0d9fff; inactive =
+ *     + border accent-500/40 with the chat accent (c.chatAccent); inactive =
  *     depth-3 bg + textSecondary + transparent border). Display-only: the
  *     chat↔agent toggle itself is owned by index.tsx (composer button).
  *   - Control rows use Amplify's settings-row anatomy (FeaturesTab):
@@ -28,7 +28,7 @@
  * hairline separator, then the scrollable body. Over-drag is disabled so the
  * top detent behaves like the example's capped scroll sheet.
  */
-import React, { useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
+import React, { useRef, forwardRef, useImperativeHandle } from 'react';
 import { View, Text, ScrollView, Pressable, useColorScheme } from 'react-native';
 import {
   BottomSheetModal,
@@ -37,6 +37,14 @@ import {
 } from '@expo/ui/community/bottom-sheet';
 import { Chip, Switch } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import {
+  theme,
+  resolveScheme,
+  alpha,
+  agentScenes,
+  type ColorPalette,
+  type SchemeName,
+} from '@/constants/tokens';
 
 export type AgentScene = 'general_agent' | 'web_dev' | 'write' | 'analysis' | 'ppt_composer';
 export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max';
@@ -76,11 +84,11 @@ interface Props {
 }
 
 const SCENES: Array<{ id: AgentScene; label: string; color: string }> = [
-  { id: 'general_agent', label: 'General Agent', color: '#0d9fff' },
-  { id: 'web_dev', label: 'Full-Stack', color: '#8945E9' },
-  { id: 'write', label: 'Writing', color: '#f59e0b' },
-  { id: 'analysis', label: 'Data Insight', color: '#9c27b0' },
-  { id: 'ppt_composer', label: 'AI Slides', color: '#F07010' },
+  { id: 'general_agent', label: 'General Agent', color: agentScenes.general_agent },
+  { id: 'web_dev', label: 'Full-Stack', color: agentScenes.web_dev },
+  { id: 'write', label: 'Writing', color: agentScenes.write },
+  { id: 'analysis', label: 'Data Insight', color: agentScenes.analysis },
+  { id: 'ppt_composer', label: 'AI Slides', color: agentScenes.ppt_composer },
 ];
 
 const WRITING_MODES = [
@@ -105,7 +113,8 @@ const DS_MODES = [
 // Amplify ChatModeToggle pill anatomy (32×32, rounded-lg, 16px icon):
 // active = bg-accent-500/15 text-accent-500 border-accent-500/40
 // inactive = bg-background-depth-3 text-textSecondary border-transparent
-function ModePill({ active, icon, isDark }: { active: boolean; icon: string; isDark: boolean }) {
+function ModePill({ active, icon, scheme }: { active: boolean; icon: string; scheme: SchemeName }) {
+  const c = theme(scheme);
   return (
     <View
       style={{
@@ -115,11 +124,72 @@ function ModePill({ active, icon, isDark }: { active: boolean; icon: string; isD
         borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: active ? 'rgba(13, 159, 255, 0.15)' : isDark ? '#24242c' : '#e4e4e7',
-        borderColor: active ? 'rgba(13, 159, 255, 0.4)' : 'transparent',
+        backgroundColor: active ? alpha.chatAccent[15] : c.default,
+        borderColor: active ? alpha.chatAccent[40] : 'transparent',
       }}
     >
-      <Icon name={icon} size={16} color={active ? '#0d9fff' : isDark ? '#9aa' : '#666'} />
+      <Icon name={icon} size={16} color={active ? c.chatAccent : c.muted} />
+    </View>
+  );
+}
+
+// Module-level render helpers — react-hooks/static-components: components
+// created during render reset their state every render.
+
+function SectionTitle({ children, color }: { children: string; color: string }) {
+  return (
+    <Text
+      style={{
+        fontSize: 12,
+        fontWeight: '700',
+        color,
+        letterSpacing: 0.8,
+        marginBottom: 10,
+      }}
+    >
+      {children}
+    </Text>
+  );
+}
+
+// Amplify settings-row anatomy (FeaturesTab): rounded-lg card, header row
+// (icon + label left, control right), description under the header row.
+function SettingRow({
+  icon,
+  iconColor,
+  label,
+  description,
+  control,
+  c,
+}: {
+  icon: string;
+  iconColor: string;
+  label: string;
+  description: string;
+  control: React.ReactNode;
+  c: ColorPalette;
+}) {
+  return (
+    <View
+      style={{
+        backgroundColor: c.surface,
+        borderRadius: 8, // rounded-lg
+        borderWidth: 1,
+        borderColor: c.border,
+        padding: 12,
+        marginBottom: 12,
+      }}
+    >
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+          <Icon name={icon} size={18} color={iconColor} />
+          <Text style={{ fontSize: 15, fontWeight: '600', color: c.foreground }}>{label}</Text>
+        </View>
+        {control}
+      </View>
+      {description.length > 0 && (
+        <Text style={{ fontSize: 12, color: c.muted, marginTop: 4 }}>{description}</Text>
+      )}
     </View>
   );
 }
@@ -127,15 +197,11 @@ function ModePill({ active, icon, isDark }: { active: boolean; icon: string; isD
 export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
   ({ isAgentMode, config, onChange }, ref) => {
     const sheetRef = useRef<BottomSheetMethods>(null);
-    const colorScheme = useColorScheme();
-    const isDark = colorScheme === 'dark';
+    const scheme = resolveScheme(useColorScheme());
+    const c = theme(scheme);
 
-    // Amplify identity: accent #0d9fff for selected states, dark-first.
-    const accentColor = '#0d9fff';
-    const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
-    const mutedColor = isDark ? '#9aa' : '#666';
-    const sectionBg = isDark ? '#161619' : '#f4f4f5';
-    const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
+    const textColor = c.foreground;
+    const mutedColor = c.muted;
 
     useImperativeHandle(ref, () => ({
       present: () => sheetRef.current?.present(),
@@ -147,64 +213,6 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
       snapToPosition: (p: string | number) => sheetRef.current?.snapToPosition(p),
       forceClose: () => sheetRef.current?.forceClose(),
     }));
-
-    const SectionTitle = useCallback(
-      ({ children }: { children: string }) => (
-        <Text
-          style={{
-            fontSize: 12,
-            fontWeight: '700',
-            color: mutedColor,
-            letterSpacing: 0.8,
-            marginBottom: 10,
-          }}
-        >
-          {children}
-        </Text>
-      ),
-      [mutedColor],
-    );
-
-    // Amplify settings-row anatomy (FeaturesTab): rounded-lg card, header row
-    // (icon + label left, control right), description under the header row.
-    const SettingRow = useCallback(
-      ({
-        icon,
-        iconColor,
-        label,
-        description,
-        control,
-      }: {
-        icon: string;
-        iconColor: string;
-        label: string;
-        description: string;
-        control: React.ReactNode;
-      }) => (
-        <View
-          style={{
-            backgroundColor: sectionBg,
-            borderRadius: 8, // rounded-lg
-            borderWidth: 1,
-            borderColor,
-            padding: 12,
-            marginBottom: 12,
-          }}
-        >
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
-              <Icon name={icon} size={18} color={iconColor} />
-              <Text style={{ fontSize: 15, fontWeight: '600', color: textColor }}>{label}</Text>
-            </View>
-            {control}
-          </View>
-          {description.length > 0 && (
-            <Text style={{ fontSize: 12, color: mutedColor, marginTop: 4 }}>{description}</Text>
-          )}
-        </View>
-      ),
-      [sectionBg, borderColor, textColor, mutedColor],
-    );
 
     // Selected/unselected chip pair — Amplify accent for the selected state
     const chipProps = (selected: boolean) => ({
@@ -220,7 +228,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
         enableDynamicSizing={false}
         enableOverDrag={false}
         enablePanDownToClose={true}
-        backgroundStyle={{ backgroundColor: isDark ? '#0a0a0c' : '#fff' }}
+        backgroundStyle={{ backgroundColor: c.background }}
       >
         <BottomSheetView style={{ flex: 1 }}>
           {/* Header — HeroUI scrollable-sheet anatomy: Title + Close on one
@@ -256,7 +264,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                 borderRadius: 15,
                 alignItems: 'center',
                 justifyContent: 'center',
-                backgroundColor: isDark ? '#24242c' : '#f0f0f2',
+                backgroundColor: c.default,
                 opacity: pressed ? 0.6 : 1,
               })}
             >
@@ -266,7 +274,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
           <View
             style={{
               height: 1,
-              backgroundColor: isDark ? '#232329' : '#ececf0',
+              backgroundColor: c.elements.dividerColor,
             }}
           />
 
@@ -278,8 +286,8 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
             {/* Mode banner — ChatModeToggle anatomy. Display-only: the
                 chat↔agent switch itself is the composer toggle (index.tsx). */}
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 14 }}>
-              <ModePill active={!isAgentMode} icon="chat-processing-outline" isDark={isDark} />
-              <ModePill active={isAgentMode} icon="robot-outline" isDark={isDark} />
+              <ModePill active={!isAgentMode} icon="chat-processing-outline" scheme={scheme} />
+              <ModePill active={isAgentMode} icon="robot-outline" scheme={scheme} />
               <View style={{ flex: 1 }}>
                 <Text style={{ fontSize: 13, fontWeight: '600', color: textColor }}>
                   {isAgentMode ? 'Agent mode active' : 'Chat mode active'}
@@ -295,9 +303,10 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                 {/* ── Chat mode: thinking + reasoning [R2 §2] ── */}
                 <SettingRow
                   icon="lightbulb-on-outline"
-                  iconColor="#7b5ce5"
+                  iconColor={c.chatAccent}
                   label="Thinking"
                   description="Show the model's reasoning"
+                  c={c}
                   control={
                     <Switch
                       isSelected={config.thinkingEnabled}
@@ -308,7 +317,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
 
                 {config.thinkingEnabled && (
                   <View style={{ marginBottom: 12 }}>
-                    <SectionTitle>REASONING LEVEL</SectionTitle>
+                    <SectionTitle color={c.muted}>REASONING LEVEL</SectionTitle>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                       {(['low', 'medium', 'high', 'max'] as ReasoningEffort[]).map((level) => (
                         <Chip
@@ -325,9 +334,10 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
 
                 <SettingRow
                   icon="web"
-                  iconColor="#46bf72"
+                  iconColor={c.success}
                   label="Web Search"
                   description="Let the model search the web"
+                  c={c}
                   control={
                     <Switch
                       isSelected={config.webSearch}
@@ -339,7 +349,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
             ) : (
               <>
                 {/* ── Agent mode: scene picker [R5 §7.1/7.2] ── */}
-                <SectionTitle>SCENE</SectionTitle>
+                <SectionTitle color={c.muted}>SCENE</SectionTitle>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 18 }}>
                   {SCENES.map((scene) => (
                     <Chip
@@ -367,7 +377,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                 {/* ── Writing cascade [R5 §7.3 options.{modes,styles,formats}] ── */}
                 {config.agentScene === 'write' && (
                   <>
-                    <SectionTitle>WRITING MODE</SectionTitle>
+                    <SectionTitle color={c.muted}>WRITING MODE</SectionTitle>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
                       {WRITING_MODES.map((m) => (
                         <Chip
@@ -380,7 +390,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                       ))}
                     </View>
 
-                    <SectionTitle>STYLE</SectionTitle>
+                    <SectionTitle color={c.muted}>STYLE</SectionTitle>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
                       {WRITING_STYLES.map((s) => (
                         <Chip
@@ -398,7 +408,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                 {/* ── Data Insight cascade [user observation + R6 file flow] ── */}
                 {config.agentScene === 'analysis' && (
                   <>
-                    <SectionTitle>DATA INSIGHT MODE</SectionTitle>
+                    <SectionTitle color={c.muted}>DATA INSIGHT MODE</SectionTitle>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
                       {DS_MODES.map((m) => (
                         <Chip
@@ -419,7 +429,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                 {/* ── Output format (doc/pdf) [scene-cfg options.formats] ── */}
                 {(config.agentScene === 'write' || config.agentScene === 'analysis') && (
                   <>
-                    <SectionTitle>OUTPUT FORMAT</SectionTitle>
+                    <SectionTitle color={c.muted}>OUTPUT FORMAT</SectionTitle>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                       {(['doc', 'pdf'] as const).map((f) => (
                         <Chip
@@ -453,3 +463,5 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
     );
   },
 );
+
+ConfigSheet.displayName = 'ConfigSheet';

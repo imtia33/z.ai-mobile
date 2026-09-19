@@ -14,6 +14,7 @@ import {
   BottomSheetView,
   type BottomSheetMethods,
 } from '@expo/ui/community/bottom-sheet';
+import { theme, resolveScheme } from '@/constants/tokens';
 
 // ─── Captcha config (from z.ai's auth page _page-D0ub1gMA.js) ───────────
 
@@ -26,6 +27,10 @@ const CAPTCHA_CONFIG = {
 
 // ─── Captcha HTML (exact replica of z.ai's auth page) ───────────────────
 
+// LEAF (document-scoped WebView HTML): the injected CSS colors below —
+// '#fff' body text, '#888' status line, '#ef4444' error line — style the
+// captcha DOCUMENT inside the WebView, not RN views. They replicate the
+// z.ai auth page verbatim and stay hardcoded on purpose.
 const CAPTCHA_HTML = `
 <!DOCTYPE html>
 <html>
@@ -138,8 +143,8 @@ export const CaptchaBottomSheet = forwardRef<
   { onClose: (token: string | null) => void }
 >(({ onClose }, ref) => {
   const sheetRef = useRef<BottomSheetMethods>(null);
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const scheme = resolveScheme(useColorScheme());
+  const c = theme(scheme);
 
   // Expose the bottom sheet's imperative methods (present, close, etc.)
   useImperativeHandle(ref, () => ({
@@ -177,21 +182,21 @@ export const CaptchaBottomSheet = forwardRef<
       enableOverDrag={false}
       enablePanDownToClose={true}
       onClose={() => onClose(null)}
-      backgroundStyle={{ backgroundColor: isDark ? '#1a1a1f' : '#fff' }}
+      backgroundStyle={{ backgroundColor: c.surface }}
     >
       <BottomSheetView style={{ flex: 1 }}>
         {/* Header */}
         <View style={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 12 }}>
-          <Text style={{ color: isDark ? '#f5f5f7' : '#0a0a0c', fontSize: 17, fontWeight: '700' }}>
-            Verify you're human
+          <Text style={{ color: c.foreground, fontSize: 17, fontWeight: '700' }}>
+            Verify you’re human
           </Text>
-          <Text style={{ color: isDark ? '#9aa' : '#666', fontSize: 13, marginTop: 2 }}>
+          <Text style={{ color: c.muted, fontSize: 13, marginTop: 2 }}>
             Slide to complete the puzzle
           </Text>
         </View>
 
         {/* Captcha WebView */}
-        <View style={{ flex: 1, backgroundColor: isDark ? '#1a1a1f' : '#fff' }}>
+        <View style={{ flex: 1, backgroundColor: c.surface }}>
           <WebView
             source={{ html: CAPTCHA_HTML, baseUrl: 'https://chat.z.ai' }}
             onMessage={handleMessage}
@@ -206,3 +211,5 @@ export const CaptchaBottomSheet = forwardRef<
     </BottomSheetModal>
   );
 });
+
+CaptchaBottomSheet.displayName = 'CaptchaBottomSheet';

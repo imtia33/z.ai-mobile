@@ -9,6 +9,13 @@
 import React from 'react';
 import Svg, { Circle, Line, Path, Polygon, Polyline, Rect } from 'react-native-svg';
 
+import { theme } from '@/constants/tokens';
+
+/** Scheme-invariant dark-first default for the `color` prop (RULES.md Rule
+ *  5: dark is the default). Every real call site passes an explicit
+ *  token-derived color — this only covers the default parameter. */
+const DEFAULT_ICON_COLOR = theme('dark').foreground;
+
 export type AmplifyIconProps = {
   size?: number;
   color?: string;
@@ -30,7 +37,7 @@ const AGENT_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } = 
   ],
 };
 
-export function AgentIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function AgentIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = AGENT_GEOM;
   const s = strokeWidth;
   return (
@@ -63,7 +70,7 @@ const GLOBE_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } = 
   ],
 };
 
-export function GlobeIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function GlobeIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = GLOBE_GEOM;
   const s = strokeWidth;
   return (
@@ -96,7 +103,7 @@ const SEARCH_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } =
   ],
 };
 
-export function SearchIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function SearchIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = SEARCH_GEOM;
   const s = strokeWidth;
   return (
@@ -129,7 +136,7 @@ const BOOK_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } = {
   ],
 };
 
-export function BookIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function BookIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = BOOK_GEOM;
   const s = strokeWidth;
   return (
@@ -162,7 +169,7 @@ const PENCIL_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } =
   ],
 };
 
-export function PencilIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function PencilIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = PENCIL_GEOM;
   const s = strokeWidth;
   return (
@@ -195,7 +202,7 @@ const TERMINAL_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' }
   ],
 };
 
-export function TerminalIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function TerminalIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = TERMINAL_GEOM;
   const s = strokeWidth;
   return (
@@ -228,7 +235,7 @@ const PLAN_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } = {
   ],
 };
 
-export function PlanIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function PlanIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = PLAN_GEOM;
   const s = strokeWidth;
   return (
@@ -261,7 +268,7 @@ const BRAIN_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } = 
   ],
 };
 
-export function BrainIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function BrainIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = BRAIN_GEOM;
   const s = strokeWidth;
   return (
@@ -294,7 +301,7 @@ const WRENCH_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } =
   ],
 };
 
-export function WrenchIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function WrenchIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = WRENCH_GEOM;
   const s = strokeWidth;
   return (
@@ -327,7 +334,7 @@ const TREE_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } = {
   ],
 };
 
-export function TreeIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function TreeIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = TREE_GEOM;
   const s = strokeWidth;
   return (
@@ -360,7 +367,7 @@ const CHATBUBBLE_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'strok
   ],
 };
 
-export function ChatBubbleIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function ChatBubbleIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = CHATBUBBLE_GEOM;
   const s = strokeWidth;
   return (
@@ -394,7 +401,7 @@ const ALERTCIRCLE_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'stro
   ],
 };
 
-export function AlertCircleIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function AlertCircleIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = ALERTCIRCLE_GEOM;
   const s = strokeWidth;
   return (
@@ -427,7 +434,7 @@ const LOADER_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'stroke' }
   ],
 };
 
-export function LoaderIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function LoaderIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = LOADER_GEOM;
   const s = strokeWidth;
   return (
@@ -460,7 +467,7 @@ const CHECK_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'stroke' } 
   ],
 };
 
-export function CheckIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function CheckIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = CHECK_GEOM;
   const s = strokeWidth;
   return (
@@ -493,7 +500,7 @@ const X_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'stroke' } = {
   ],
 };
 
-export function XIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function XIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = X_GEOM;
   const s = strokeWidth;
   return (
@@ -526,7 +533,7 @@ const CHEVRONDOWN_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'stro
   ],
 };
 
-export function ChevronDownIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function ChevronDownIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = CHEVRONDOWN_GEOM;
   const s = strokeWidth;
   return (
@@ -559,7 +566,7 @@ const SENDSOLID_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' 
   ],
 };
 
-export function SendSolidIcon({ size = 16, color = '#000000', strokeWidth }: AmplifyIconProps) {
+export function SendSolidIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = SENDSOLID_GEOM;
   const s = strokeWidth;
   return (

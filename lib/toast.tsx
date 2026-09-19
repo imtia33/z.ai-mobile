@@ -274,11 +274,14 @@ function createLoadingToastComponent(store: {
 }) {
   return function LoadingToastPill(props: ToastComponentProps) {
     const [state, setState] = useState<LoadingToastState>(store.getState);
-    useEffect(() => store.subscribe(setState), [store]);
+    useEffect(() => store.subscribe(setState), []);
 
     const themeColorMuted = useThemeColor('muted');
     const themeColorSuccess = useThemeColor('success');
     const themeColorDanger = useThemeColor('danger');
+    const themeColorDefaultSoft = useThemeColor('default-soft');
+    const themeColorSuccessSoft = useThemeColor('success-soft');
+    const themeColorDangerSoft = useThemeColor('danger-soft');
 
     const isLoading = state.phase === 'loading';
     const isSuccess = state.phase === 'success';
@@ -308,10 +311,10 @@ function createLoadingToastComponent(store: {
               alignItems: 'center',
               justifyContent: 'center',
               backgroundColor: isLoading
-                ? 'rgba(128,128,128,0.12)'
+                ? themeColorDefaultSoft
                 : isSuccess
-                  ? 'rgba(34,197,94,0.14)'
-                  : 'rgba(239,68,68,0.14)',
+                  ? themeColorSuccessSoft
+                  : themeColorDangerSoft,
             }}
           >
             {isLoading ? (

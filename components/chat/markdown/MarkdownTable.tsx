@@ -39,7 +39,7 @@
 import React, { memo, useCallback, useMemo, useState } from 'react';
 import { ScrollView, StyleSheet, View, useColorScheme } from 'react-native';
 
-import { getHeroV3Tokens, type HeroV3Tokens } from './amplifyTokens';
+import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
 
 export interface MarkdownTableProps {
   /** Longest CELL character count per column (caller-computed). */
@@ -129,11 +129,11 @@ function measureColumns(
   return { widths, overflow: false };
 }
 
-function makeStyles(t: HeroV3Tokens) {
+function makeStyles(c: ColorPalette) {
   return StyleSheet.create({
     // .table-root--primary: gray frame, 4px inline/bottom padding, r20, clip
     root: {
-      backgroundColor: t.surfaceSecondary,
+      backgroundColor: c.surfaceSecondary,
       paddingHorizontal: 4,
       paddingBottom: 4,
       borderRadius: 20,
@@ -143,12 +143,9 @@ function makeStyles(t: HeroV3Tokens) {
     // .table__header: gray band (blends with the frame) + separator@50% rule
     headerRow: {
       flexDirection: 'row',
-      backgroundColor: t.surfaceSecondary,
+      backgroundColor: c.surfaceSecondary,
       borderBottomWidth: 1,
-      borderBottomColor: 'rgba(228, 228, 231, 0.5)', // light
-    },
-    headerRowDark: {
-      borderBottomColor: 'rgba(33, 33, 36, 0.5)', // dark
+      borderBottomColor: `${c.separator}80`, // separator @50% ink
     },
     // .table__column: py-2.5 px-4, text-xs 12/16 medium muted, nowrap
     th: {
@@ -165,19 +162,16 @@ function makeStyles(t: HeroV3Tokens) {
       width: 1,
       height: 16,
       borderRadius: 4,
-      backgroundColor: t.separator,
+      backgroundColor: c.separator,
     },
     // .table__cell: py-3 px-4, bg surface, separator-tertiary@50% rule
     td: {
-      backgroundColor: t.surface,
+      backgroundColor: c.surface,
       paddingVertical: 12,
       paddingHorizontal: 16,
       justifyContent: 'center',
       borderBottomWidth: 1,
-      borderBottomColor: 'rgba(205, 205, 206, 0.5)', // light
-    },
-    tdDark: {
-      borderBottomColor: 'rgba(60, 60, 63, 0.5)', // dark
+      borderBottomColor: `${c.separatorTertiary}80`, // separator-tertiary @50% ink
     },
     tr: {
       flexDirection: 'row',
@@ -186,10 +180,9 @@ function makeStyles(t: HeroV3Tokens) {
 }
 
 function MarkdownTableImpl({ colWeights, colWordWeights, headerCells, rows }: MarkdownTableProps) {
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
-  const tokens = getHeroV3Tokens(isDark);
-  const s = useMemo(() => makeStyles(tokens), [tokens]);
+  const scheme = resolveScheme(useColorScheme()); // Rule 5: dark-first default
+  const c = theme(scheme);
+  const s = useMemo(() => makeStyles(c), [c]);
 
   // The gray frame is 4px each side → the root width the scroll area gets.
   const [rootW, setRootW] = useState(0);
@@ -239,7 +232,7 @@ function MarkdownTableImpl({ colWeights, colWordWeights, headerCells, rows }: Ma
         >
           <View>
             {/* thead — gray band, nowrap th, 1px×16 column separators */}
-            <View style={[s.headerRow, isDark && s.headerRowDark]}>
+            <View style={s.headerRow}>
               {headerCells.map((node, i) => (
                 <View key={`h-${i}`} style={[s.th, { width: widths[i] }]}>
                   {node}
@@ -257,7 +250,6 @@ function MarkdownTableImpl({ colWeights, colWordWeights, headerCells, rows }: Ma
                       key={`r-${ri}-${ci}`}
                       style={[
                         s.td,
-                        isDark && s.tdDark,
                         { width: widths[ci] },
                         isLastRow && { borderBottomWidth: 0 },
                         // .table__body corner cells round the white card (r16)

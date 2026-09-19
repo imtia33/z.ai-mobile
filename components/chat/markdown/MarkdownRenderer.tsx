@@ -33,7 +33,6 @@ import {
   Image,
   Linking,
   Platform,
-  StyleSheet,
   Text,
   View,
   useColorScheme,
@@ -44,10 +43,11 @@ import {
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import remend from 'remend';
 
+import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/tokens';
+
 import { CodeBlock } from './CodeBlock';
 import { MarkdownTable } from './MarkdownTable';
 import { RichContentWebView } from './RichContentWebView';
-import { getAmplifyTokens, getHeroV3Tokens, MONO_FONT, type AmplifyTokens } from './amplifyTokens';
 import { closeDisplayMath, parseBlocks, type Block, type Span, type ListItem, type TableAlign } from './parser';
 
 // ─── Parse memoization (module-level, bounded) ───────────────────────────
@@ -130,7 +130,8 @@ function openLink(href: string) {
 // ─── Inline span renderer ────────────────────────────────────────────────
 
 interface InlineCtx {
-  tokens: AmplifyTokens;
+  /** The resolved theme palette (theme(scheme)) — colors read via c.elements.*. */
+  tokens: ColorPalette;
   variant: MarkdownVariant;
   inlineCode: TextStyle;
   /** Android paragraph-flow pill pieces (rounded inline code — see below). */
@@ -150,7 +151,7 @@ function renderSpans(spans: Span[], ctx: InlineCtx, keyPrefix: string): React.Re
       case 'strong':
         // strong { font-weight: 650; color: textPrimary } — RN has no 650
         return (
-          <Text key={key} style={{ fontWeight: '600', color: ctx.tokens.textPrimary }}>
+          <Text key={key} style={{ fontWeight: '600', color: ctx.tokens.elements.textPrimary }}>
             {renderSpans(span.children, ctx, key)}
           </Text>
         );
@@ -195,7 +196,7 @@ function renderSpans(spans: Span[], ctx: InlineCtx, keyPrefix: string): React.Re
       case 'link':
         // a { color: --messages-linkColor; text-decoration: none }
         return (
-          <Text key={key} style={{ color: ctx.tokens.link }} onPress={() => openLink(span.href)}>
+          <Text key={key} style={{ color: ctx.tokens.elements.messagesLinkColor }} onPress={() => openLink(span.href)}>
             {renderSpans(span.children, ctx, key)}
           </Text>
         );
@@ -211,8 +212,7 @@ const HEADING_SCALE_ANSWER = [27, 23, 21, 18, 16, 15]; // round-40 bump: 18px ba
 const HEADING_SCALE_REASONING = [23, 21, 19, 17, 15, 14]; // round-40 bump: 17px base (was 16)
 const HEADING_SCALE_THOUGHT = [18, 17, 15, 14, 13, 12]; // z.ai thought block — smaller, muted
 
-function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boolean) {
-  const hero = getHeroV3Tokens(isDark);
+function makeStyles(c: ColorPalette, variant: MarkdownVariant) {
   const isAnswer = variant === 'answer';
   // 'thought' = z.ai web thinking-chain step content (thoughtblockidea.txt):
   // blockquote text-sm(14px) leading-6(24px) text-black/40 dark:text-white/40.
@@ -238,14 +238,14 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boo
   const base: TextStyle = {
     fontSize: baseFontSize,
     lineHeight,
-    color: isAnswer ? tokens.textPrimary : isThought ? tokens.thoughtText : tokens.textSecondary,
+    color: isAnswer ? c.elements.textPrimary : isThought ? `${c.foreground}66` : c.elements.textSecondary,
   };
 
   const inlineCode: TextStyle = {
-    fontFamily: MONO_FONT,
+    fontFamily: fonts.mono,
     fontSize: codeFontSize,
-    backgroundColor: tokens.inlineCodeBg,
-    color: tokens.inlineCodeText,
+    backgroundColor: c.elements.messagesInlineCodeBackground,
+    color: c.elements.messagesInlineCodeText,
     // border-radius 5px (answer) / 6px (reasoning); padding trimmed 6→4 per
     // user report ("reduce the padding a bit"). On Android this nested style
     // only renders where the flow-pill cannot (see codespan case above).
@@ -260,7 +260,7 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boo
   // Text spans cannot on Android). iOS never uses this (nested Text already
   // rounds) — built unconditionally, mounted per-platform.
   const pillWrap: ViewStyle = {
-    backgroundColor: tokens.inlineCodeBg,
+    backgroundColor: c.elements.messagesInlineCodeBackground,
     borderRadius: isAnswer ? 5 : 6,
     paddingHorizontal: 4,
     paddingVertical: 1,
@@ -274,9 +274,9 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boo
     maxWidth: '100%',
   };
   const pillText: TextStyle = {
-    fontFamily: MONO_FONT,
+    fontFamily: fonts.mono,
     fontSize: codeFontSize,
-    color: tokens.inlineCodeText,
+    color: c.elements.messagesInlineCodeText,
     // Keep the pill's inner line rhythm equal to the code line-height so a
     // wrapped pill row matches the paragraph rhythm.
     lineHeight: codeFontSize + 5,
@@ -296,17 +296,17 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boo
     fontSize: headingScale[level - 1],
     lineHeight: Math.round(headingScale[level - 1] * 1.3), // heading line-height 1.3
     fontWeight: '600', // font-weight: 650 (closest RN step)
-    color: isThought ? tokens.thoughtText : tokens.textPrimary,
+    color: isThought ? `${c.foreground}66` : c.elements.textPrimary,
     marginTop: isFirst ? 0 : headingTop,
     marginBottom: blockMargin,
-    ...(variant === 'answer' && level === 5 ? { color: tokens.textSecondary } : {}),
+    ...(variant === 'answer' && level === 5 ? { color: c.elements.textSecondary } : {}),
     ...(variant === 'answer' && level === 6
-      ? { color: tokens.textTertiary, textTransform: 'uppercase' as const, letterSpacing: 0.6 }
+      ? { color: c.elements.textTertiary, textTransform: 'uppercase' as const, letterSpacing: 0.6 }
       : {}),
     ...(variant === 'reasoning' && (level === 1 || level === 2)
-      ? { borderBottomWidth: 1, borderBottomColor: tokens.border, paddingBottom: 5 } // h1/h2 border-bottom 0.3em
+      ? { borderBottomWidth: 1, borderBottomColor: c.border, paddingBottom: 5 } // h1/h2 border-bottom 0.3em
       : {}),
-    ...(variant === 'reasoning' && level === 6 ? { color: '#6a737d' } : {}),
+    ...(variant === 'reasoning' && level === 6 ? { color: c.muted } : {}),
   });
 
   return {
@@ -325,16 +325,16 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boo
       // radius 0 6px 6px 0 (answer) — reasoning: 0.25em bar, textTertiary, no bg
       paddingVertical: isAnswer ? 2 : 0,
       paddingHorizontal: 16,
-      backgroundColor: isAnswer ? tokens.bgDepth2 : undefined,
+      backgroundColor: isAnswer ? c.elements.bgDepth2 : undefined,
       borderLeftWidth: isAnswer ? 3 : 4,
-      borderLeftColor: tokens.border,
+      borderLeftColor: c.border,
       borderTopRightRadius: isAnswer ? 6 : 0,
       borderBottomRightRadius: isAnswer ? 6 : 0,
       marginBottom: blockMargin,
     } as ViewStyle,
     quoteText: {
       ...base,
-      color: isAnswer ? tokens.textSecondary : tokens.textTertiary,
+      color: isAnswer ? c.elements.textSecondary : c.elements.textTertiary,
     } as TextStyle,
     liRow: {
       flexDirection: 'row',
@@ -342,7 +342,7 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boo
     liMarker: {
       ...base,
       width: 20,
-      color: tokens.textSecondary,
+      color: c.elements.textSecondary,
     } as TextStyle,
     liContent: {
       ...base,
@@ -363,28 +363,28 @@ function makeStyles(tokens: AmplifyTokens, variant: MarkdownVariant, isDark: boo
       fontSize: 12,
       lineHeight: 16,
       fontWeight: '500',
-      color: hero.muted,
+      color: c.muted,
     } as TextStyle,
     tdText: {
       fontSize: 14,
       lineHeight: 20,
-      color: hero.foreground,
+      color: c.foreground,
     } as TextStyle,
     image: {
       width: '100%',
       height: 200,
       borderRadius: 8, // img { border-radius: 8px }
-      backgroundColor: tokens.bgDepth2,
+      backgroundColor: c.elements.bgDepth2,
       marginBottom: blockMargin,
     } as ImageStyle,
     hr: {
       height: isAnswer ? 1 : 4, // hr 1px / 0.25em
-      backgroundColor: tokens.border,
+      backgroundColor: c.border,
       marginVertical: isAnswer ? 22 : 24,
     } as ViewStyle,
     taskIcon: {
       width: 22,
-      color: tokens.textSecondary,
+      color: c.elements.textSecondary,
     } as ViewStyle,
   };
 }
@@ -483,7 +483,7 @@ function renderListItem(
           <MaterialCommunityIcons
             name={item.task ? 'checkbox-marked' : 'checkbox-blank-outline'}
             size={17}
-            color={ctx.tokens.textSecondary}
+            color={ctx.tokens.elements.textSecondary}
           />
         </View>
       ) : (
@@ -497,8 +497,8 @@ function renderListItem(
             kind="math-inline"
             source={item.raw}
             isDark={ctx.isDark}
-            textColor={ctx.tokens.textPrimary}
-            mutedColor={ctx.tokens.textSecondary}
+            textColor={ctx.tokens.elements.textPrimary}
+            mutedColor={ctx.tokens.elements.textSecondary}
             fontSize={typeof s.base.fontSize === 'number' ? s.base.fontSize : undefined}
           />
         </View>
@@ -614,8 +614,8 @@ function renderQuote(
                   kind="math"
                   source={inner.raw}
                   isDark={ctx.isDark}
-                  textColor={ctx.tokens.textPrimary}
-                  mutedColor={ctx.tokens.textSecondary}
+                  textColor={ctx.tokens.elements.textPrimary}
+                  mutedColor={ctx.tokens.elements.textSecondary}
                 />
               </View>
             );
@@ -627,8 +627,8 @@ function renderQuote(
                     kind="math-inline"
                     source={inner.raw}
                     isDark={ctx.isDark}
-                    textColor={ctx.tokens.textPrimary}
-                    mutedColor={ctx.tokens.textSecondary}
+                    textColor={ctx.tokens.elements.textPrimary}
+                    mutedColor={ctx.tokens.elements.textSecondary}
                     fontSize={typeof s.base.fontSize === 'number' ? s.base.fontSize : undefined}
                   />
                 </View>
@@ -655,8 +655,8 @@ function renderQuote(
                     kind="math-inline"
                     source={inner.raw}
                     isDark={ctx.isDark}
-                    textColor={ctx.tokens.textPrimary}
-                    mutedColor={ctx.tokens.textSecondary}
+                    textColor={ctx.tokens.elements.textPrimary}
+                    mutedColor={ctx.tokens.elements.textSecondary}
                     fontSize={typeof quoteHeading.fontSize === 'number' ? quoteHeading.fontSize : undefined}
                   />
                 </View>
@@ -689,10 +689,10 @@ function renderQuote(
 }
 
 function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }: MarkdownRendererProps) {
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
-  const tokens = getAmplifyTokens(isDark);
-  const s = useMemo(() => makeStyles(tokens, variant, isDark), [tokens, variant, isDark]);
+  const scheme = resolveScheme(useColorScheme()); // Rule 5: dark-first default
+  const c = theme(scheme);
+  const isDark = scheme === 'dark';
+  const s = useMemo(() => makeStyles(c, variant), [c, variant]);
 
   // Streaming repair — remend completes unclosed bold/italic/inline-code/
   // links with full code-fence context awareness (it will NOT "close" a
@@ -712,7 +712,7 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
 
   const ctx: InlineCtx = useMemo(
     () => ({
-      tokens,
+      tokens: c,
       variant,
       inlineCode: s.inlineCode,
       pillWrap: s.pillWrap,
@@ -721,7 +721,7 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
       selectable: !streaming,
       isDark,
     }),
-    [tokens, variant, s.inlineCode, s.pillWrap, s.pillText, s.paraFlow, streaming, isDark],
+    [c, variant, s.inlineCode, s.pillWrap, s.pillText, s.paraFlow, streaming, isDark],
   );
 
   if (!content) return null;
@@ -737,7 +737,7 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
           isLast={i === blocks.length - 1}
           s={s}
           ctx={ctx}
-          tokens={tokens}
+          tokens={c}
           isDark={isDark}
           streaming={streaming}
         />
@@ -835,7 +835,8 @@ interface BlockViewProps {
   isLast: boolean;
   s: Styles;
   ctx: InlineCtx;
-  tokens: AmplifyTokens;
+  /** theme(scheme) palette — colors read via .elements.* / .muted / .foreground. */
+  tokens: ColorPalette;
   isDark: boolean;
   streaming: boolean;
 }
@@ -854,8 +855,8 @@ const BlockView = memo(
               kind="math"
               source={block.raw}
               isDark={isDark}
-              textColor={tokens.textPrimary}
-              mutedColor={tokens.textSecondary}
+              textColor={tokens.elements.textPrimary}
+              mutedColor={tokens.elements.textSecondary}
             />
           </View>
         );
@@ -870,8 +871,8 @@ const BlockView = memo(
                 kind="math-inline"
                 source={block.raw}
                 isDark={isDark}
-                textColor={tokens.textPrimary}
-                mutedColor={tokens.textSecondary}
+                textColor={tokens.elements.textPrimary}
+                mutedColor={tokens.elements.textSecondary}
                 fontSize={
                   typeof headingStyle.fontSize === 'number' ? headingStyle.fontSize : undefined
                 }
@@ -909,8 +910,8 @@ const BlockView = memo(
                 kind="math-inline"
                 source={block.raw}
                 isDark={isDark}
-                textColor={tokens.textPrimary}
-                mutedColor={tokens.textSecondary}
+                textColor={tokens.elements.textPrimary}
+                mutedColor={tokens.elements.textSecondary}
                 fontSize={typeof s.base.fontSize === 'number' ? s.base.fontSize : undefined}
               />
             </View>
@@ -944,8 +945,8 @@ const BlockView = memo(
                   kind={block.special}
                   source={block.code}
                   isDark={isDark}
-                  textColor={tokens.textPrimary}
-                  mutedColor={tokens.textSecondary}
+                  textColor={tokens.elements.textPrimary}
+                  mutedColor={tokens.elements.textSecondary}
                 />
               ) : (
                 <CodeBlock code={block.code} lang={block.lang} closed={false} streaming={streaming} />

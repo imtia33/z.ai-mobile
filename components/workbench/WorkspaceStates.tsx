@@ -6,26 +6,77 @@
  *   · EmptyState     — folder-open + title + hint (FileTree/Preview empty parity)
  *   · ErrorState     — message + Retry (Amplify toast.error contexts, surfaced inline)
  *   · StatusDot      — workspace-up indicator for the header
- * Dark-first, 44px touch targets on interactive rows.
+ * Dark-first, 44px touch targets on interactive rows. Colors come from the
+ * sanctioned theme() palette (scheme-aware via resolveScheme).
  */
 
-import React from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useMemo } from 'react';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import {
+  generateAlphaPalette,
+  primitives,
+  resolveScheme,
+  theme,
+  type ColorPalette,
+} from '@/constants/tokens';
+
+/** Full-panel veil scrim — gray[950] alpha ramp @ 60% (Amplify bg-depth-2/60 parity). */
+const VEIL_60 = generateAlphaPalette(primitives.gray[950])[60];
+
+const createStyles = (t: ColorPalette) =>
+  StyleSheet.create({
+    veil: {
+      position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 12,
+      backgroundColor: VEIL_60, // Amplify: bg-depth-2/60 + backdrop blur
+      zIndex: 10,
+    },
+    veilText: { color: t.muted, fontSize: 14, fontWeight: '500', fontStyle: 'italic' },
+    center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
+    centerText: { color: t.foreground, fontSize: 14, fontWeight: '600' },
+    mutedTop: { marginTop: 10, color: t.muted, fontWeight: '500' },
+    emptyTitle: { color: t.foreground, fontSize: 14, fontWeight: '600', marginTop: 14, textAlign: 'center' },
+    emptyHint: { color: t.muted, fontSize: 12, marginTop: 6, textAlign: 'center', lineHeight: 18 },
+    retryBtn: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      marginTop: 16,
+      height: 44,
+      paddingHorizontal: 18,
+      borderRadius: 10,
+      backgroundColor: t.elements.ctaBackground,
+    },
+    retryText: { color: t.foreground, fontSize: 13, fontWeight: '600' },
+    dot: { width: 8, height: 8, borderRadius: 4 },
+  });
+
+/** Zone-D scaffold: sanctioned palette + memoized styles (dark-first). */
+function useWorkbenchStyles(): { t: ColorPalette; styles: ReturnType<typeof createStyles> } {
+  const scheme = resolveScheme(useColorScheme());
+  const t = theme(scheme);
+  const styles = useMemo(() => createStyles(t), [t]);
+  return { t, styles };
+}
 
 export function Veil({ label = 'Initializing project…' }: { label?: string }) {
+  const { t, styles } = useWorkbenchStyles();
   return (
     <View style={styles.veil}>
-      <ActivityIndicator size="large" color="#4099ff" />
+      <ActivityIndicator size="large" color={t.workbenchAccent} />
       <Text style={styles.veilText}>{label}</Text>
     </View>
   );
 }
 
 export function LoadingState({ label = 'Loading workspace…' }: { label?: string }) {
+  const { t, styles } = useWorkbenchStyles();
   return (
     <View style={styles.center}>
-      <ActivityIndicator size="small" color="#4099ff" />
+      <ActivityIndicator size="small" color={t.workbenchAccent} />
       <Text style={[styles.centerText, styles.mutedTop]}>{label}</Text>
     </View>
   );
@@ -42,9 +93,10 @@ export function EmptyState({
   hint?: string;
   children?: React.ReactNode;
 }) {
+  const { t, styles } = useWorkbenchStyles();
   return (
     <View style={styles.center}>
-      <Icon name={icon} size={44} color="#5b6068" />
+      <Icon name={icon} size={44} color={t.muted} />
       <Text style={styles.emptyTitle}>{title}</Text>
       {hint ? <Text style={styles.emptyHint}>{hint}</Text> : null}
       {children}
@@ -53,9 +105,10 @@ export function EmptyState({
 }
 
 export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  const { t, styles } = useWorkbenchStyles();
   return (
     <View style={styles.center}>
-      <Icon name="alert-circle-outline" size={40} color="#ff5c57" />
+      <Icon name="alert-circle-outline" size={40} color={t.danger} />
       <Text style={[styles.emptyTitle, { marginTop: 10 }]} numberOfLines={3}>
         {message}
       </Text>
@@ -65,7 +118,7 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
           accessibilityRole="button"
           style={({ pressed }) => [styles.retryBtn, pressed && { opacity: 0.7 }]}
         >
-          <Icon name="refresh" size={16} color="#f5f5f7" />
+          <Icon name="refresh" size={16} color={t.foreground} />
           <Text style={styles.retryText}>Retry</Text>
         </Pressable>
       ) : null}
@@ -74,39 +127,11 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
 }
 
 export function StatusDot({ ok }: { ok: boolean }) {
+  const { t, styles } = useWorkbenchStyles();
   return (
     <View
       accessibilityLabel={ok ? 'Workspace running' : 'Workspace offline'}
-      style={[styles.dot, { backgroundColor: ok ? '#5af78e' : '#686868' }]}
+      style={[styles.dot, { backgroundColor: ok ? t.success : t.muted }]}
     />
   );
 }
-
-const styles = StyleSheet.create({
-  veil: {
-    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-    backgroundColor: 'rgba(10, 10, 12, 0.6)', // Amplify: bg-depth-2/60 + backdrop blur
-    zIndex: 10,
-  },
-  veilText: { color: '#b6bcc4', fontSize: 14, fontWeight: '500', fontStyle: 'italic' },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
-  centerText: { color: '#f5f5f7', fontSize: 14, fontWeight: '600' },
-  mutedTop: { marginTop: 10, color: '#9aa0a8', fontWeight: '500' },
-  emptyTitle: { color: '#c8cdd4', fontSize: 14, fontWeight: '600', marginTop: 14, textAlign: 'center' },
-  emptyHint: { color: '#7a8087', fontSize: 12, marginTop: 6, textAlign: 'center', lineHeight: 18 },
-  retryBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 16,
-    height: 44,
-    paddingHorizontal: 18,
-    borderRadius: 10,
-    backgroundColor: '#1a1a1f',
-  },
-  retryText: { color: '#f5f5f7', fontSize: 13, fontWeight: '600' },
-  dot: { width: 8, height: 8, borderRadius: 4 },
-});

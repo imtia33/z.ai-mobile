@@ -76,7 +76,7 @@ export function BrandLogo({
           justifyContent: 'center',
         }}
       >
-        <Text style={{ fontSize: glyphSize, fontWeight: '700', color: '#FFFFFF' }}>Z</Text>
+        <Text style={{ fontSize: glyphSize, fontWeight: '700', color: c.accentForeground }}>Z</Text>
       </View>
 
       {showWordmark &&

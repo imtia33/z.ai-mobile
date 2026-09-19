@@ -22,7 +22,7 @@
  */
 
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { PressableFeedback } from 'heroui-native';
@@ -43,6 +43,7 @@ import {
   type GitVersion,
 } from '@/components/workbench/workspace-api';
 import { showToast, showErrorToast } from '@/lib/toast';
+import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
 import type { MessageFile } from '@/lib/types';
 
 /** Slider options — Amplify Header sliderOptions minus the Render tab (user: don't add it). */
@@ -53,6 +54,9 @@ const VIEW_OPTIONS = [
 
 export default function WorkbenchScreen() {
   const router = useRouter();
+  const scheme = resolveScheme(useColorScheme());
+  const c = theme(scheme);
+  const styles = useMemo(() => createStyles(c), [c]);
   // The chat screen ALWAYS pushes this route with the current chatId (auto-init).
   // Fallbacks when deep-linked without params: workspace-store.manualChatId →
   // R3 discovery (agent list, then default) — see useWorkspace.ts.
@@ -259,7 +263,7 @@ export default function WorkbenchScreen() {
           accessibilityRole="button"
           accessibilityLabel="Back"
         >
-          <Icon name="arrow-left" size={22} color="#f5f5f7" />
+          <Icon name="arrow-left" size={22} color={c.foreground} />
         </PressableFeedback>
         <View style={styles.headerCenter}>
           <WorkbenchSlider selected={view} options={VIEW_OPTIONS} onSelect={setView} />
@@ -275,7 +279,7 @@ export default function WorkbenchScreen() {
           accessibilityLabel="Version history"
           accessibilityState={{ selected: versionOpen }}
         >
-          <Icon name="source-branch" size={20} color={versionOpen ? '#4099ff' : '#9aa0a8'} />
+          <Icon name="source-branch" size={20} color={versionOpen ? c.workbenchAccent : c.muted} />
         </PressableFeedback>
 
         {view === 'code' ? (
@@ -288,7 +292,7 @@ export default function WorkbenchScreen() {
             accessibilityRole="button"
             accessibilityLabel="Refresh workspace"
           >
-            <Icon name="refresh" size={20} color="#9aa0a8" />
+            <Icon name="refresh" size={20} color={c.muted} />
           </PressableFeedback>
         ) : (
           <>
@@ -305,7 +309,7 @@ export default function WorkbenchScreen() {
               accessibilityLabel="Preview URL path"
               accessibilityState={{ selected: pathOpen }}
             >
-              <Icon name="link-variant" size={20} color={pathOpen ? '#4099ff' : '#9aa0a8'} />
+              <Icon name="link-variant" size={20} color={pathOpen ? c.workbenchAccent : c.muted} />
             </PressableFeedback>
             {/* Preview mode: publish — opens the PublishSheet (subdomain
                 selector menu, web Oze parity); green once published */}
@@ -318,7 +322,7 @@ export default function WorkbenchScreen() {
               accessibilityRole="button"
               accessibilityLabel="Publish workspace"
             >
-              <Icon name="cloud-upload-outline" size={20} color={publishedUrl ? '#5af78e' : '#9aa0a8'} />
+              <Icon name="cloud-upload-outline" size={20} color={publishedUrl ? c.success : c.muted} />
             </PressableFeedback>
           </>
         )}
@@ -328,7 +332,7 @@ export default function WorkbenchScreen() {
       {versionOpen && (
         <View style={styles.sheet}>
           <View style={styles.sheetHead}>
-            <Icon name="source-branch" size={14} color="#7a8087" />
+            <Icon name="source-branch" size={14} color={c.muted} />
             <Text style={styles.sheetTitle}>VERSIONS</Text>
           </View>
           <ScrollView style={styles.sheetScroll} nestedScrollEnabled>
@@ -339,16 +343,16 @@ export default function WorkbenchScreen() {
               style={styles.versionRow}
               onPress={() => setVersionOpen(false)}
             >
-              <Icon name="circle-slice-8" size={16} color="#4099ff" />
-              <Text style={[styles.versionLabel, { color: '#e8eaee' }]} numberOfLines={1}>
+              <Icon name="circle-slice-8" size={16} color={c.workbenchAccent} />
+              <Text style={[styles.versionLabel, { color: c.foreground }]} numberOfLines={1}>
                 Latest changes
               </Text>
-              <Icon name="check-circle" size={14} color="#5af78e" style={styles.versionCurrent} />
+              <Icon name="check-circle" size={14} color={c.success} style={styles.versionCurrent} />
             </Pressable>
 
             {versionsLoading ? (
               <View style={styles.versionState}>
-                <ActivityIndicator size="small" color="#4099ff" />
+                <ActivityIndicator size="small" color={c.elements.loaderProgress} />
               </View>
             ) : versionsError ? (
               <View style={styles.versionState}>
@@ -366,13 +370,13 @@ export default function WorkbenchScreen() {
                   key={v.version_id}
                   accessibilityRole="button"
                   accessibilityLabel={`Restore version ${v.message}`}
-                  style={({ pressed }) => [styles.versionRow, pressed && { backgroundColor: '#15161a' }]}
+                  style={({ pressed }) => [styles.versionRow, pressed && { backgroundColor: c.elements.itemBackgroundActive }]}
                   onPress={() => handleCheckout(v)}
                 >
                   {checkingOutId === v.version_id ? (
-                    <ActivityIndicator size="small" color="#4099ff" />
+                    <ActivityIndicator size="small" color={c.elements.loaderProgress} />
                   ) : (
-                    <Icon name="source-commit" size={16} color="#b9a7e6" />
+                    <Icon name="source-commit" size={16} color={c.muted} />
                   )}
                   <View style={styles.versionText}>
                     <Text style={styles.versionLabel} numberOfLines={1}>
@@ -396,7 +400,7 @@ export default function WorkbenchScreen() {
                   void Linking.openURL(publishedUrl);
                 }}
               >
-                <Icon name="cloud-check" size={16} color="#5af78e" />
+                <Icon name="cloud-check" size={16} color={c.success} />
                 <View style={styles.versionText}>
                   <Text style={styles.versionLabel} numberOfLines={1}>
                     Published
@@ -420,7 +424,7 @@ export default function WorkbenchScreen() {
               onChangeText={setPathDraft}
               onSubmitEditing={commitPath}
               placeholder="path"
-              placeholderTextColor="#686868"
+              placeholderTextColor={c.fieldPlaceholder}
               autoCapitalize="none"
               autoCorrect={false}
               spellCheck={false}
@@ -433,7 +437,7 @@ export default function WorkbenchScreen() {
               hitSlop={6}
               style={styles.sheetBtn}
             >
-              <Icon name="refresh" size={20} color="#e8eaee" />
+              <Icon name="refresh" size={20} color={c.foreground} />
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -442,7 +446,7 @@ export default function WorkbenchScreen() {
               hitSlop={6}
               style={styles.sheetBtn}
             >
-              <Icon name="open-in-new" size={20} color="#e8eaee" />
+              <Icon name="open-in-new" size={20} color={c.foreground} />
             </Pressable>
           </View>
           {/* Route chips (R8 §4.7 Ene routes — Amplify PortDropdown list) */}
@@ -489,70 +493,72 @@ function artifactsIds(files: MessageFile[]): string[] {
     .filter((id) => id.length > 0);
 }
 
-const styles = StyleSheet.create({
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 4,
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#23252b',
-    backgroundColor: '#0a0a0c',
-  },
-  headerBtn: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
-  headerCenter: { flex: 1, alignItems: 'center' },
-  sheet: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#23252b',
-    backgroundColor: '#101116',
-  },
-  sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
-  sheetTitle: { color: '#7a8087', fontSize: 10, fontWeight: '700', letterSpacing: 0.8 },
-  sheetScroll: { maxHeight: 280 },
-  versionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    minHeight: 44,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  versionText: { flex: 1 },
-  versionLabel: { color: '#c8cdd4', fontSize: 13, fontWeight: '500' },
-  versionMeta: { color: '#7a8087', fontSize: 11, marginTop: 1, fontFamily: 'monospace' },
-  versionCurrent: { marginLeft: 'auto' },
-  versionState: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingVertical: 8 },
-  versionStateText: { color: '#7a8087', fontSize: 12, textAlign: 'center', paddingHorizontal: 12 },
-  pathRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  pathInput: {
-    flex: 1,
-    height: 36,
-    borderRadius: 12,
-    backgroundColor: '#17181d',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#2a2c33',
-    color: '#e8eaee',
-    fontSize: 12,
-    paddingHorizontal: 10,
-    fontFamily: 'monospace', // Amplify PreviewHeader: 'Roboto Mono'
-  },
-  sheetBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  routeSheetInner: { gap: 8, paddingVertical: 8 },
-  routePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    height: 32,
-    paddingHorizontal: 12,
-    borderRadius: 999,
-    backgroundColor: '#17181d',
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: '#2a2c33',
-  },
-  routePillText: { color: '#e8eaee', fontSize: 12 },
-  routeDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#5af78e' }, // Amplify emerald dot
-  body: { flex: 1, overflow: 'hidden' },
-  codeBody: { flex: 1 },
-});
+/** Scheme-aware styles — factory over the sanctioned token palette. */
+const createStyles = (c: ColorPalette) =>
+  StyleSheet.create({
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: 4,
+      paddingVertical: 8,
+      borderBottomWidth: 1,
+      borderBottomColor: c.border,
+      backgroundColor: c.background,
+    },
+    headerBtn: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
+    headerCenter: { flex: 1, alignItems: 'center' },
+    sheet: {
+      paddingHorizontal: 12,
+      paddingVertical: 6,
+      borderBottomWidth: 1,
+      borderBottomColor: c.border,
+      backgroundColor: c.surface,
+    },
+    sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
+    sheetTitle: { color: c.muted, fontSize: 10, fontWeight: '700', letterSpacing: 0.8 },
+    sheetScroll: { maxHeight: 280 },
+    versionRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      minHeight: 44,
+      paddingVertical: 4,
+      borderRadius: 8,
+    },
+    versionText: { flex: 1 },
+    versionLabel: { color: c.foreground, fontSize: 13, fontWeight: '500' },
+    versionMeta: { color: c.muted, fontSize: 11, marginTop: 1, fontFamily: 'monospace' },
+    versionCurrent: { marginLeft: 'auto' },
+    versionState: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingVertical: 8 },
+    versionStateText: { color: c.muted, fontSize: 12, textAlign: 'center', paddingHorizontal: 12 },
+    pathRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+    pathInput: {
+      flex: 1,
+      height: 36,
+      borderRadius: 12,
+      backgroundColor: c.fieldBackground,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+      color: c.fieldForeground,
+      fontSize: 12,
+      paddingHorizontal: 10,
+      fontFamily: 'monospace', // Amplify PreviewHeader: 'Roboto Mono'
+    },
+    sheetBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+    routeSheetInner: { gap: 8, paddingVertical: 8 },
+    routePill: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      height: 32,
+      paddingHorizontal: 12,
+      borderRadius: 999,
+      backgroundColor: c.fieldBackground,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: c.border,
+    },
+    routePillText: { color: c.foreground, fontSize: 12 },
+    routeDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: c.success }, // active-route dot (token success)
+    body: { flex: 1, overflow: 'hidden' },
+    codeBody: { flex: 1 },
+  });

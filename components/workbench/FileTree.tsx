@@ -13,9 +13,10 @@
  */
 
 import React, { memo, useMemo, useState } from 'react';
-import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { getFileTypeIconClass, getFileTypeIconColor } from './file-icon-map';
+import { resolveScheme, theme, type ColorPalette } from '@/constants/tokens';
 
 export const NODE_PADDING_LEFT = 8;
 const DEFAULT_HIDDEN_FILES = [/\/node_modules\//, /^node_modules\//, /\/\.next/, /^\.next/, /\/\.astro/];
@@ -92,6 +93,9 @@ interface FileTreeProps {
 }
 
 export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpanded = [] }: FileTreeProps) => {
+  const scheme = resolveScheme(useColorScheme());
+  const t = theme(scheme);
+  const styles = useMemo(() => createStyles(t), [t]);
   const tree = useMemo(() => buildFileTree(paths), [paths]);
   const [expanded, setExpanded] = useState<Set<string>>(() => {
     const init = new Set<string>(initialExpanded);
@@ -124,8 +128,8 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
           style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
         >
           <View style={{ paddingLeft: 6 + item.depth * NODE_PADDING_LEFT }} />
-          <Icon name={isOpen ? 'chevron-down' : 'chevron-right'} size={16} color="#7a8087" />
-          <Icon name="folder" size={18} color="#f59e0b" style={styles.iconGap} />
+          <Icon name={isOpen ? 'chevron-down' : 'chevron-right'} size={16} color={t.muted} />
+          <Icon name="folder" size={18} color={t.warning} style={styles.iconGap} />
           <Text style={[styles.name, styles.folderName]} numberOfLines={1}>
             {item.name}
           </Text>
@@ -166,18 +170,23 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
   );
 });
 
-const styles = StyleSheet.create({
-  row: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    height: 44, // RULES.md touch target
-    paddingRight: 12,
-  },
-  rowPressed: { backgroundColor: '#15161a' },
-  rowSelected: { backgroundColor: '#171a21' },
-  iconGap: { marginLeft: 4 },
-  name: { color: '#e8eaee', fontSize: 13.5, marginLeft: 8, flex: 1 },
-  folderName: { fontWeight: '600' },
-  nameSelected: { color: '#cfe4ff' },
-  emptyText: { color: '#7a8087', fontSize: 12.5, textAlign: 'center', paddingVertical: 24 },
-});
+FileTree.displayName = 'FileTree';
+
+const createStyles = (t: ColorPalette) =>
+  StyleSheet.create({
+    row: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      height: 44, // RULES.md touch target
+      paddingRight: 12,
+    },
+    rowPressed: { backgroundColor: t.elements.itemBackgroundActive },
+    rowSelected: { backgroundColor: t.elements.itemBackgroundAccent },
+    iconGap: { marginLeft: 4 },
+    name: { color: t.foreground, fontSize: 13.5, marginLeft: 8, flex: 1 },
+    folderName: { fontWeight: '600' },
+    // Selected-row text: the workbench accent at 70% alpha (B3) — token-derived
+    // selection tint, no raw literal.
+    nameSelected: { color: `${t.workbenchAccent}B3` },
+    emptyText: { color: t.muted, fontSize: 12.5, textAlign: 'center', paddingVertical: 24 },
+  });

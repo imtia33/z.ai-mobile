@@ -10,9 +10,13 @@
  */
 
 import React, { memo, useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, View, useColorScheme } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { ErrorState } from './WorkspaceStates';
+import { generateAlphaPalette, primitives, resolveScheme, theme } from '@/constants/tokens';
+
+/** Loader scrim — gray[950] alpha ramp; nearest step to the Amplify 25% veil. */
+const LOADER_SCRIM = generateAlphaPalette(primitives.gray[950])[20];
 
 interface PreviewPaneProps {
   /** R8 §5.2: previewURL + currentRoute — computed by the workbench screen. */
@@ -22,6 +26,8 @@ interface PreviewPaneProps {
 }
 
 export const PreviewPane = memo(({ fullUrl, reloadToken }: PreviewPaneProps) => {
+  const scheme = resolveScheme(useColorScheme());
+  const t = theme(scheme);
   const [blank, setBlank] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -46,7 +52,7 @@ export const PreviewPane = memo(({ fullUrl, reloadToken }: PreviewPaneProps) => 
       <View style={styles.webContainer}>
         {loading && !failed && (
           <View style={styles.webLoader} pointerEvents="none">
-            <ActivityIndicator size="large" color="#4099ff" />
+            <ActivityIndicator size="large" color={t.workbenchAccent} />
           </View>
         )}
         {failed ? (
@@ -87,15 +93,17 @@ export const PreviewPane = memo(({ fullUrl, reloadToken }: PreviewPaneProps) => 
   );
 });
 
+PreviewPane.displayName = 'PreviewPane';
+
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  webContainer: { flex: 1, backgroundColor: '#ffffff' },
+  webContainer: { flex: 1, backgroundColor: '#ffffff' }, // leaf: user-site canvas parity — deployed pages render on white
   webView: { flex: 1 },
   webLoader: {
     position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: 'rgba(10,10,12,0.25)',
+    backgroundColor: LOADER_SCRIM,
     zIndex: 5,
   },
 });

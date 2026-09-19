@@ -3,7 +3,7 @@
  *
  * FORM (Amplify):
  *   - Brand block (logo tile + welcome heading + subtitle) and clean input styles per
- *     app/styles/variables.scss intent (--primary #0d9fff, --radius 10, bordered inputs,
+ *     app/styles/variables.scss intent (--primary = the chat accent, --radius 10, bordered inputs,
  *     focus ring → focused border), primary button + secondary links.
  *   - API-key entry mirrors components/chat/APIKeyManager.tsx anatomy: collapsed row with
  *     status line ("Set via UI" check / "Not Set" x), expandable password input with
@@ -39,21 +39,44 @@ import { useSession } from '@/lib/session';
 import { api } from '@/lib/api';
 import { AuthBottomSheet, type AuthBottomSheetRef } from '@/components/AuthWebView';
 import { ScreenContainer } from '@/components/ScreenContainer';
+import { theme, resolveScheme, type SchemeName } from '@/constants/tokens';
 
 WebBrowser.maybeCompleteAuthSession();
 
-// Palette per variables.scss intent (same tokens as the settings screen).
-function authPalette(isDark: boolean) {
-  return isDark
-    ? { bg: '#0a0a0c', surface: '#141414', border: '#333333', text: '#f5f5f7', muted: '#9aa', primary: '#0d9fff', danger: '#ef4444', success: '#22c55e' }
-    : { bg: '#ffffff', surface: '#fafafa', border: '#e5e5e5', text: '#0a0a0c', muted: '#666', primary: '#0d9fff', danger: '#ef4444', success: '#16a34a' };
+interface AuthPalette {
+  bg: string;
+  surface: string;
+  border: string;
+  text: string;
+  muted: string;
+  primary: string;
+  danger: string;
+  success: string;
+  accentForeground: string;
 }
+
+// Palette sourced from the sanctioned token sheet (constants/tokens.ts) —
+// variables.scss intent preserved: the brand identity stays via c.chatAccent
+// (the ratified chat-accent token), so there is NO visual shift.
+const makePalette = (scheme: SchemeName): AuthPalette => {
+  const c = theme(scheme);
+  return {
+    bg: c.fieldBackground,
+    surface: c.surface,
+    border: c.border,
+    text: c.foreground,
+    muted: c.muted,
+    primary: c.chatAccent,
+    danger: c.danger,
+    success: c.success,
+    accentForeground: c.accentForeground,
+  };
+};
 
 export default function LoginScreen() {
   const router = useRouter();
   const { signInWithToken, signInWithApiKey, refresh } = useSession();
-  const isDark = useColorScheme() === 'dark';
-  const t = authPalette(isDark);
+  const t = makePalette(resolveScheme(useColorScheme()));
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -152,7 +175,7 @@ export default function LoginScreen() {
               marginBottom: 16,
             }}
           >
-            <Text style={{ fontSize: 30, fontWeight: 'bold', color: '#fff' }}>Z</Text>
+            <Text style={{ fontSize: 30, fontWeight: 'bold', color: t.accentForeground }}>Z</Text>
           </View>
           <Text style={{ fontSize: 24, fontWeight: 'bold', color: t.text }}>Welcome to Zai</Text>
           <Text style={{ fontSize: 14, color: t.muted, marginTop: 4 }}>Sign in to continue</Text>
@@ -163,7 +186,7 @@ export default function LoginScreen() {
 
           {/* Primary — presents the existing z.ai sign-in sheet (R1 token exchange) */}
           <Button variant="primary" size="lg" onPress={handleSignIn} isDisabled={loading || keyBusy}>
-            {loading ? <ActivityIndicator color="#fff" /> : 'Sign in with z.ai'}
+            {loading ? <ActivityIndicator color={t.accentForeground} /> : 'Sign in with z.ai'}
           </Button>
 
           {/* Divider */}

@@ -1,30 +1,24 @@
 /**
- * Below are the colors that are used in the app. The colors are defined in the light and dark mode.
- * There are many other ways to style your app. For example, [Nativewind](https://www.nativewind.dev/), [Tamagui](https://tamagui.dev/), [unistyles](https://reactnativeunistyles.vercel.app), etc.
+ * constants/theme.ts — legacy NON-COLOR exports only (theme-fix-F).
+ *
+ * This file used to be the app's color source: a hardcoded `Colors`
+ * light/dark palette + the `ThemeColor` type, consumed by themed-*,
+ * hooks/use-theme and app-tabs.web. The hardcoded-color elimination pass
+ * re-anchored every consumer onto `@/constants/tokens`
+ * (theme()/resolveScheme()), so those exports are DELETED:
+ *   - colors come exclusively from '@/constants/tokens' now;
+ *   - the `import '@/global.css'` side-effect is gone too — global.css is
+ *     imported once in app/_layout.tsx.
+ *
+ * KEPT (still imported by components/, non-color):
+ *   - Fonts      — system faces (incl. serif/rounded, which tokens.fonts
+ *                  deliberately lacks); themed-text code style uses it.
+ *   - Spacing    — 4pt scale (byte-identical to tokens.spacing; kept for the
+ *                  existing importers).
+ *   - BottomTabInset / MaxContentWidth — layout constants.
  */
 
-import '@/global.css';
-
 import { Platform } from 'react-native';
-
-export const Colors = {
-  light: {
-    text: '#000000',
-    background: '#ffffff',
-    backgroundElement: '#F0F0F3',
-    backgroundSelected: '#E0E1E6',
-    textSecondary: '#60646C',
-  },
-  dark: {
-    text: '#ffffff',
-    background: '#000000',
-    backgroundElement: '#212225',
-    backgroundSelected: '#2E3135',
-    textSecondary: '#B0B4BA',
-  },
-} as const;
-
-export type ThemeColor = keyof typeof Colors.light & keyof typeof Colors.dark;
 
 export const Fonts = Platform.select({
   ios: {

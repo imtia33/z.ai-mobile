@@ -8,8 +8,8 @@
  *     (--muted) + inset shadow — RN has no inset shadows and the shadow is
  *     2% opacity: visually omitted (noted, not approximated elsewhere)
  *   · option button `h-8 px-2.5 rounded-full` (32dp tall, 10dp side padding)
- *   · icon `w-3.5` (14dp); active = --primary #0d9fff, inactive = --muted-foreground
- *     (#737373 light / #a3a3a3 dark)
+ *   · icon `w-3.5` (14dp); active = --primary (t.chatAccent), inactive = --muted-foreground
+ *     (t.muted — scheme-aware)
  *   · active pill: Amplify's framer-motion `layoutId` morph — one absolute
  *     pill animating x + width between options with the SAME spring physics:
  *     `{ stiffness: 160, damping: 24 }` (Amplify: "Slower, elegant luxury
@@ -58,7 +58,7 @@
  *     restart. Idempotent — the actual layoutId contract.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -75,6 +75,12 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import {
+  resolveScheme,
+  theme,
+  type ColorPalette,
+  type SchemeName,
+} from '@/constants/tokens';
 
 
 /** Amplify smoothSpring — verbatim physics (mass defaults to 1 in both libs). */
@@ -106,27 +112,37 @@ interface OptionMetrics {
   width: number;
 }
 
-const ACCENT = '#0d9fff'; // --primary, both themes
-const LIGHT = {
-  track: '#f7f7f7', // --muted oklch(0.97 0 0)
-  border: '#e5e5e5', // --border oklch(0.922 0 0)
-  mutedFg: '#737373', // --muted-foreground oklch(0.556 0 0)
-  pill: '#ffffff',
-};
-const DARK = {
-  track: '#333333', // --muted oklch(0.269 0 0)
-  border: '#333333', // --border oklch(0.269 0 0)
-  mutedFg: '#a3a3a3', // --muted-foreground oklch(0.708 0 0)
-  pill: 'rgba(63,63,70,0.5)', // zinc-700/50
-};
+/** Slider colors — one source derived from the sanctioned theme tokens (the
+ *  old LIGHT/DARK hex tables are gone; both schemes read the same keys). */
+interface SliderColors {
+  track: string;
+  border: string;
+  mutedFg: string;
+  pill: string;
+}
+
+function deriveColors(scheme: SchemeName, t: ColorPalette): SliderColors {
+  return {
+    track: t.surfaceTertiary, // --muted
+    border: t.border,
+    mutedFg: t.muted, // --muted-foreground
+    // Dark zinc-700/50 parity: the segment fill at 50% alpha; light keeps the
+    // opaque segment pill.
+    pill: scheme === 'dark' ? `${t.segment}80` : t.segment,
+  };
+}
 
 export function WorkbenchSlider<V extends string>({
   selected,
   options,
   onSelect,
 }: WorkbenchSliderProps<V>) {
-  const isDark = useColorScheme() === 'dark';
-  const palette = isDark ? DARK : LIGHT;
+  const scheme = resolveScheme(useColorScheme());
+  const isDark = scheme === 'dark';
+  const t = theme(scheme);
+  // Stable per scheme — the animated styles read these strings, so the
+  // interpolateColor inputs never churn between frames.
+  const palette = useMemo(() => deriveColors(scheme, t), [scheme, t]);
 
   // ── Geometry — animation-immutable inputs ONLY ────────────────────────────
   /** Icon width per option (constant — the icon never animates). */
@@ -242,6 +258,7 @@ export function WorkbenchSlider<V extends string>({
           icon={option.icon}
           isActive={option.value === selected}
           mutedFg={palette.mutedFg}
+          accent={t.chatAccent}
           onSelect={() => onSelect(option.value)}
           onIconMeasure={onIconMeasure(option.value)}
           onLabelMeasure={onLabelMeasure}
@@ -257,6 +274,8 @@ interface OptionButtonProps {
   icon: string;
   isActive: boolean;
   mutedFg: string;
+  /** Active accent — t.chatAccent (identical in both schemes). */
+  accent: string;
   /** Pre-bound to the option's value by WorkbenchSlider. */
   onSelect: () => void;
   /** Report the icon's width up to the slider's geometry model. */
@@ -271,6 +290,7 @@ function OptionButton({
   icon,
   isActive,
   mutedFg,
+  accent,
   onSelect,
   onIconMeasure,
   onLabelMeasure,
@@ -284,6 +304,9 @@ function OptionButton({
   const labelOpacity = useSharedValue(isActive ? 1 : 0);
   const labelMargin = useSharedValue(isActive ? LABEL_MARGIN : 0);
   const colorPhase = useSharedValue(isActive ? 1 : 0); // 0 = mutedFg, 1 = accent
+  // interpolateColor inputs — memoized so the worklet's color array is stable
+  // between renders (rebuilt only when the token strings change).
+  const colorInputs = useMemo(() => [mutedFg, accent], [mutedFg, accent]);
 
   useEffect(() => {
     targetW.value = withSpring(isActive ? naturalW : 0, SPRING);
@@ -299,11 +322,11 @@ function OptionButton({
   }));
 
   const iconStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(colorPhase.value, [0, 1], [mutedFg, ACCENT]),
+    color: interpolateColor(colorPhase.value, [0, 1], colorInputs),
   }));
 
   const labelTextStyle = useAnimatedStyle(() => ({
-    color: interpolateColor(colorPhase.value, [0, 1], [mutedFg, ACCENT]),
+    color: interpolateColor(colorPhase.value, [0, 1], colorInputs),
   }));
 
   const measureLabel = useCallback(
@@ -360,7 +383,7 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     borderRadius: 999,
-    shadowColor: '#000',
+    shadowColor: '#000', // leaf: dropdownShadow idiom (sanctioned shadow color)
     shadowOffset: { width: 0, height: 1 },
     shadowRadius: 3, // 0 1px 3px rgba(0,0,0,0.06) (+ 0 1px 1px 4%, folded)
   },

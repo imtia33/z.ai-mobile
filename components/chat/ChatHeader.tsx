@@ -19,6 +19,7 @@ import { View, Text, useColorScheme } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { PressableFeedback } from 'heroui-native';
 import { pressScaleIcon } from '@/lib/motion';
+import { theme, resolveScheme, primitives } from '@/constants/tokens';
 
 interface Props {
   title: string;
@@ -36,10 +37,10 @@ export function ChatHeader({
   showWorkspace,
   workspaceActive,
 }: Props) {
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
-  const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
-  const surfaceColor = isDark ? '#1a1a1f' : '#f4f4f5';
+  const scheme = resolveScheme(useColorScheme());
+  const c = theme(scheme);
+  const textColor = c.foreground;
+  const surfaceColor = c.surface;
 
   return (
     <View
@@ -49,7 +50,7 @@ export function ChatHeader({
         justifyContent: 'space-between',
         paddingHorizontal: 16,
         paddingVertical: 8,
-        backgroundColor: isDark ? '#0a0a0c' : '#fff',
+        backgroundColor: c.background,
       }}
     >
       {/* Menu button — Apple-style press-scale (compact icon button) */}
@@ -82,7 +83,7 @@ export function ChatHeader({
             animation={pressScaleIcon}
             style={{
               width: 36, height: 36, borderRadius: 10,
-              backgroundColor: workspaceActive ? '#0d9fff' : surfaceColor,
+              backgroundColor: workspaceActive ? c.chatAccent : surfaceColor,
               alignItems: 'center', justifyContent: 'center',
             }}
             accessibilityRole="button"
@@ -91,7 +92,7 @@ export function ChatHeader({
             <Text
               style={{
                 fontSize: 12, fontWeight: 'bold',
-                color: workspaceActive ? '#fff' : textColor,
+                color: workspaceActive ? primitives.white : textColor,
                 fontFamily: 'monospace',
               }}
             >

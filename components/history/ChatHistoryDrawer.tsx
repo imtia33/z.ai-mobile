@@ -132,6 +132,14 @@ import type { Chat, ChatSummary } from '@/lib/types';
 import { DrawerUserBar } from '@/components/history/DrawerUserBar';
 import { binDates, useChatSearchFilter, filterChats, withTimeRanges } from '@/lib/history';
 import { HistoryRow } from './HistoryRow';
+import {
+  theme,
+  resolveScheme,
+  dropdownShadowStyle,
+  generateAlphaPalette,
+  primitives,
+  agentScenes,
+} from '@/constants/tokens';
 
 /**
  * Imperative handle — exact build-7d contract (the old BottomSheetMethods
@@ -183,17 +191,25 @@ function computePanelWidth(windowWidth: number): number {
   return Math.min(Math.max(Math.round(windowWidth * 0.82), 300), 360);
 }
 
+/** Drawer backdrop scrim — ProjectSidebar bg-black/50, scheme-invariant.
+ *  Sourced from the gray-950 alpha ramp at step 50. */
+const SCRIM_50 = generateAlphaPalette(primitives.gray[950])[50];
+
 export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDrawerProps>(
   ({ onOpenChat, onNewChat, activeChatId, mode: modeProp, onModeChange, modeLocked, onOpenSettings }, ref) => {
     const colorScheme = useColorScheme();
-    const isDark = colorScheme === 'dark';
+    const scheme = resolveScheme(colorScheme);
+    const c = theme(scheme);
 
-    const textColor = isDark ? '#f5f5f7' : '#0a0a0c';
-    const mutedColor = isDark ? '#9aa' : '#666';
-    const rowBg = isDark ? '#161619' : '#f4f4f5';
-    const borderColor = isDark ? '#2a2a30' : '#e4e4e7';
-    const sheetBg = isDark ? '#0a0a0c' : '#fff';
-    const accent = isDark ? '#93c5fd' : '#1d4ed8'; // blue-300 dark / blue-700 light (Menu.client new-chat button)
+    // Role colors — all token reads now (was isDark hex/rgba ternaries):
+    const textColor = c.foreground;
+    const mutedColor = c.muted;
+    const rowBg = c.surfaceSecondary;
+    const borderColor = c.border;
+    const sheetBg = c.background;
+    // Menu.client new-chat button blue — one accent token for BOTH schemes
+    // (was light/dark Tailwind-blue literals before theme-fix-F).
+    const accent = c.accent;
 
     // ── Mode filter (R3 L1 type param + client-side pinned filter) ───────
     const mode: HistoryMode = modeProp ?? 'chat';
@@ -534,7 +550,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
           <Animated.View
             style={[
               StyleSheet.absoluteFill,
-              { backgroundColor: 'rgba(0,0,0,0.5)', opacity: progress },
+              { backgroundColor: SCRIM_50, opacity: progress },
             ]}
           >
             <Pressable
@@ -550,6 +566,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
           <Animated.View
             style={[
               styles.panel,
+              dropdownShadowStyle(scheme),
               {
                 width: panelWidth,
                 backgroundColor: sheetBg,
@@ -568,7 +585,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
             >
               {/* Brand block — ProjectSidebar.tsx:688–716 STRUCTURE (brand
                   tile + wordmark; brand click = guarded new chat, 697–703).
-                  The mark itself is the Z.ai BrandLogo (accent #0d9fff tile,
+                  The mark itself is the Z.ai BrandLogo (accent tile,
                   white "Z", "Z.ai" wordmark) — Task 5-b replaced the Amplify
                   logo tile that was previously ported here verbatim. */}
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
@@ -615,7 +632,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                 >
                   {(['chat', 'agent'] as const).map((m) => {
                     const active = mode === m;
-                    const segColor = m === 'agent' ? '#8945E9' : accent;
+                    const segColor = m === 'agent' ? agentScenes.web_dev : accent;
                     return (
                       <Pressable
                         key={m}
@@ -640,10 +657,10 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                           borderRadius: 999,
                           backgroundColor: active
                             ? m === 'agent'
-                              ? 'rgba(137,69,233,0.14)'
-                              : 'rgba(59,130,246,0.12)'
+                              ? `${agentScenes.web_dev}24` // ≈14% alpha of the scene hue
+                              : c.elements.itemBackgroundAccent
                             : pressed
-                              ? textColor + '14'
+                              ? `${c.foreground}14`
                               : 'transparent',
                         })}
                       >
@@ -687,7 +704,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                   borderRadius: 8,
                   paddingHorizontal: 16,
                   marginTop: 8,
-                  backgroundColor: isDark ? 'rgba(59,130,246,0.12)' : '#dbeafe', // blue-500/10 dark · blue-50 light
+                  backgroundColor: c.elements.itemBackgroundAccent, // blue-500/10 dark · blue-50 light — one accent-soft token
                   opacity: pressed ? 0.8 : 1,
                 })}
               >
@@ -811,10 +828,7 @@ const styles = StyleSheet.create({
     top: 0,
     bottom: 0,
     borderRightWidth: 1,
-    elevation: 8,
-    shadowColor: '#000',
-    shadowOpacity: 0.3,
-    shadowRadius: 12,
-    shadowOffset: { width: 2, height: 0 },
+    // shadow + elevation come from dropdownShadowStyle(scheme) spread at the
+    // panel's style (theme-fix-F) — was a hardcoded black shadow block.
   },
 });

@@ -29,6 +29,7 @@ import type { WebViewMessageEvent } from 'react-native-webview';
 import { CAPTCHA_USER_AGENT, buildBootstrapJS, buildBridgeJS } from '@/lib/captcha-web';
 import { useCaptchaSessionToken } from '@/lib/captcha-session';
 import { notePageCookies } from '@/lib/cookie-jar';
+import { theme, resolveScheme, alpha, generateAlphaPalette, primitives } from '@/constants/tokens';
 
 export interface CaptchaModalProps {
   visible: boolean;
@@ -56,6 +57,11 @@ type Phase = 'loading' | 'preparing' | 'ready' | 'error';
 
 const WATCHDOG_MS = 25000;
 const MAX_AUTO_RELOADS = 2;
+
+/* Backdrop scrims over the (white) WebView page — black alpha ramp built on
+ * primitives.gray[950] (#0A0A0A), the tokens.ts scrim idiom. */
+const SCRIM_55 = generateAlphaPalette(primitives.gray[950])[55];
+const SCRIM_35 = generateAlphaPalette(primitives.gray[950])[35];
 
 /**
  * One mounted WebView "session". Mounted fresh per modal open and per retry,
@@ -182,7 +188,7 @@ const CaptchaSession = React.memo(function CaptchaSession({
       onError={(e) => {
         console.log('[captcha-web][error]', e.nativeEvent.description?.slice(0, 200));
       }}
-      style={{ flex: 1, backgroundColor: '#ffffff' }}
+      style={{ flex: 1, backgroundColor: '#ffffff' }} // leaf: WebView page parity (chat.z.ai renders white)
       {...(Platform.OS === 'android' ? { androidLayerType: 'hardware' as const } : {})}
     />
   );
@@ -200,8 +206,9 @@ const PHASE_LABEL: Record<Phase, string> = {
 };
 
 export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalProps) {
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const scheme = resolveScheme(useColorScheme());
+  const c = theme(scheme);
+  const isDark = scheme === 'dark';
   const settledRef = useRef(false);
   const reloadsRef = useRef(0); // survives session remounts — owns the reload budget
   const sessionToken = useCaptchaSessionToken();
@@ -282,7 +289,7 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
       statusBarTranslucent
       onRequestClose={handleClose}
     >
-      <View style={{ flex: 1, backgroundColor: isDark ? 'rgba(0,0,0,0.55)' : 'rgba(0,0,0,0.35)' }}>
+      <View style={{ flex: 1, backgroundColor: isDark ? SCRIM_55 : SCRIM_35 }}>
         {/* Fresh WebView per open / per retry — clean SDK + page state, refs
             reset by unmount (no effect-driven state churn). Mounts only after
             the session token resolved (document-start cookie injection). */}
@@ -320,9 +327,12 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
                 paddingHorizontal: 24,
                 paddingVertical: 28,
                 borderRadius: 20,
-                backgroundColor: isDark ? 'rgba(24,24,28,0.97)' : 'rgba(255,255,255,0.98)',
+                // c.overlay replaces the near-opaque rgba(24,24,28,.97)/rgba(255,255,255,.98)
+                // card — the ~3% translucency is dropped (acceptable loss).
+                backgroundColor: c.overlay,
                 borderWidth: 1,
-                borderColor: isDark ? '#2a2a30' : '#e4e4e7',
+                borderColor: c.border,
+                // shadow: tokens dropdownShadow idiom
                 shadowColor: '#000',
                 shadowOpacity: 0.18,
                 shadowRadius: 18,
@@ -337,16 +347,16 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
                   borderRadius: 28,
                   alignItems: 'center',
                   justifyContent: 'center',
-                  backgroundColor: isDark ? 'rgba(13,159,255,0.14)' : 'rgba(13,159,255,0.10)',
+                  backgroundColor: isDark ? alpha.chatAccent[15] : alpha.chatAccent[10],
                 }}
               >
-                <Text style={{ fontSize: 26, color: '#0d9fff' }}>🛡</Text>
+                <Text style={{ fontSize: 26, color: c.chatAccent }}>🛡</Text>
               </View>
               <Text
                 style={{
                   fontSize: 17,
                   fontWeight: '700',
-                  color: isDark ? '#f5f5f7' : '#18181b',
+                  color: c.foreground,
                   textAlign: 'center',
                 }}
               >
@@ -356,13 +366,13 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
                 style={{
                   fontSize: 13,
                   lineHeight: 19,
-                  color: isDark ? '#a1a1aa' : '#52525b',
+                  color: c.muted,
                   textAlign: 'center',
                 }}
               >
                 Checking this session with z.ai — no action needed unless a puzzle appears.
               </Text>
-              <ActivityIndicator color="#0d9fff" style={{ marginTop: 4 }} />
+              <ActivityIndicator color={c.chatAccent} style={{ marginTop: 4 }} />
             </View>
           </View>
         )}
@@ -382,9 +392,9 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
               paddingHorizontal: 12,
               paddingVertical: 8,
               borderRadius: 12,
-              backgroundColor: isDark ? 'rgba(30,30,36,0.94)' : 'rgba(255,255,255,0.96)',
+              backgroundColor: c.overlay,
               borderWidth: 1,
-              borderColor: phase === 'error' ? '#c2410c' : isDark ? '#2a2a30' : '#e4e4e7',
+              borderColor: phase === 'error' ? c.danger : c.border,
             }}
           >
             {phase !== 'ready' && phase !== 'error' && (
@@ -393,14 +403,14 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
                   width: 10,
                   height: 10,
                   borderRadius: 5,
-                  backgroundColor: '#0d9fff',
+                  backgroundColor: c.chatAccent,
                   opacity: 0.8,
                 }}
               />
             )}
             <Text
               numberOfLines={3}
-              style={{ flexShrink: 1, fontSize: 12, color: phase === 'error' ? '#c2410c' : isDark ? '#c9c9d1' : '#3f3f46' }}
+              style={{ flexShrink: 1, fontSize: 12, color: phase === 'error' ? c.danger : c.muted }}
             >
               {phase === 'error' ? `${PHASE_LABEL.error} — ${errorMsg ?? ''}` : PHASE_LABEL[phase]}
             </Text>
@@ -419,11 +429,11 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
                 borderRadius: 12,
                 alignItems: 'center',
                 justifyContent: 'center',
-                backgroundColor: '#0d9fff',
+                backgroundColor: c.chatAccent,
                 opacity: pressed ? 0.8 : 1,
               })}
             >
-              <Text style={{ fontSize: 14, fontWeight: '700', color: '#fff' }}>Retry</Text>
+              <Text style={{ fontSize: 14, fontWeight: '700', color: primitives.white }}>Retry</Text>
             </Pressable>
           )}
         </View>
@@ -442,11 +452,11 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
             alignItems: 'center',
             justifyContent: 'center',
             paddingHorizontal: 14,
-            backgroundColor: isDark ? 'rgba(40,40,45,0.92)' : 'rgba(255,255,255,0.95)',
+            backgroundColor: c.default,
             opacity: pressed ? 0.7 : 1,
           })}
         >
-          <Text style={{ fontSize: 15, fontWeight: '600', color: isDark ? '#f5f5f7' : '#18181b' }}>
+          <Text style={{ fontSize: 15, fontWeight: '600', color: c.foreground }}>
             ✕ Close
           </Text>
         </Pressable>
