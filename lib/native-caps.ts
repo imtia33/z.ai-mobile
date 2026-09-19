@@ -11,7 +11,7 @@
  * Contract: every consumer gets the module through these guards and MUST
  * handle a null return (feature degrades to a toast, never a crash), plus
  * wrap actual picker calls in try/catch for the lazily-thrown native-missing
- * invariant. After the next dev-build rebuild (`bunx expo run:android` — see
+ * invariant. After the next dev-build rebuild (`npx expo run:android` — see
  * the worklog ONE-REBUILD note) the guards resolve and the features go live.
  */
 
