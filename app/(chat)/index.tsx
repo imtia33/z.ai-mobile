@@ -244,6 +244,10 @@ export default function ChatScreen() {
   // Auto-attach (R2 §7): message ids whose continue-stream already failed
   // this session (dead/404 turn) — never re-attached, no repeated calls.
   const attachTriedRef = useRef<Set<string>>(new Set());
+  /** Message id of the attach stream currently listened to — lets
+   *  detachStream re-arm it (attachTriedRef.delete) on a mid-stream switch so
+   *  returning to the chat re-attaches to the still-running server turn. */
+  const activeAttachIdRef = useRef<string | null>(null);
   /** Composer send guard while a chat is loading (messages are cleared — a
    *  turn sent into the cleared buffer would race the incoming history). */
   const chatLoadingRef = useRef(false);
@@ -371,6 +375,30 @@ export default function ChatScreen() {
     setConfig(prev => ({ ...prev, ...patch }));
   }, []);
 
+  // ── Mid-stream detach (streaming must never block navigation) ─────────────
+  // Switching chats / starting a new chat while the agent responds: abort
+  // the LOCAL listener only — the turn keeps generating server-side (R2
+  // §6.5), so when the user returns, the open's auto-attach re-links to the
+  // live stream. Also resets the block pipeline (a stale accumulator would
+  // duplicate the replay into the next attach) and re-arms the attach retry
+  // for the detached turn (attachTriedRef must not block the switch-back).
+  const detachStream = useCallback(() => {
+    const controller = abortControllerRef.current;
+    // Null the ref FIRST: abort() settles the transport synchronously
+    // (chat-api finish() re-entry) and the trailing onDone must see no
+    // current stream — it may not flip global isStreaming after this.
+    abortControllerRef.current = null;
+    controller?.abort();
+    setIsStreaming(false);
+    blockAccumulatorRef.current = null;
+    blocksModeRef.current = false;
+    const attachId = activeAttachIdRef.current;
+    if (attachId) {
+      attachTriedRef.current.delete(attachId);
+      activeAttachIdRef.current = null;
+    }
+  }, []);
+
   // ── Auto-attach to a RUNNING server turn (R2 §6.5 + §7) ──────────────────
   // A turn started from the web (or another device) keeps generating
   // server-side even when nobody listens. When a chat opens and its last
@@ -386,6 +414,7 @@ export default function ChatScreen() {
   // from EMPTY legacy strings (never the stale persisted partial).
   const attachLiveStream = useCallback(async (attachId: string) => {
     attachTriedRef.current.add(attachId);
+    activeAttachIdRef.current = attachId; // detachStream re-arms on switch-away
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setIsStreaming(true);
@@ -487,8 +516,14 @@ export default function ChatScreen() {
           applyMessages(prev => prev.map(m =>
             m.id === attachId ? { ...m, done: true } : m
           ));
-          setIsStreaming(false);
-          if (abortControllerRef.current === controller) abortControllerRef.current = null;
+          if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
+          // Global state write only from the CURRENT stream: a detached
+          // (switched-away) stream settles as onDone too and must not
+          // clobber the next chat's isStreaming — detachStream owns that.
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+            setIsStreaming(false);
+          }
         },
         onError: (err) => {
           // Dead/404 turn (stream interrupted and worker gone) — leave the
@@ -496,14 +531,20 @@ export default function ChatScreen() {
           // to this message within the session. No scary toast: opening a
           // chat must never feel like an error.
           console.warn('[chat] attach stream ended:', err.message);
-          setIsStreaming(false);
-          if (abortControllerRef.current === controller) abortControllerRef.current = null;
+          if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+            setIsStreaming(false);
+          }
         },
       }, controller.signal);
     } catch (err) {
       console.warn('[chat] attach failed:', err);
-      setIsStreaming(false);
-      if (abortControllerRef.current === controller) abortControllerRef.current = null;
+      if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setIsStreaming(false);
+      }
     }
   }, [applyMessages]);
 
@@ -520,7 +561,14 @@ export default function ChatScreen() {
   // keyed by Object.keys(history.messages). Batch-merge BEFORE the walk;
   // a failed batch degrades to stubs/inline instead of killing the open.
   const handleOpenChat = useCallback(async (id: string) => {
-    if (isStreaming) return;
+    // Re-selecting the CURRENT chat while its stream is live would detach the
+    // listener just to fetch + re-attach the same turn (skeleton flicker for
+    // nothing) — keep listening instead.
+    if (isStreaming && id === chatIdRef.current) return;
+    // Mid-stream switch (streaming must never block navigation): detach the
+    // local listener — the turn keeps generating server-side (R2 §6.5) and
+    // the auto-attach below re-links when the user returns to this chat.
+    detachStream();
     // Stale-open guard: two rapid chat selections must not interleave —
     // only the LATEST open may write messages/chat state.
     const seq = ++openSeqRef.current;
@@ -669,10 +717,11 @@ export default function ChatScreen() {
       console.log('[chat] opened chat:', chat.id, 'messages:', list.length, `(batched: ${batched}, type: ${chat.type}, emptyAssistant: ${emptyAssistant})`);
 
       // ── Auto-attach (R2 §6.5/§7, user directive): a turn started from the
-      // web keeps generating server-side. An unfinished last assistant record
-      // (done:false, R3) means a live stream may exist — attach and LISTEN
-      // instead of showing a dead partial. Skipped while a local stream is
-      // active (handleOpenChat already guards) and for turns already tried.
+      // web — or from HERE before a mid-stream switch — keeps generating
+      // server-side. An unfinished last assistant record (done:false, R3)
+      // means a live stream may exist — attach and LISTEN instead of showing
+      // a dead partial. Turns already probed this session are skipped
+      // (attachTriedRef) unless detachStream re-armed them on switch-away.
       if (
         lastAssistant &&
         lastAssistant.done === false &&
@@ -701,14 +750,16 @@ export default function ChatScreen() {
       }
       showErrorToast(e, 'Could not open chat');
     }
-  }, [isStreaming, applyMessages, ensureModelCatalog, attachLiveStream]);
+  }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream]);
 
   // Amplify ProjectSidebar empty-chat guard: reset in place, never push a
   // second empty chat; no-op when the current chat is already empty.
   const handleNewChat = useCallback(() => {
-    if (isStreaming) return;
+    // Streaming never blocks a new chat (same mid-stream detach contract as
+    // handleOpenChat): the turn keeps generating server-side and can be
+    // re-attached from the drawer later.
+    detachStream();
     if (messagesRef.current.length === 0 && !chatIdRef.current) return;
-    abortControllerRef.current?.abort();
     chatIdRef.current = null;
     setChatId(null);
     setSessionId(null);
@@ -722,7 +773,7 @@ export default function ChatScreen() {
     setAttachments([]);
     // Fresh chat — restore the mode's remembered model (lib/model-prefs).
     void applyModelPreference(isAgentMode ? 'agent' : 'chat');
-  }, [isStreaming, applyMessages, isAgentMode, applyModelPreference]);
+  }, [detachStream, applyMessages, isAgentMode, applyModelPreference]);
 
   // Task 39-3 (39-2 wiring): sessionEpoch bumps on boot/signIn/signOut/
   // switchAccount. The FIRST epoch after mount is the baseline — any LATER
@@ -739,7 +790,7 @@ export default function ChatScreen() {
     if (sessionEpochRef.current === sessionEpoch) return;
     sessionEpochRef.current = sessionEpoch;
     console.log('[chat] sessionEpoch changed — resetting chat screen for the new identity');
-    abortControllerRef.current?.abort();
+    detachStream(); // abort + block-pipeline/attach-retry hygiene in one call
     openSeqRef.current += 1; // invalidate any in-flight chat open
     chatIdRef.current = null;
     setChatId(null);
@@ -758,7 +809,7 @@ export default function ChatScreen() {
     setCaptchaVisible(false);
     setCaptchaFullscreen(false);
     historyDrawerRef.current?.close();
-  }, [sessionEpoch, applyMessages, clearCaptchaFallback]);
+  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback]);
 
   // Post-stream persistence (review 3-f P0): the z.ai server chat MUST be
   // updated after every turn. Timestamps use unix SECONDS per R3 §2.6.
@@ -1019,6 +1070,9 @@ export default function ChatScreen() {
     if (titleSyncTimerRef.current) clearTimeout(titleSyncTimerRef.current);
     titleSyncTimerRef.current = setTimeout(async () => {
       titleSyncTimerRef.current = null;
+      // Stale-sync guard: a title generated for a chat the user has ALREADY
+      // LEFT (mid-stream switch) must not rewrite the new chat's header.
+      if (targetChatId !== chatIdRef.current) return;
       try {
         const chat = await fetchChat(targetChatId);
         const t = (chat.title || '').trim();
@@ -1276,7 +1330,14 @@ export default function ChatScreen() {
           applyMessages(prev => prev.map(m =>
             m.id === spec.assistantId ? { ...m, done: true } : m
           ));
-          setIsStreaming(false);
+          // Abort-surfaced completions (stop / mid-stream switch) settle the
+          // transport as onDone too — only the CURRENT stream may flip global
+          // streaming state, otherwise a detached stream's trailing onDone
+          // clobbers the next chat's isStreaming.
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+            setIsStreaming(false);
+          }
         },
         // R2 §6.3: FRONTEND_CAPTCHA_REQUIRED (also CAPTCHA_VERIFICATION_FAILED
         // / CAPTCHA_UNAVAILABLE on a rejected token) → park the turn, open the
@@ -1327,6 +1388,10 @@ export default function ChatScreen() {
         // Errors are toast-only (user directive): the toast carries the
         // failure; the chat never shows error cards or [Error: …] markers.
         onError: (error) => {
+          // Detached stream (mid-stream switch / stop) surfacing as an error
+          // on this transport: every aborter owns its own state transition —
+          // never toast or touch global state from here.
+          if (controller.signal.aborted) return;
           console.error('[chat] stream error:', error);
           showErrorToast(error, 'Stream error');
           discardFailedAssistant(spec.assistantId);
@@ -1343,6 +1408,9 @@ export default function ChatScreen() {
       scheduleTitleSync(spec.activeChatId);
 
     } catch (err) {
+      // Belt-and-braces: if an abort ever THROWS on some transport (it
+      // normally settles as onDone), the switch/stop already owns the state.
+      if (controller.signal.aborted) return;
       console.error('[chat] stream failed:', err);
       showErrorToast(err, 'Failed to send message');
       discardFailedAssistant(spec.assistantId);
