@@ -380,6 +380,61 @@ export async function fetchChatPfsFiles(chatId: string): Promise<PfsFile[]> {
   }
 }
 
+// ─── §4.x workspace git version history (z.ai web "version popup") ─────────
+
+/**
+ * GET /web-dev/workspaces/git/log + POST .../git/checkout — the workbench
+ * version-history feature ("what version of the git it is"). NOT covered by
+ * the R8 md extraction, but verified live in the prod web bundle
+ * (index-BjHUnlhR.js): `tbe` = GET `${kr}/web-dev/workspaces/git/log?chatId=…&limit=…`
+ * (query key "workspace:version_history", limit 50) and `sbe` = POST
+ * `${kr}/web-dev/workspaces/git/checkout` body {chatId, message} →
+ * {match_count}. No workspace_id on either wire shape (regular agent mode).
+ */
+export interface GitVersion {
+  version_id: string;
+  message: string;
+  committed_at?: number; // unix seconds (git/log items)
+  created_at?: number; // unix seconds (PFS variant items)
+  [key: string]: unknown;
+}
+
+/** GET /workspaces/git/log — version history. Defensive parse: the server may
+ *  return the array bare or wrapped ({commits:[...]} | {versions:[...]}). */
+export async function fetchGitLog(chatId: string, limit = 50): Promise<GitVersion[]> {
+  const qs = new URLSearchParams({ chatId, limit: String(limit) });
+  const res = await authedFetch(`/api/v1/web-dev/workspaces/git/log?${qs.toString()}`, { method: 'GET' });
+  if (!res.ok) throw new Error(`git/log failed: HTTP ${res.status}`);
+  const data: unknown = await res.json();
+  const wrapped = data as { commits?: unknown; versions?: unknown } | null;
+  const arr: unknown = Array.isArray(data)
+    ? data
+    : Array.isArray(wrapped?.commits)
+      ? wrapped?.commits
+      : Array.isArray(wrapped?.versions)
+        ? wrapped?.versions
+        : [];
+  return (arr as unknown[]).filter(
+    (v): v is GitVersion => !!v && typeof v === 'object' && typeof (v as GitVersion).version_id === 'string',
+  );
+}
+
+/** POST /workspaces/git/checkout — restore the workspace to the version
+ *  committed by `message`. matchCount > 1 ⇒ the message matched multiple
+ *  commits (web surfaces an info notice). */
+export async function checkoutGitVersion(chatId: string, message: string): Promise<{ matchCount?: number }> {
+  const res = await authedFetch('/api/v1/web-dev/workspaces/git/checkout', {
+    method: 'POST',
+    body: JSON.stringify({ chatId, message }),
+  }, 60000);
+  if (!res.ok) {
+    const detail = await res.json().catch(() => null);
+    throw new Error(detail?.detail || `git/checkout failed: HTTP ${res.status}`);
+  }
+  const data = (await res.json().catch(() => null)) as { match_count?: number } | null;
+  return { matchCount: data?.match_count };
+}
+
 // ─── §4.7 Ene routes parser (preview route switcher) ──────────────────────
 
 const PAGE_RE = /^page\.(tsx|jsx|ts|js)$/;

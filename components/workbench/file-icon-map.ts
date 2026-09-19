@@ -154,3 +154,81 @@ export function getFileTypeIconClass(fileName: string): string {
   // 3. Fallbacks (Amplify: i-vscode-icons:file / i-vscode-icons:default-file)
   return fileName.includes('.') ? 'file-outline' : 'file-document-outline';
 }
+
+// ─── vscode-inspired per-glyph accents (user: "colored icons, not bland") ───
+// Dark-theme-friendly versions of the vscode-icons palette, keyed by the
+// RESOLVED glyph — one source of truth: whatever getFileTypeIconClass()
+// returns gets its matching accent automatically.
+const GLYPH_COLORS: Record<string, string> = {
+  // Languages
+  'language-typescript': '#3d8bfd', // TS blue
+  'language-javascript': '#f1e05a', // JS yellow
+  'language-json': '#cbcb41',
+  'code-json': '#cbcb41',
+  'language-html5': '#e34c26',
+  'language-css3': '#42a5f5',
+  sass: '#cf649a',
+  less: '#2b5e9d',
+  'language-markdown': '#7fb6ff',
+  'language-python': '#4b8bbe',
+  'language-go': '#00add8',
+  'language-rust': '#dea584',
+  'language-java': '#e76f00',
+  'language-c': '#8ea9d1',
+  'language-cpp': '#f34b7d',
+  'language-csharp': '#3fc76f',
+  'language-ruby': '#e0455a',
+  'language-php': '#7377ad',
+  'language-swift': '#f05138',
+  'language-dartlang': '#00b4ab',
+  'language-kotlin': '#a97bff',
+  'language-scala': '#c22d40',
+  'language-lua': '#5b7fd4',
+  'language-r': '#198ce7',
+  'language-elixir': '#8e6aa8',
+  'language-haskell': '#9d7cd8',
+
+  // Frameworks / tooling
+  vuejs: '#41b883',
+  svelte: '#ff3e00',
+  astrology: '#ff5d01',
+  'flash-triangle': '#f7c948', // vite.config
+  latex: '#e8eaee', // next.config (B/W brand)
+  'palette-outline': '#f5a623', // uno.config
+  docker: '#2496ed',
+  git: '#f14e32',
+  'shield-keyhole-outline': '#ecd53f', // .env
+  'lock-outline': '#9aa0a8',
+  'certificate-outline': '#c9a86a',
+  'format-paint': '#d6a2e8', // prettier
+  'check-decagram-outline': '#8f7bff', // eslint
+
+  // Docs / data / media
+  'file-pdf-box': '#ef5350',
+  'file-word-box': '#42a5f5',
+  'file-excel-box': '#66bb6a',
+  'file-powerpoint-box': '#ff7043',
+  'file-image': '#b381e0',
+  'vector-square': '#ffb13b', // svg
+  'file-document-outline': '#9aa0a8',
+  'file-outline': '#9aa0a8',
+
+  // Shells / infra / archives
+  console: '#89e051',
+  'console-line': '#89e051',
+  'database-outline': '#7c88e8', // prisma
+  'cloud-outline': '#61b3de', // terraform
+  'zip-box': '#edb43d',
+  'file-hidden': '#78909c',
+  chip: '#7e9cd8', // wasm
+};
+
+/** Accent color for a RESOLVED glyph (AgentOutput type-icons use this directly). */
+export function getGlyphColor(glyph: string): string {
+  return GLYPH_COLORS[glyph] ?? '#9aa0a8';
+}
+
+/** vscode-style color for a filename — always matches getFileTypeIconClass(). */
+export function getFileTypeIconColor(fileName: string): string {
+  return getGlyphColor(getFileTypeIconClass(fileName));
+}

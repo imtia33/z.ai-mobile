@@ -2,28 +2,27 @@
  * WorkbenchScreen (route: `/(chat)/workspace/files`) — the Amplify Workbench port.
  *
  * Amplify anatomy (Workbench.client.tsx + Header Slider), mobile-adapted:
- *   · ONE header row — back | Code|Preview WorkbenchSlider | refresh. The old
- *     title/subtitle text and the second (MobileWorkbenchTabBar) bar are gone
- *     per user directive; the terminal is not ported (no z.ai terminal API).
- *   · showVeil: "Initializing project…" veil while booting && no files (exact intent)
- *   · "Loading workspace…" center state while !hasFiles
+ *   · ONE header row — back | Code|Preview WorkbenchSlider | version popup |
+ *     URL path | publish (icons only, user directive). The old title/subtitle
+ *     text and the second (MobileWorkbenchTabBar) bar are gone; the terminal
+ *     is not ported (no z.ai terminal API).
+ *   · Version popup — z.ai's git version history ("what version of the git it
+ *     is"): GET /web-dev/workspaces/git/log (web query "workspace:version_
+ *     history", "Latest changes" = HEAD) + POST git/checkout to restore.
+ *   · URL path row (preview mode) — route chips (R8 §4.7 Ene) + path input +
+ *     reload (R8 §5.3) + open-external. Replaces the old PreviewPane bar.
+ *   · Publish — POST /workspaces/deploy → {deploymentUrl} (R8 §3.5).
+ *   · showVeil: "Initializing project…" veil while booting && no files
  *   · Code tab  = FileTree (ls-tree) + Agent output artifact cards
- *   · Preview   = PreviewPane (PreviewHeader anatomy + R8 preview/deploymentUrl WebView)
+ *   · Preview   = PreviewPane (WebView body only — chrome moved here)
  * Data source (PORT CHARTER): R8 server-side workspace via components/workbench/*.
- * No WebContainers, no local FS execution.
- *
- * Optional route params (?chatId=…&workspace_id=…): the chat screen ALWAYS pushes
- * the workbench with the current chatId (index.tsx auto-init, user directive —
- * no manual id input). useWorkspace then auto-resolves + auto-boots that chat's
- * R8 workspace (status → up SSE). R3 discovery remains only as a fallback for
- * direct deep links without params.
  *
  * Route compatibility: this screen keeps the `files` route name — index.tsx still
  * redirects '/(chat)/workspace' → '/(chat)/workspace/files'.
  */
 
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { ScreenContainer } from '@/components/ScreenContainer';
@@ -34,6 +33,14 @@ import { PreviewPane } from '@/components/workbench/PreviewPane';
 import { AgentOutput } from '@/components/workbench/AgentOutput';
 import { EmptyState, ErrorState, LoadingState, Veil } from '@/components/workbench/WorkspaceStates';
 import { useWorkspace } from '@/components/workbench/useWorkspace';
+import {
+  checkoutGitVersion,
+  deployWorkspace,
+  fetchGitLog,
+  previewUrlFor,
+  type GitVersion,
+} from '@/components/workbench/workspace-api';
+import { showToast, showErrorToast } from '@/lib/toast';
 import type { MessageFile } from '@/lib/types';
 
 /** Slider options — Amplify Header sliderOptions minus the Render tab (user: don't add it). */
@@ -57,6 +64,20 @@ export default function WorkbenchScreen() {
   const [selectedFile, setSelectedFile] = useState<string | undefined>(undefined);
   const { refreshTree } = ws;
 
+  // ── Consolidated header state (version popup / URL path / publish) ──────
+  const [versionOpen, setVersionOpen] = useState(false);
+  const [versions, setVersions] = useState<GitVersion[]>([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [checkingOutId, setCheckingOutId] = useState<string | null>(null);
+  const [pathOpen, setPathOpen] = useState(false);
+  const [pathDraft, setPathDraft] = useState('/');
+  const [publishing, setPublishing] = useState(false);
+  const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
+
+  const bumpReload = useCallback(() => setReloadToken((t) => t + 1), []);
+
   // Web parity (workspace:file_list staleTime 1s): refetch the tree whenever
   // the workbench regains focus (skip the initial mount — the hook already
   // loads it), so agent writes that happened elsewhere show up on return.
@@ -70,8 +91,6 @@ export default function WorkbenchScreen() {
 
   // Chat-scoped PFS files (R6 §1 #7) rendered in the same artifact surface as
   // chat.files — best-effort, deduped by id against the R3 record's own artifacts.
-  // url = R6 §2b canonical display URL `${kr}/files/{id}` → AgentOutput opens it
-  // externally (the /files/{id}/content fetch is cookie-auth, R6 §1 #3, not usable in RN).
   const artifactFiles = useMemo<MessageFile[]>(() => {
     const seen = new Set(artifactsIds(ws.artifacts));
     const mapped = ws.pfsFiles
@@ -98,6 +117,99 @@ export default function WorkbenchScreen() {
   );
 
   const hasFiles = ws.paths.length > 0;
+
+  // ── Version popup (z.ai git history) ─────────────────────────────────────
+  const toggleVersions = useCallback(() => {
+    setPathOpen(false);
+    setVersionOpen((open) => {
+      const next = !open;
+      if (next && ws.chatId) {
+        setVersionsLoading(true);
+        setVersionsError(null);
+        fetchGitLog(ws.chatId)
+          .then((list) => {
+            setVersions(list);
+            setVersionsError(null);
+          })
+          .catch((err: unknown) => {
+            setVersionsError(err instanceof Error ? err.message : 'Could not load versions');
+          })
+          .finally(() => setVersionsLoading(false));
+      }
+      return next;
+    });
+  }, [ws.chatId]);
+
+  const handleCheckout = useCallback(
+    (v: GitVersion) => {
+      if (!ws.chatId || checkingOutId) return;
+      setCheckingOutId(v.version_id);
+      checkoutGitVersion(ws.chatId, v.message)
+        .then(({ matchCount }) => {
+          const when = v.committed_at || v.created_at;
+          showToast({
+            variant: 'success',
+            label: 'Version restored',
+            description:
+              `Switched to the version from ${when ? new Date(when * 1000).toLocaleString() : v.message}` +
+              (matchCount && matchCount > 1 ? ` (matched ${matchCount} commits)` : ''),
+          });
+          setVersionOpen(false);
+          refreshTree(); // files changed server-side — refetch the tree
+          bumpReload(); // and the live preview
+        })
+        .catch((err: unknown) => showErrorToast(err, 'Failed to switch version'))
+        .finally(() => setCheckingOutId(null));
+    },
+    [ws.chatId, checkingOutId, refreshTree, bumpReload],
+  );
+
+  // ── Publish (R8 §3.5 deploy) ──────────────────────────────────────────────
+  const handlePublish = useCallback(() => {
+    if (!ws.chatId || publishing) return;
+    setPublishing(true);
+    deployWorkspace(ws.chatId, ws.workspaceId)
+      .then((url) => {
+        setPublishedUrl(url);
+        showToast({
+          variant: 'success',
+          label: 'Published',
+          description: url,
+          duration: 6000,
+        });
+      })
+      .catch((err: unknown) => showErrorToast(err, 'Publish failed'))
+      .finally(() => setPublishing(false));
+  }, [ws.chatId, ws.workspaceId, publishing]);
+
+  // ── URL path (preview mode) ───────────────────────────────────────────────
+  const commitPath = useCallback(() => {
+    const target = (pathDraft.trim() || '/').startsWith('/') ? pathDraft.trim() || '/' : `/${pathDraft.trim()}`;
+    setCurrentRoute(target);
+    setPathDraft(target);
+    bumpReload();
+  }, [pathDraft, bumpReload]);
+
+  const pickRoute = useCallback(
+    (route: string) => {
+      setCurrentRoute(route);
+      setPathDraft(route);
+      bumpReload();
+    },
+    [bumpReload],
+  );
+
+  const fullUrl = useMemo(
+    () =>
+      ws.chatId
+        ? `${previewUrlFor(ws.chatId)}${currentRoute === '/' ? '/' : `/${currentRoute.replace(/^\/+/, '')}`}`
+        : '',
+    [ws.chatId, currentRoute],
+  );
+
+  const openExternal = useCallback(() => {
+    void Linking.openURL(fullUrl);
+  }, [fullUrl]);
 
   const renderBody = (): React.ReactNode => {
     if (!ws.chatId) {
@@ -129,21 +241,22 @@ export default function WorkbenchScreen() {
       );
     }
 
-    return (
-      <PreviewPane
-        chatId={ws.chatId}
-        workspaceId={ws.workspaceId}
-        routes={ws.routes}
-        currentRoute={currentRoute}
-        onRouteChange={setCurrentRoute}
-      />
-    );
+    return <PreviewPane fullUrl={fullUrl} reloadToken={reloadToken} />;
+  };
+
+  /** git-log row timestamp → display date (committed_at, PFS variants: created_at). */
+  const versionDate = (v: GitVersion): string => {
+    const when = v.committed_at || v.created_at;
+    if (!when) return '';
+    const d = new Date(when * 1000);
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) +
+      ' ' +
+      d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
   };
 
   return (
     <ScreenContainer>
-      {/* ONE header row — back | Code|Preview slider (Amplify Header) | refresh.
-          Title/subtitle text removed per user directive ("remove the text"). */}
+      {/* ═══ THE one bar (user directive): back | slider | version | path | publish ═══ */}
       <View style={styles.header}>
         <Pressable
           onPress={() => router.back()}
@@ -157,16 +270,201 @@ export default function WorkbenchScreen() {
         <View style={styles.headerCenter}>
           <WorkbenchSlider selected={view} options={VIEW_OPTIONS} onSelect={setView} />
         </View>
+
+        {/* Version popup — z.ai git history (both modes) */}
         <Pressable
-          onPress={ws.refresh}
-          hitSlop={10}
-          style={styles.headerBtn}
+          onPress={toggleVersions}
+          hitSlop={6}
+          style={({ pressed }) => [styles.headerBtn, (pressed || versionOpen) && { opacity: 0.7 }]}
           accessibilityRole="button"
-          accessibilityLabel="Refresh workspace"
+          accessibilityLabel="Version history"
+          accessibilityState={{ selected: versionOpen }}
         >
-          <Icon name="refresh" size={20} color="#9aa0a8" />
+          <Icon name="source-branch" size={20} color={versionOpen ? '#4099ff' : '#9aa0a8'} />
         </Pressable>
+
+        {view === 'code' ? (
+          /* Code mode: workspace tree refresh */
+          <Pressable
+            onPress={ws.refresh}
+            hitSlop={6}
+            style={styles.headerBtn}
+            accessibilityRole="button"
+            accessibilityLabel="Refresh workspace"
+          >
+            <Icon name="refresh" size={20} color="#9aa0a8" />
+          </Pressable>
+        ) : (
+          <>
+            {/* Preview mode: URL path row toggle */}
+            <Pressable
+              onPress={() => {
+                setVersionOpen(false);
+                setPathOpen((v) => !v);
+              }}
+              hitSlop={6}
+              style={({ pressed }) => [styles.headerBtn, (pressed || pathOpen) && { opacity: 0.7 }]}
+              accessibilityRole="button"
+              accessibilityLabel="Preview URL path"
+              accessibilityState={{ selected: pathOpen }}
+            >
+              <Icon name="link-variant" size={20} color={pathOpen ? '#4099ff' : '#9aa0a8'} />
+            </Pressable>
+            {/* Preview mode: publish (R8 §3.5) — icon only, spinner while deploying */}
+            <Pressable
+              onPress={handlePublish}
+              disabled={publishing || !ws.chatId}
+              hitSlop={6}
+              style={styles.headerBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Publish workspace"
+            >
+              {publishing ? (
+                <ActivityIndicator size="small" color="#4099ff" />
+              ) : (
+                <Icon name="cloud-upload-outline" size={20} color={publishedUrl ? '#5af78e' : '#9aa0a8'} />
+              )}
+            </Pressable>
+          </>
+        )}
       </View>
+
+      {/* ══ Version popup dropdown (z.ai git log — "Latest changes" = HEAD) ══ */}
+      {versionOpen && (
+        <View style={styles.sheet}>
+          <View style={styles.sheetHead}>
+            <Icon name="source-branch" size={14} color="#7a8087" />
+            <Text style={styles.sheetTitle}>VERSIONS</Text>
+          </View>
+          <ScrollView style={styles.sheetScroll} nestedScrollEnabled>
+            {/* HEAD — live workspace (web's "Latest changes" pseudo-entry) */}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Latest changes"
+              style={styles.versionRow}
+              onPress={() => setVersionOpen(false)}
+            >
+              <Icon name="circle-slice-8" size={16} color="#4099ff" />
+              <Text style={[styles.versionLabel, { color: '#e8eaee' }]} numberOfLines={1}>
+                Latest changes
+              </Text>
+              <Icon name="check-circle" size={14} color="#5af78e" style={styles.versionCurrent} />
+            </Pressable>
+
+            {versionsLoading ? (
+              <View style={styles.versionState}>
+                <ActivityIndicator size="small" color="#4099ff" />
+              </View>
+            ) : versionsError ? (
+              <View style={styles.versionState}>
+                <Text style={styles.versionStateText} numberOfLines={2}>
+                  {versionsError}
+                </Text>
+              </View>
+            ) : versions.length === 0 ? (
+              <View style={styles.versionState}>
+                <Text style={styles.versionStateText}>No versions yet — the agent snapshots edits as it works.</Text>
+              </View>
+            ) : (
+              versions.map((v) => (
+                <Pressable
+                  key={v.version_id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Restore version ${v.message}`}
+                  style={({ pressed }) => [styles.versionRow, pressed && { backgroundColor: '#15161a' }]}
+                  onPress={() => handleCheckout(v)}
+                >
+                  {checkingOutId === v.version_id ? (
+                    <ActivityIndicator size="small" color="#4099ff" />
+                  ) : (
+                    <Icon name="source-commit" size={16} color="#b9a7e6" />
+                  )}
+                  <View style={styles.versionText}>
+                    <Text style={styles.versionLabel} numberOfLines={1}>
+                      {v.message || v.version_id.slice(0, 8)}
+                    </Text>
+                    <Text style={styles.versionMeta} numberOfLines={1}>
+                      {v.version_id.slice(0, 8)} · {versionDate(v)}
+                    </Text>
+                  </View>
+                </Pressable>
+              ))
+            )}
+
+            {publishedUrl && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open published URL"
+                style={styles.versionRow}
+                onPress={() => {
+                  setVersionOpen(false);
+                  void Linking.openURL(publishedUrl);
+                }}
+              >
+                <Icon name="cloud-check" size={16} color="#5af78e" />
+                <View style={styles.versionText}>
+                  <Text style={styles.versionLabel} numberOfLines={1}>
+                    Published
+                  </Text>
+                  <Text style={styles.versionMeta} numberOfLines={1}>
+                    {publishedUrl}
+                  </Text>
+                </View>
+              </Pressable>
+            )}
+          </ScrollView>
+        </View>
+      )}
+
+      {/* ══ URL path dropdown (preview mode — replaces the old second bar) ══ */}
+      {view === 'preview' && pathOpen && (
+        <View style={styles.sheet}>
+          <View style={styles.pathRow}>
+            <TextInput
+              value={pathDraft}
+              onChangeText={setPathDraft}
+              onSubmitEditing={commitPath}
+              placeholder="path"
+              placeholderTextColor="#686868"
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
+              style={styles.pathInput}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Reload preview"
+              onPress={bumpReload}
+              hitSlop={6}
+              style={styles.sheetBtn}
+            >
+              <Icon name="refresh" size={20} color="#e8eaee" />
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open in browser"
+              onPress={openExternal}
+              hitSlop={6}
+              style={styles.sheetBtn}
+            >
+              <Icon name="open-in-new" size={20} color="#e8eaee" />
+            </Pressable>
+          </View>
+          {/* Route chips (R8 §4.7 Ene routes — Amplify PortDropdown list) */}
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.routeSheetInner}>
+            {(ws.routes.length ? ws.routes : ['/']).map((route) => (
+              <Pressable
+                key={route}
+                onPress={() => pickRoute(route)}
+                style={({ pressed }) => [styles.routePill, pressed && { opacity: 0.8 }]}
+              >
+                <Text style={styles.routePillText}>{route}</Text>
+                {route === currentRoute && <View style={styles.routeDot} />}
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      )}
 
       {/* Body */}
       <View style={styles.body}>
@@ -191,14 +489,66 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 8,
+    paddingHorizontal: 4,
     paddingVertical: 8,
     borderBottomWidth: 1,
     borderBottomColor: '#23252b',
     backgroundColor: '#0a0a0c',
   },
-  headerBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  headerBtn: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
   headerCenter: { flex: 1, alignItems: 'center' },
+  sheet: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: '#23252b',
+    backgroundColor: '#101116',
+  },
+  sheetHead: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 4 },
+  sheetTitle: { color: '#7a8087', fontSize: 10, fontWeight: '700', letterSpacing: 0.8 },
+  sheetScroll: { maxHeight: 280 },
+  versionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: 44,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  versionText: { flex: 1 },
+  versionLabel: { color: '#c8cdd4', fontSize: 13, fontWeight: '500' },
+  versionMeta: { color: '#7a8087', fontSize: 11, marginTop: 1, fontFamily: 'monospace' },
+  versionCurrent: { marginLeft: 'auto' },
+  versionState: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingVertical: 8 },
+  versionStateText: { color: '#7a8087', fontSize: 12, textAlign: 'center', paddingHorizontal: 12 },
+  pathRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  pathInput: {
+    flex: 1,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: '#17181d',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#2a2c33',
+    color: '#e8eaee',
+    fontSize: 12,
+    paddingHorizontal: 10,
+    fontFamily: 'monospace', // Amplify PreviewHeader: 'Roboto Mono'
+  },
+  sheetBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  routeSheetInner: { gap: 8, paddingVertical: 8 },
+  routePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 32,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    backgroundColor: '#17181d',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: '#2a2c33',
+  },
+  routePillText: { color: '#e8eaee', fontSize: 12 },
+  routeDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#5af78e' }, // Amplify emerald dot
   body: { flex: 1, overflow: 'hidden' },
   codeBody: { flex: 1 },
 });

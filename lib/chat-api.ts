@@ -565,6 +565,121 @@ export async function streamChatCompletion(
   xhr.send(JSON.stringify(finalBody));
 }
 
+// ─── R2 §7: POST /api/chat/continue — re-attach to an unfinished turn ───────
+//
+// The server-side agent task keeps running even when the HTTP response is
+// aborted (R2 §6.5) — a turn started from the web (or another device) can be
+// LISTENED to from here: POST {message_id} → the server REPLAYS the buffered
+// events for the unfinished message and continues streaming new ones, in the
+// exact same SSE framing as /chat/completions.
+//
+// R2 §7 contract: NO X-Signature, NO fingerprint query params, NO X-Device-ID
+// — plain Bearer. So this runs on the NATIVE XHR directly (no engine-WebView
+// page transport, no signature computation) with the same parser + event
+// dispatcher as streamChatCompletion (feed → handleSSEEvent).
+export async function streamChatContinue(
+  messageId: string,
+  callbacks: SSECallbacks,
+  signal?: AbortSignal,
+): Promise<void> {
+  const token = await api.getToken();
+  if (!token) throw new Error('No auth token');
+
+  let finished = false;
+  let cleanup: () => void = () => {};
+  const finish = () => {
+    if (finished) return;
+    finished = true;
+    cleanup();
+    callbacks.onDone();
+  };
+  const fail = (err: unknown) => {
+    if (finished) return;
+    finished = true;
+    cleanup();
+    callbacks.onError(err instanceof Error ? err : new Error(String(err)));
+  };
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', `${BASE}/api/chat/continue`, true);
+  xhr.responseType = 'text';
+  xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+  xhr.setRequestHeader('Content-Type', 'application/json');
+  xhr.setRequestHeader('Accept', 'text/event-stream');
+  xhr.setRequestHeader('Accept-Language', 'en-US');
+  // Session parity (harmless): carry the app's captured z.ai cookies like the
+  // completions XHR does — Bearer is sufficient per R2 §7, cookies add parity.
+  const cookieHeader = getCookieHeader();
+  if (cookieHeader) {
+    try {
+      xhr.setRequestHeader('Cookie', cookieHeader);
+    } catch { /* header restrictions — ignore */ }
+  }
+
+  const onAbort = () => {
+    try { xhr.abort(); } catch { /* settle */ }
+  };
+  signal?.addEventListener?.('abort', onAbort);
+  cleanup = () => signal?.removeEventListener?.('abort', onAbort);
+
+  // Same SSE parser as streamChatCompletion: CRLF-normalize, split on blank
+  // lines, `data:` ± space, [DONE] advisory (never returns mid-flush).
+  let pending = '';
+  let processedOffset = 0;
+  const feed = (chunk: string) => {
+    if (!chunk || finished) return;
+    pending += chunk.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const events = pending.split('\n\n');
+    pending = events.pop() || '';
+    for (const eventStr of events) {
+      if (!eventStr.trim() || finished) continue;
+      for (const line of eventStr.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr || jsonStr === '[DONE]') continue;
+        try {
+          handleSSEEvent(JSON.parse(jsonStr) as SSEEvent, callbacks, finish);
+        } catch {
+          // Not JSON — heartbeat / partial line
+        }
+      }
+    }
+  };
+
+  const flushXhr = () => {
+    try {
+      const full = xhr.responseText;
+      if (full.length > processedOffset) {
+        const chunk = full.slice(processedOffset);
+        processedOffset = full.length;
+        feed(chunk);
+      }
+    } catch { /* responseText not ready yet */ }
+  };
+  xhr.onprogress = flushXhr;
+  xhr.onload = () => {
+    flushXhr();
+    if (finished) return;
+    // R2 §7 live probe: a dead/unknown message answers HTTP 200 + in-stream
+    // 404 JSON (routed to onError by handleSSEEvent) — a non-200 here is a
+    // transport-level reject (auth/network) → terminal error.
+    if (xhr.status !== 200) {
+      fail(new Error(`Chat continue failed: HTTP ${xhr.status}`));
+      return;
+    }
+    finish(); // real termination = phase:"done" (via finish) ∨ stream end
+  };
+  xhr.onerror = () => fail(new Error(`Network error during continue stream (status ${xhr.status})`));
+  xhr.onabort = () => finish();
+  xhr.ontimeout = () => fail(new Error('Continue stream request timed out'));
+
+  if (signal?.aborted) {
+    finish();
+    return;
+  }
+  xhr.send(JSON.stringify({ message_id: messageId }));
+}
+
 function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: () => void) {
   switch (event.type) {
     case 'status':

@@ -188,7 +188,9 @@ export interface SuggestionItem {
   text: string;
   /** Optional short label shown on the chip; defaults to `text`. */
   label?: string;
-  /** Amplify-style glyph icon (✓ ◈ ◇ ✎ ▦ ☀ …). Defaults to '◆'. */
+  /** MaterialCommunityIcons glyph name. Unicode glyph payloads from the
+   *  server are ignored (tofu on some Android fonts — user: "use actual
+   *  icons instead of emojis") and fall back to the category default. */
   icon?: string;
   /** Amplify category → tint mapping. Defaults to 'build'. */
   category?: SuggestionCategory;
@@ -196,14 +198,29 @@ export interface SuggestionItem {
   tint?: string;
 }
 
-/** EXACT port of Amplify ExamplePrompts.tsx EXAMPLE_PROMPTS. */
+/** Category → real icon glyph (replaces the Amplify unicode dingbats). */
+const CATEGORY_GLYPHS: Record<SuggestionCategory, string> = {
+  build: 'code-tags',
+  design: 'palette-outline',
+  learn: 'school-outline',
+  automate: 'robot-outline',
+};
+
+/** Server glyphs may be unicode dingbats (tofu on Android) — accept ONLY
+ *  valid MaterialCommunityIcons names (lowercase + dashes). */
+function resolveChipGlyph(suggestion: SuggestionItem): string {
+  if (suggestion.icon && /^[a-z0-9-]+$/.test(suggestion.icon)) return suggestion.icon;
+  return CATEGORY_GLYPHS[suggestion.category ?? 'build'];
+}
+
+/** EXACT port of Amplify ExamplePrompts.tsx EXAMPLE_PROMPTS — real glyphs. */
 export const EXAMPLE_PROMPTS: SuggestionItem[] = [
-  { text: 'Build a todo app with React and Tailwind', icon: '✓', category: 'build' },
-  { text: 'Create a landing page with a hero section', icon: '◈', category: 'design' },
-  { text: 'Make a Tic Tac Toe game in HTML, CSS and JS', icon: '◇', category: 'build' },
-  { text: 'Build a blog using Astro', icon: '✎', category: 'build' },
-  { text: 'Create a dashboard with charts and tables', icon: '▦', category: 'design' },
-  { text: 'Build a weather app with API integration', icon: '☀', category: 'automate' },
+  { text: 'Build a todo app with React and Tailwind', icon: 'format-list-checks', category: 'build' },
+  { text: 'Create a landing page with a hero section', icon: 'page-layout-header', category: 'design' },
+  { text: 'Make a Tic Tac Toe game in HTML, CSS and JS', icon: 'gamepad-variant-outline', category: 'build' },
+  { text: 'Build a blog using Astro', icon: 'pencil-outline', category: 'build' },
+  { text: 'Create a dashboard with charts and tables', icon: 'view-dashboard-outline', category: 'design' },
+  { text: 'Build a weather app with API integration', icon: 'weather-sunny', category: 'automate' },
 ];
 
 /** EXACT port of Amplify CATEGORY_ICON_STYLES / CATEGORY_STYLES (dark + light). */
@@ -525,9 +542,12 @@ function SuggestionChip({
         { borderColor: pressed ? tint : colors.border, backgroundColor: pressed ? colors.surface : 'transparent' },
       ]}
     >
-      <Text style={[styles.chipIcon, { color: tint, opacity: pressed ? 1 : 0.6 }]}>
-        {suggestion.icon ?? '◆'}
-      </Text>
+      <MaterialCommunityIcons
+        name={resolveChipGlyph(suggestion)}
+        size={15}
+        color={tint}
+        style={{ opacity: pressed ? 1 : 0.6 }}
+      />
       <Text style={[styles.chipLabel, { color: pressed ? tint : colors.textSecondary }]} numberOfLines={2}>
         {label}
       </Text>
@@ -1015,11 +1035,6 @@ const styles = StyleSheet.create({
     borderRadius: 999, // rounded-full
     paddingHorizontal: 14, // px-3.5
     paddingVertical: 6, // py-1.5 (+ hitSlop → ≥44px touch target)
-  },
-  // `text-[10px] opacity-60`
-  chipIcon: {
-    fontSize: 10,
-    lineHeight: 14,
   },
   // `text-xs font-medium text-…textSecondary`
   chipLabel: {

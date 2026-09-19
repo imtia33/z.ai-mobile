@@ -14,7 +14,7 @@ import { ScreenContainer } from '@/components/ScreenContainer';
 import { PreviewPane } from '@/components/workbench/PreviewPane';
 import { EmptyState } from '@/components/workbench/WorkspaceStates';
 import { getActiveWorkspace, type ActiveWorkspace } from '@/components/workbench/workspace-store';
-import { parseRoutes } from '@/components/workbench/workspace-api';
+import { previewUrlFor } from '@/components/workbench/workspace-api';
 
 export default function PreviewScreen() {
   const router = useRouter();
@@ -48,11 +48,8 @@ export default function PreviewScreen() {
 
       {ws ? (
         <PreviewPane
-          chatId={ws.chatId}
-          workspaceId={ws.workspaceId}
-          routes={parseRoutes([])} // full route list loads on the workbench screen
-          currentRoute="/"
-          onRouteChange={() => undefined}
+          fullUrl={`${previewUrlFor(ws.chatId)}/`}
+          reloadToken={0}
         />
       ) : (
         <EmptyState

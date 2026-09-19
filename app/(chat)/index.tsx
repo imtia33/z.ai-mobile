@@ -50,7 +50,7 @@ import {
 import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/history/ChatHistoryDrawer';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
-import { createChat, streamChatCompletion, updateChat, fetchChat, fetchChatMessages, fetchModels, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
+import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
 import { createBlockAccumulator, type BlockAccumulator } from '@/lib/blocks';
 import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
 // Task 29-c (open-freeze): warms the Shiki highlighter singleton on open —
@@ -241,6 +241,9 @@ export default function ChatScreen() {
   /** Stale-open sequence guard (Task 31): only the LATEST handleOpenChat
    *  call may commit chat state — rapid chat switching cannot interleave. */
   const openSeqRef = useRef(0);
+  // Auto-attach (R2 §7): message ids whose continue-stream already failed
+  // this session (dead/404 turn) — never re-attached, no repeated calls.
+  const attachTriedRef = useRef<Set<string>>(new Set());
   /** Composer send guard while a chat is loading (messages are cleared — a
    *  turn sent into the cleared buffer would race the incoming history). */
   const chatLoadingRef = useRef(false);
@@ -367,6 +370,143 @@ export default function ChatScreen() {
   const patchConfig = useCallback((patch: Partial<ChatConfig>) => {
     setConfig(prev => ({ ...prev, ...patch }));
   }, []);
+
+  // ── Auto-attach to a RUNNING server turn (R2 §6.5 + §7) ──────────────────
+  // A turn started from the web (or another device) keeps generating
+  // server-side even when nobody listens. When a chat opens and its last
+  // assistant record has done:false (R3: true ⇔ generation complete), the
+  // app re-attaches via POST /api/chat/continue: the server REPLAYS the
+  // buffered events for the unfinished message and continues streaming new
+  // ones — same SSE wire format, so the SAME callback wiring as runStream
+  // renders it live in the existing bubble.
+  //
+  // Replay-rebuild semantics: because the replay re-delivers the message
+  // from the start, the FIRST delta REPLACES the persisted partial content
+  // (appending would double the prefix) and the block accumulator seeds
+  // from EMPTY legacy strings (never the stale persisted partial).
+  const attachLiveStream = useCallback(async (attachId: string) => {
+    attachTriedRef.current.add(attachId);
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setIsStreaming(true);
+    // Replay-rebuild flags (closure-local per attach): the first answer /
+    // thinking delta REPLACES the persisted partial instead of appending.
+    let replayAnswerStarted = false;
+    let replayThinkingStarted = false;
+
+    const syncBlocks = () => {
+      const acc = blockAccumulatorRef.current;
+      if (!acc) return;
+      const blocks = acc.getBlocks();
+      applyMessages(prev => prev.map(m =>
+        m.id === attachId
+          ? { ...m, content_blocks: blocks, content: acc.getText(), thinkingContent: acc.getThinking() }
+          : m
+      ));
+    };
+
+    try {
+      await streamChatContinue(attachId, {
+        onToken: (delta, phase) => {
+          if (blocksModeRef.current && blockAccumulatorRef.current) {
+            blockAccumulatorRef.current.push({ phase, delta_content: delta } as never);
+            syncBlocks();
+            return;
+          }
+          if (phase === 'answer') {
+            const first = !replayAnswerStarted;
+            replayAnswerStarted = true;
+            applyMessages(prev => prev.map(m =>
+              m.id === attachId
+                ? { ...m, content: first ? delta : (m.content ?? '') + delta }
+                : m
+            ));
+          } else if (phase === 'thinking') {
+            const first = !replayThinkingStarted;
+            replayThinkingStarted = true;
+            applyMessages(prev => prev.map(m =>
+              m.id === attachId
+                ? { ...m, thinkingContent: first ? delta : (m.thinkingContent ?? '') + delta }
+                : m
+            ));
+          }
+        },
+        onCompletion: (data) => {
+          const p = data?.phase ?? '';
+          const isBlockEvent =
+            Array.isArray(data?.content_blocks) || p === 'tool_call' || p === 'tool_response';
+          const isSubagentScope = data?.scope === 'subagent';
+          if (!isBlockEvent && !isSubagentScope) return;
+          if (!blockAccumulatorRef.current) blockAccumulatorRef.current = createBlockAccumulator();
+          if (!blocksModeRef.current) {
+            blocksModeRef.current = true;
+            // Seed ONLY replayed-so-far strings. If the block events arrive
+            // before any delta (agent turns start with tools), the state
+            // still holds the STALE persisted partial — seeding it would
+            // duplicate once the replay re-delivers the same content.
+            const seeded = replayAnswerStarted;
+            const cur = messagesRef.current.find(m => m.id === attachId);
+            blockAccumulatorRef.current.seedLegacy(
+              seeded ? (cur?.content ?? '') : '',
+              seeded ? (cur?.thinkingContent ?? '') : '',
+            );
+          }
+          blockAccumulatorRef.current.push(data);
+          syncBlocks();
+        },
+        onSubagentRecord: (data) => {
+          if (!blockAccumulatorRef.current) blockAccumulatorRef.current = createBlockAccumulator();
+          blockAccumulatorRef.current.pushRecord(data);
+          syncBlocks();
+        },
+        onStatus: (status) => {
+          applyMessages(prev => prev.map(m =>
+            m.id === attachId
+              ? { ...m, statusHistory: [...(m.statusHistory || []), status] }
+              : m
+          ));
+        },
+        onSource: (source) => {
+          applyMessages(prev => prev.map(m =>
+            m.id === attachId
+              ? { ...m, sources: [...(m.sources || []), source] }
+              : m
+          ));
+        },
+        onTitle: (title) => {
+          titleRef.current = title;
+          setChatTitle(title);
+          historyDrawerRef.current?.refresh();
+        },
+        onNotification: (type, content) => {
+          console.log('[chat] attach notification:', type, content);
+        },
+        onDone: () => {
+          // The server marks its own record done — mirror locally so the
+          // bubble leaves the streaming state.
+          applyMessages(prev => prev.map(m =>
+            m.id === attachId ? { ...m, done: true } : m
+          ));
+          setIsStreaming(false);
+          if (abortControllerRef.current === controller) abortControllerRef.current = null;
+        },
+        onError: (err) => {
+          // Dead/404 turn (stream interrupted and worker gone) — leave the
+          // persisted partial as-is; attachTriedRef prevents re-attaching
+          // to this message within the session. No scary toast: opening a
+          // chat must never feel like an error.
+          console.warn('[chat] attach stream ended:', err.message);
+          setIsStreaming(false);
+          if (abortControllerRef.current === controller) abortControllerRef.current = null;
+        },
+      }, controller.signal);
+    } catch (err) {
+      console.warn('[chat] attach failed:', err);
+      setIsStreaming(false);
+      if (abortControllerRef.current === controller) abortControllerRef.current = null;
+    }
+  }, [applyMessages]);
+
 
   // ── History integration (round-6 build-6d + 4-e open-chat spec) ──
   // Open an existing server chat: GET /chats/{id} → walk the id-tree from
@@ -527,6 +667,21 @@ export default function ChatScreen() {
       });
       const emptyAssistant = list.filter(m => m.role === 'assistant' && !(m.content ?? '').trim()).length;
       console.log('[chat] opened chat:', chat.id, 'messages:', list.length, `(batched: ${batched}, type: ${chat.type}, emptyAssistant: ${emptyAssistant})`);
+
+      // ── Auto-attach (R2 §6.5/§7, user directive): a turn started from the
+      // web keeps generating server-side. An unfinished last assistant record
+      // (done:false, R3) means a live stream may exist — attach and LISTEN
+      // instead of showing a dead partial. Skipped while a local stream is
+      // active (handleOpenChat already guards) and for turns already tried.
+      if (
+        lastAssistant &&
+        lastAssistant.done === false &&
+        !lastAssistant.error &&
+        !attachTriedRef.current.has(lastAssistant.id)
+      ) {
+        console.log('[chat] unfinished assistant turn — attaching to live stream:', lastAssistant.id);
+        void attachLiveStream(lastAssistant.id);
+      }
     } catch (e) {
       console.warn('[chat] open chat failed:', e);
       if (seq === openSeqRef.current) {
@@ -546,7 +701,7 @@ export default function ChatScreen() {
       }
       showErrorToast(e, 'Could not open chat');
     }
-  }, [isStreaming, applyMessages, ensureModelCatalog]);
+  }, [isStreaming, applyMessages, ensureModelCatalog, attachLiveStream]);
 
   // Amplify ProjectSidebar empty-chat guard: reset in place, never push a
   // second empty chat; no-op when the current chat is already empty.

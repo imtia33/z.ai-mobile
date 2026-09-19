@@ -15,7 +15,7 @@
 import React, { memo, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-import { getFileTypeIconClass } from './file-icon-map';
+import { getFileTypeIconClass, getFileTypeIconColor } from './file-icon-map';
 
 export const NODE_PADDING_LEFT = 8;
 const DEFAULT_HIDDEN_FILES = [/\/node_modules\//, /^node_modules\//, /\/\.next/, /^\.next/, /\/\.astro/];
@@ -142,7 +142,8 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
         style={({ pressed }) => [styles.row, pressed && styles.rowPressed, selected && styles.rowSelected]}
       >
         <View style={{ paddingLeft: 6 + (item.depth + 1) * NODE_PADDING_LEFT }} />
-        <Icon name={getFileTypeIconClass(item.name)} size={18} color={selected ? '#4099ff' : '#9aa0a8'} />
+        {/* vscode-style per-type accent (user: colored icons, not bland) */}
+        <Icon name={getFileTypeIconClass(item.name)} size={18} color={getFileTypeIconColor(item.name)} />
         <Text style={[styles.name, selected && styles.nameSelected]} numberOfLines={1}>
           {item.name}
         </Text>

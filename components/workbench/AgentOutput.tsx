@@ -16,17 +16,35 @@ import React, { memo } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import type { MessageFile } from '../../lib/types';
-import { getFileTypeIconClass } from './file-icon-map';
+import { getFileTypeIconClass, getGlyphColor } from './file-icon-map';
 
 interface AgentOutputProps {
   files: MessageFile[];
   onOpenWorkspaceFile?: (path: string) => void;
 }
 
+/** Known artifact MIME-ish type words → MaterialCommunityIcons glyphs. */
+const TYPE_GLYPHS: Record<string, string> = {
+  image: 'file-image',
+  pdf: 'file-pdf-box',
+  html: 'language-html5',
+  video: 'file-video-outline',
+  audio: 'file-music-outline',
+  csv: 'file-delimiter-outline',
+  code: 'code-tags',
+  text: 'file-document-outline',
+  word: 'file-word-box',
+  excel: 'file-excel-box',
+  powerpoint: 'file-powerpoint-box',
+  markdown: 'language-markdown',
+};
+
 function iconFor(file: MessageFile): string {
   const name = file.name || file.url.split('/').pop() || '';
   if (name.includes('.')) return getFileTypeIconClass(name);
-  if (file.type) return getFileTypeIconClass(`${file.type}`); // e.g. type "image" → image icon
+  const type = (file.type || '').toLowerCase();
+  if (TYPE_GLYPHS[type]) return TYPE_GLYPHS[type];
+  if (type) return getFileTypeIconClass(`${type}`);
   return 'card-text-outline';
 }
 
@@ -50,6 +68,7 @@ export const AgentOutput = memo(({ files, onOpenWorkspaceFile }: AgentOutputProp
       </View>
       {files.slice(0, 12).map((file, i) => {
         const name = file.name || file.url.split('/').pop() || `artifact ${i + 1}`;
+        const glyph = iconFor(file);
         const isUrl = typeof file.url === 'string' && file.url.startsWith('http');
         const handlePress = (): void => {
           if (isUrl) void Linking.openURL(file.url);
@@ -63,7 +82,8 @@ export const AgentOutput = memo(({ files, onOpenWorkspaceFile }: AgentOutputProp
             onPress={handlePress}
             style={({ pressed }) => [styles.card, pressed && { opacity: 0.7 }]}
           >
-            <Icon name={iconFor(file)} size={19} color="#b9a7e6" />
+            {/* vscode-style per-type accent (user: colored icons, not bland) */}
+            <Icon name={glyph} size={19} color={getGlyphColor(glyph)} />
             <View style={styles.cardText}>
               <Text style={styles.cardName} numberOfLines={1}>
                 {name}
