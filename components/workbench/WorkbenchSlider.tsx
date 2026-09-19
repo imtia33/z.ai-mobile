@@ -23,33 +23,39 @@
  * Reanimated drives x/width/opacity/color on the UI thread — the RN
  * equivalent of the framer layoutId morph. No LayoutAnimation, no CSS.
  *
- * ─── End-of-animation glitch — ROOT CAUSE + FIX ───────────────────────────
- * Symptom (user report): the morph played fine but at the very end the pill
- * "got expanded a bit suddenly and collapsed to original width".
+ * ─── Morph glitch (expand-then-collapse) — ROOT CAUSE + FIX ───────────────
+ * Symptom (user report): on a switch the pill "suddenly expands in 2 sides
+ * and then collapses to the required width".
  *
- * Cause: the pill retargeted from LIVE onLayout metrics. While the labels
- * expand/collapse, every option's layout changes each frame; each metrics
- * update re-ran the effect and RESTARTED withSpring toward a mid-flight
- * width/x (velocity reset to 0 every time). The last measurements always
- * arrived AFTER the label springs had settled, so the pill made a final
- * catch-up jump (sudden expansion) and then settled back (collapse).
- * framer-motion `layoutId` never does this — it measures the FINAL layout
+ * Cause: the pill retargeted from LIVE onLayout metrics. During a switch the
+ * previous option's label collapses (spring), so its option width is
+ * transient for every animation frame — yet it was recorded as the
+ * "collapsed" base width (the !isActiveNow gate is true for the WHOLE
+ * collapse), and each record bumped geoVersion → re-render → the target
+ * effect re-ran with polluted inputs → the dedupe key changed → withSpring
+ * RESTARTED mid-flight (velocity 0) toward the option's current mid-flight
+ * box. The pill overshot far past the final box and only settled once the
+ * label spring ended — bloat out, then collapse back.
+ * framer-motion `layoutId` never does this: it measures the FINAL layout
  * once and runs ONE spring.
  *
- * Fix (layoutId semantics, analytic targets — no chasing):
- *   · labelW[v] — natural label width, measured off-flow (stable per font).
- *   · baseW[v]  — option width with its label collapsed. Valid whenever the
- *     option is inactive, or before its label opens at mount (first layout
- *     pass has clip width 0) — collapsed widths never change otherwise.
- *   · On selection change the FINAL geometry is computed once, in measured
- *     space (convention-free):
- *         wT = baseW[sel] + labelW[sel] + LABEL_MARGIN
- *         xT = metrics[sel].x + Σ_{j<sel} (baseW[j] − metrics[j].width)
- *     (the Σ subtracts the collapse delta of every option before the target
- *     — only the previously-active option shrinks; exact even for rapid taps
- *     mid-flight: final = current + (final − current) per contributor).
- *   · ONE withSpring per selection change; metrics live in refs so mid-flight
- *     layout ticks can NEVER re-render or retrigger the effect.
+ * Fix — every geometry input is animation-immutable, so the computed target
+ * is exact, stable, and identical whenever it is recomputed:
+ *   · baseW[v] = iconW[v] + 2·OPTION_PAD — the ICON's layout is constant
+ *     whether its option is active or not (only the label animates), so it
+ *     can be measured at ANY time with no transition pollution.
+ *   · labelW[v] — natural label width from the off-flow measurer (stable).
+ *   · Final box = pure arithmetic over STYLE CONSTANTS (no live layout):
+ *       wT = baseW[sel] + labelW[sel] + LABEL_MARGIN
+ *       xT = TRACK_PAD + Σ_{j<sel} (baseW[j] + GAP)
+ *     (final layout = every option collapsed except the selection expanded —
+ *     exactly the state the label springs converge to). Exact even for rapid
+ *     mid-flight taps: inputs never depend on the animation state.
+ *   · Measurements bump geoVersion only on FIRST record (mount); mid-flight
+ *     there are ZERO state updates → the effect runs exactly once per
+ *     selection change — one spring, no retargets. And if it ever re-runs,
+ *     the recomputed target is IDENTICAL (dedupe key equal) → still no
+ *     restart. Idempotent — the actual layoutId contract.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -74,6 +80,12 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 const SPRING = { stiffness: 160, damping: 24, mass: 1 } as const;
 /** Amplify label marginLeft when expanded (ml-1.5 → 6). */
 const LABEL_MARGIN = 6;
+/** Track `p-0.5`. */
+const TRACK_PAD = 2;
+/** Track `gap-1`. */
+const GAP = 4;
+/** Option `px-2.5`. */
+const OPTION_PAD = 10;
 
 export interface SliderOption<V extends string> {
   value: V;
@@ -115,14 +127,12 @@ export function WorkbenchSlider<V extends string>({
   const isDark = useColorScheme() === 'dark';
   const palette = isDark ? DARK : LIGHT;
 
-  // ── Geometry (refs — mid-flight layout ticks never re-render/retrigger) ──
-  /** Latest measured {x, width} per option (transient during animations). */
-  const metricsRef = useRef<Partial<Record<string, OptionMetrics>>>({});
-  /** Collapsed (label-hidden) width per option — stable while inactive. */
-  const baseWRef = useRef<Partial<Record<string, number>>>({});
+  // ── Geometry — animation-immutable inputs ONLY ────────────────────────────
+  /** Icon width per option (constant — the icon never animates). */
+  const iconWRef = useRef<Partial<Record<string, number>>>({});
   /** Natural label width per option — measured off-flow, stable per font. */
   const labelWRef = useRef<Partial<Record<string, number>>>({});
-  /** Bumps when a measurement first becomes known → retries the mount snap. */
+  /** Bumps when a measurement FIRST becomes known → retries the mount snap. */
   const [geoVersion, setGeoVersion] = useState(0);
 
   const pillX = useSharedValue(0);
@@ -133,29 +143,37 @@ export function WorkbenchSlider<V extends string>({
   /** Dedupe: never restart a spring toward the same target. */
   const lastTargetRef = useRef('');
 
+  /** Collapsed option width (label hidden) — icon + horizontal padding. */
+  const collapsedW = useCallback(
+    (value: string): number | null => {
+      const iconW = iconWRef.current[value];
+      return iconW == null ? null : iconW + 2 * OPTION_PAD;
+    },
+    [],
+  );
+
   /**
-   * FINAL pill geometry for `sel` — computed analytically from the pre-tap
-   * snapshot; independent of any mid-flight layout. Null until measurable.
+   * FINAL pill geometry for `sel` — pure arithmetic over animation-immutable
+   * inputs and style constants (framer layoutId semantics: measure the final
+   * layout once, spring once). Null until measurable.
    */
   const finalGeometry = useCallback(
     (sel: string): OptionMetrics | null => {
       const order: string[] = options.map((o) => o.value);
       const selIndex = order.indexOf(sel);
       if (selIndex < 0) return null;
-      const selMetrics = metricsRef.current[sel];
-      const selBase = baseWRef.current[sel];
+      const selBase = collapsedW(sel);
       const selLabel = labelWRef.current[sel];
-      if (!selMetrics || selBase == null || selLabel == null) return null;
-      let x = selMetrics.x;
+      if (selBase == null || selLabel == null) return null;
+      let x = TRACK_PAD;
       for (let j = 0; j < selIndex; j++) {
-        const base = baseWRef.current[order[j]];
-        const cur = metricsRef.current[order[j]];
-        if (base == null || !cur) return null;
-        x += base - cur.width; // collapse delta of every option before the target
+        const base = collapsedW(order[j]);
+        if (base == null) return null;
+        x += base + GAP;
       }
       return { x, width: selBase + selLabel + LABEL_MARGIN };
     },
-    [options],
+    [options, collapsedW],
   );
 
   useEffect(() => {
@@ -183,20 +201,13 @@ export function WorkbenchSlider<V extends string>({
     opacity: pillOpacity.value,
   }));
 
-  const onOptionLayout = useCallback((value: string, isActiveNow: boolean) => (e: LayoutChangeEvent) => {
-    const { x, width } = e.nativeEvent.layout;
-    metricsRef.current[value] = { x, width };
-    // baseW is the COLLAPSED width: valid while the option is inactive, or
-    // before its label opens (the mount-active option's first layout pass has
-    // clip width 0). Once active with a known label, the width is expanded —
-    // never record it.
-    if (!isActiveNow || labelWRef.current[value] == null) {
-      const prev = baseWRef.current[value];
-      if (prev == null || Math.abs(prev - width) > 0.5) {
-        baseWRef.current[value] = width;
-        setGeoVersion((v) => v + 1); // first record → retry mount snap
-      }
-    }
+  /** Icon intake — width is constant (never animates), so this is recorded
+   *  once and never polluted by a label expand/collapse in flight. */
+  const onIconMeasure = useCallback((value: string) => (e: LayoutChangeEvent) => {
+    const w = e.nativeEvent.layout.width;
+    const prev = iconWRef.current[value];
+    iconWRef.current[value] = w;
+    if (prev == null) setGeoVersion((v) => v + 1); // first record only
   }, []);
 
   /** labelW intake (measurer lives in OptionButton, state lives here). */
@@ -231,7 +242,7 @@ export function WorkbenchSlider<V extends string>({
           isActive={option.value === selected}
           mutedFg={palette.mutedFg}
           onSelect={() => onSelect(option.value)}
-          onLayout={onOptionLayout(option.value, option.value === selected)}
+          onIconMeasure={onIconMeasure(option.value)}
           onLabelMeasure={onLabelMeasure}
         />
       ))}
@@ -247,7 +258,8 @@ interface OptionButtonProps {
   mutedFg: string;
   /** Pre-bound to the option's value by WorkbenchSlider. */
   onSelect: () => void;
-  onLayout: (e: LayoutChangeEvent) => void;
+  /** Report the icon's width up to the slider's geometry model. */
+  onIconMeasure: (e: LayoutChangeEvent) => void;
   /** Report the natural label width up to the slider's geometry model. */
   onLabelMeasure: (value: string, width: number) => void;
 }
@@ -259,7 +271,7 @@ function OptionButton({
   isActive,
   mutedFg,
   onSelect,
-  onLayout,
+  onIconMeasure,
   onLabelMeasure,
 }: OptionButtonProps) {
   // Label expand/collapse (Amplify Text Expand/Collapse Animation) — the
@@ -305,14 +317,14 @@ function OptionButton({
   return (
     <Pressable
       onPress={onSelect}
-      onLayout={onLayout}
       accessibilityRole="tab"
       accessibilityLabel={label}
       accessibilityState={{ selected: isActive }}
       style={styles.option}
     >
-      {/* Icon — 14dp (w-3.5), color transition-colors duration-200 */}
-      <AnimatedIcon style={iconStyle} name={icon} size={14} />
+      {/* Icon — 14dp (w-3.5), color transition-colors duration-200; its layout
+          is measured here because it NEVER animates (stable geometry anchor) */}
+      <AnimatedIcon style={iconStyle} name={icon} size={14} onLayout={onIconMeasure} />
       {/* Label — active-only text, width spring 0 ↔ natural (overflow hidden) */}
       <Animated.View style={[styles.labelClip, labelStyle]}>
         <Animated.Text style={[styles.labelText, labelTextStyle]} numberOfLines={1}>
@@ -333,8 +345,8 @@ const styles = StyleSheet.create({
   track: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4, // gap-1
-    padding: 2, // p-0.5
+    gap: GAP, // gap-1
+    padding: TRACK_PAD, // p-0.5
     borderRadius: 999,
     borderWidth: 1,
     alignSelf: 'center',
@@ -353,7 +365,7 @@ const styles = StyleSheet.create({
   },
   option: {
     height: 32, // h-8
-    paddingHorizontal: 10, // px-2.5
+    paddingHorizontal: OPTION_PAD, // px-2.5
     borderRadius: 999,
     flexDirection: 'row',
     alignItems: 'center',
