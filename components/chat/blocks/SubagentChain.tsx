@@ -67,10 +67,10 @@ import {
   describeToolCall,
   extractAskUserAnswers,
   extractAskUserQuestions,
-  extractTodoSnapshot,
   getToolMeta,
   isCallLoading,
   isDelegateCall,
+  isTodoToolName,
   isToolCallsBlock,
   parseArgs,
   resultAt,
@@ -83,7 +83,6 @@ import { Shimmer } from '../markdown/ThinkingPanel';
 import { ToolStatusGlyph } from './ToolCallCard';
 import { AskUserQuestionCard } from './AskUserQuestionCard';
 import { DelegateBody } from './DelegateRow';
-import { TodoListCard } from './TodoListCard';
 import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
 
 // ─── Active-label map (Amplify TOOL_PENDING_LABELS semantics) ────────────
@@ -125,6 +124,10 @@ function flattenSteps(parts: ContentBlock[]): { steps: Step[]; askBlocks: ToolCa
           askBlocks.push(part);
           return;
         }
+        // Web parity (defensive): TodoWrite/TodoRead never appear as tool
+        // rows — groupChainSegments already splits them out upstream into
+        // always-open plan cards; this guard covers any direct reuse.
+        if (isTodoToolName(call?.function?.name ?? '')) return;
         steps.push({ kind: 'tool', block: part, index: ci, key: call?.id ?? `t-${pi}-${ci}` });
       });
     }
@@ -323,7 +326,6 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
               const loading = isCallLoading(step.block, step.index, messageDone);
               const isError = result?.status === 'error';
               const label = name ? describeToolCall(name, args) : 'Working…';
-              const todos = name === 'TodoWrite' ? extractTodoSnapshot(args) : null;
               // Round 38-b: a DELEGATE call is a SPECIAL CASE of a tool —
               // the subagent row (web Oo.Task.view = u4e): dispatch label,
               // sub stats, nested sub tool trace. Everything else keeps the
@@ -365,12 +367,9 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                         border={tokens.border}
                       />
                     ) : (
-                      <>
-                        <Text style={[styles.toolLabel, { color: tokens.textSecondary }]} numberOfLines={1}>
-                          {label}
-                        </Text>
-                        {todos && <TodoListCard todos={todos} />}
-                      </>
+                      <Text style={[styles.toolLabel, { color: tokens.textSecondary }]} numberOfLines={1}>
+                        {label}
+                      </Text>
                     )}
                   </View>
                   <View style={styles.glyph}>

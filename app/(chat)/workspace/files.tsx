@@ -25,17 +25,20 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import { PressableFeedback } from 'heroui-native';
+import { pressScaleIcon } from '@/lib/motion';
+import { hapticLight } from '@/lib/haptics';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { WorkbenchSlider } from '@/components/workbench/WorkbenchSlider';
 import type { WorkbenchView } from '@/components/workbench/workspace-store';
 import { FileTree } from '@/components/workbench/FileTree';
 import { PreviewPane } from '@/components/workbench/PreviewPane';
 import { AgentOutput } from '@/components/workbench/AgentOutput';
+import { PublishSheet, type PublishSheetRef } from '@/components/workbench/PublishSheet';
 import { EmptyState, ErrorState, LoadingState, Veil } from '@/components/workbench/WorkspaceStates';
 import { useWorkspace } from '@/components/workbench/useWorkspace';
 import {
   checkoutGitVersion,
-  deployWorkspace,
   fetchGitLog,
   previewUrlFor,
   type GitVersion,
@@ -72,9 +75,9 @@ export default function WorkbenchScreen() {
   const [checkingOutId, setCheckingOutId] = useState<string | null>(null);
   const [pathOpen, setPathOpen] = useState(false);
   const [pathDraft, setPathDraft] = useState('/');
-  const [publishing, setPublishing] = useState(false);
   const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
+  const publishSheetRef = useRef<PublishSheetRef>(null);
 
   const bumpReload = useCallback(() => setReloadToken((t) => t + 1), []);
 
@@ -164,23 +167,14 @@ export default function WorkbenchScreen() {
     [ws.chatId, checkingOutId, refreshTree, bumpReload],
   );
 
-  // ── Publish (R8 §3.5 deploy) ──────────────────────────────────────────────
-  const handlePublish = useCallback(() => {
-    if (!ws.chatId || publishing) return;
-    setPublishing(true);
-    deployWorkspace(ws.chatId, ws.workspaceId)
-      .then((url) => {
-        setPublishedUrl(url);
-        showToast({
-          variant: 'success',
-          label: 'Published',
-          description: url,
-          duration: 6000,
-        });
-      })
-      .catch((err: unknown) => showErrorToast(err, 'Publish failed'))
-      .finally(() => setPublishing(false));
-  }, [ws.chatId, ws.workspaceId, publishing]);
+  // ── Publish (R8 §3.5 deploy) — web Oze dialog parity: the tap opens the
+  // PublishSheet (editable deploymentId = the subdomain, deployments prefill
+  // with Publish vs Update, validation, success + copy). One-tap blind
+  // deploy is gone (user: web shows a subdomain picker menu).
+  const openPublish = useCallback(() => {
+    if (!ws.chatId) return;
+    publishSheetRef.current?.present();
+  }, [ws.chatId]);
 
   // ── URL path (preview mode) ───────────────────────────────────────────────
   const commitPath = useCallback(() => {
@@ -258,73 +252,78 @@ export default function WorkbenchScreen() {
     <ScreenContainer>
       {/* ═══ THE one bar (user directive): back | slider | version | path | publish ═══ */}
       <View style={styles.header}>
-        <Pressable
-          onPress={() => router.back()}
+        <PressableFeedback
+          onPress={() => {
+            hapticLight();
+            router.back();
+          }}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          animation={pressScaleIcon}
           style={styles.headerBtn}
           accessibilityRole="button"
           accessibilityLabel="Back"
         >
           <Icon name="arrow-left" size={22} color="#f5f5f7" />
-        </Pressable>
+        </PressableFeedback>
         <View style={styles.headerCenter}>
           <WorkbenchSlider selected={view} options={VIEW_OPTIONS} onSelect={setView} />
         </View>
 
         {/* Version popup — z.ai git history (both modes) */}
-        <Pressable
+        <PressableFeedback
           onPress={toggleVersions}
           hitSlop={6}
-          style={({ pressed }) => [styles.headerBtn, (pressed || versionOpen) && { opacity: 0.7 }]}
+          animation={pressScaleIcon}
+          style={[styles.headerBtn, versionOpen && { opacity: 0.7 }]}
           accessibilityRole="button"
           accessibilityLabel="Version history"
           accessibilityState={{ selected: versionOpen }}
         >
           <Icon name="source-branch" size={20} color={versionOpen ? '#4099ff' : '#9aa0a8'} />
-        </Pressable>
+        </PressableFeedback>
 
         {view === 'code' ? (
           /* Code mode: workspace tree refresh */
-          <Pressable
+          <PressableFeedback
             onPress={ws.refresh}
             hitSlop={6}
+            animation={pressScaleIcon}
             style={styles.headerBtn}
             accessibilityRole="button"
             accessibilityLabel="Refresh workspace"
           >
             <Icon name="refresh" size={20} color="#9aa0a8" />
-          </Pressable>
+          </PressableFeedback>
         ) : (
           <>
             {/* Preview mode: URL path row toggle */}
-            <Pressable
+            <PressableFeedback
               onPress={() => {
                 setVersionOpen(false);
                 setPathOpen((v) => !v);
               }}
               hitSlop={6}
-              style={({ pressed }) => [styles.headerBtn, (pressed || pathOpen) && { opacity: 0.7 }]}
+              animation={pressScaleIcon}
+              style={[styles.headerBtn, pathOpen && { opacity: 0.7 }]}
               accessibilityRole="button"
               accessibilityLabel="Preview URL path"
               accessibilityState={{ selected: pathOpen }}
             >
               <Icon name="link-variant" size={20} color={pathOpen ? '#4099ff' : '#9aa0a8'} />
-            </Pressable>
-            {/* Preview mode: publish (R8 §3.5) — icon only, spinner while deploying */}
-            <Pressable
-              onPress={handlePublish}
-              disabled={publishing || !ws.chatId}
+            </PressableFeedback>
+            {/* Preview mode: publish — opens the PublishSheet (subdomain
+                selector menu, web Oze parity); green once published */}
+            <PressableFeedback
+              onPress={openPublish}
+              isDisabled={!ws.chatId}
               hitSlop={6}
+              animation={pressScaleIcon}
               style={styles.headerBtn}
               accessibilityRole="button"
               accessibilityLabel="Publish workspace"
             >
-              {publishing ? (
-                <ActivityIndicator size="small" color="#4099ff" />
-              ) : (
-                <Icon name="cloud-upload-outline" size={20} color={publishedUrl ? '#5af78e' : '#9aa0a8'} />
-              )}
-            </Pressable>
+              <Icon name="cloud-upload-outline" size={20} color={publishedUrl ? '#5af78e' : '#9aa0a8'} />
+            </PressableFeedback>
           </>
         )}
       </View>
@@ -474,6 +473,15 @@ export default function WorkbenchScreen() {
           <Veil label={ws.limitPrompting ? 'Waiting for a sandbox slot…' : 'Initializing project…'} />
         )}
       </View>
+
+      {/* Publish dialog — web Oze parity: editable subdomain (deploymentId),
+          deployments prefill (Publish vs Update), validation, success+copy */}
+      <PublishSheet
+        ref={publishSheetRef}
+        chatId={ws.chatId}
+        workspaceId={ws.workspaceId}
+        onPublished={setPublishedUrl}
+      />
     </ScreenContainer>
   );
 }

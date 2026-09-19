@@ -76,6 +76,8 @@ import Animated, {
 } from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
+import { hapticLight } from '@/lib/haptics';
+
 /** Amplify smoothSpring — verbatim physics (mass defaults to 1 in both libs). */
 const SPRING = { stiffness: 160, damping: 24, mass: 1 } as const;
 /** Amplify label marginLeft when expanded (ml-1.5 → 6). */
@@ -241,7 +243,10 @@ export function WorkbenchSlider<V extends string>({
           icon={option.icon}
           isActive={option.value === selected}
           mutedFg={palette.mutedFg}
-          onSelect={() => onSelect(option.value)}
+          onSelect={() => {
+            hapticLight(); // Apple-style selection tick
+            onSelect(option.value);
+          }}
           onIconMeasure={onIconMeasure(option.value)}
           onLabelMeasure={onLabelMeasure}
         />

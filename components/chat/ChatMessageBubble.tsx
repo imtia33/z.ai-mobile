@@ -51,9 +51,11 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 
 import type { ContentBlock, Message, MessageFile, MessageSource } from '@/lib/types';
 import {
+  extractTodoSnapshot,
   groupChainSegments,
   hasRenderableBlocks,
   isToolCallsBlock,
+  parseArgs,
   parseLegacySegments,
   type ToolCallsBlock,
 } from '@/lib/blocks';
@@ -62,6 +64,7 @@ import { ThinkingPanel, Shimmer } from './markdown/ThinkingPanel';
 import { StatusHistoryGroup } from './markdown/StatusChips';
 import { ToolCallsGroup } from './blocks/ToolCallsGroup';
 import { SubagentChain } from './blocks/SubagentChain';
+import { TodoListCard } from './blocks/TodoListCard';
 import { GlmSegmentView } from './blocks/GlmBlockCards';
 import { getAmplifyTokens } from './markdown/amplifyTokens';
 
@@ -303,6 +306,15 @@ function BlocksPipeline({
               onAskSubmit={onAskSubmit}
             />
           );
+        }
+        if (g.kind === 'todo') {
+          // Web parity: TodoWrite/TodoRead never ride the tool accordion —
+          // each renders as its own ALWAYS-OPEN plan card at its position
+          // (the user: todo must sit "open on plain sight").
+          const call = g.block.content[g.callIndex];
+          const todos = call ? extractTodoSnapshot(parseArgs(call)) : null;
+          if (!todos) return null;
+          return <TodoListCard key={`grp-${gi}`} todos={todos} messageDone={messageDone} />;
         }
         if (g.kind === 'chain') {
           const { chain } = g;

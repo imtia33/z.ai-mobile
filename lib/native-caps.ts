@@ -17,6 +17,7 @@
 
 export type ImagePickerModule = typeof import('expo-image-picker');
 export type DocumentPickerModule = typeof import('expo-document-picker');
+export type ClipboardModule = typeof import('expo-clipboard');
 
 let imagePickerCache: ImagePickerModule | null | undefined;
 
@@ -48,4 +49,18 @@ export function getDocumentPicker(): DocumentPickerModule | null {
     documentPickerCache = null;
   }
   return documentPickerCache;
+}
+
+let clipboardCache: ClipboardModule | null | undefined;
+
+/** expo-clipboard, lazily required. null = unavailable on this build. */
+export function getClipboard(): ClipboardModule | null {
+  if (clipboardCache !== undefined) return clipboardCache;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    clipboardCache = require('expo-clipboard') as ClipboardModule;
+  } catch {
+    clipboardCache = null;
+  }
+  return clipboardCache;
 }

@@ -1,59 +1,92 @@
 /**
- * TodoListCard — the plan/todo UI (Task 32). Renders ONE TodoWrite call's
- * snapshot: "the plan old state at a specific place of the message and the
- * new state at another new specific place" — every TodoWrite row carries
- * its own card at its own position (see extractTodoSnapshot in lib/blocks).
+ * TodoListCard — the plan/todo card, web QD/BY parity (bundle renderers in
+ * /tmp/zaiweb/z.ai/index-BjHUnlhR.js). The web NEVER puts TodoWrite/TodoRead
+ * inside the tool accordion (`filter(A.name!=="TodoWrite"&&A.name!=="TodoRead")`)
+ * and the persisted inline card (QD) is OPEN BY DEFAULT — the user directive
+ * is the same: the plan sits "open on plain sight", never inside a
+ * collapsible tool row. The header toggle stays (web parity) but starts open.
  *
- * Checkbox = HeroUI v3 Checkbox, display-only (user: "it should be disabled
- * to be clicked as it can be showed complete by the todo data only" — the
- * data decides the state, so there is no press handler; full opacity, not
- * the 0.5 disabled dim — that would wash out the whole plan).
- *
- * v3 checkbox.css → RN literal values:
- *   .checkbox__control   16×16, rounded-md (6), bg-field (#fff / #18181b),
- *                        border-width 0 (the field shadow differentiates on
- *                        light; on dark a 0.3-white hairline stands in for
- *                        the inset shadow so the unchecked box stays visible
- *                        on the card surface).
- *   selected             ::before bg-accent (#0485f7) full-scale fill +
- *                        checkmark stroke accent-foreground (#fcfcfc).
- *   checkmark SVG        viewBox "0 0 17 18", polyline "1 9 7 14 15 4",
- *                        strokeWidth 2.5 (css overrides 2), 10px (size-2.5),
- *                        round caps/joins.
+ * Web verbatim pieces ported here:
+ *   · header: icon (check when finished, else the list glyph) + title
+ *     `text-sm font-medium` + count badge `px-1.5 h-4.5 rounded
+ *     bg-[#000]/8 dark:bg-[#fff]/12 text-xs` + chevron `transition-all
+ *     rotate-180` — body shown whenever items exist, default open.
+ *   · item states (BY):
+ *       completed   → 24×24 circle, fill #F9F5FF + ring #079455 + green check
+ *       in_progress → spinning arc (web `animate-spin`) while the message
+ *                     streams; the active form ("Running tests…") is the label
+ *       otherwise   → empty circle, strokeOpacity 0.24 pending / 1 in_progress
+ *   · text: completed → secondary; in_progress → primary semibold.
  */
-import React, { memo } from 'react';
-import { StyleSheet, Text, View, useColorScheme } from 'react-native';
-import Svg, { Polyline } from 'react-native-svg';
+import React, { memo, useState } from 'react';
+import { Animated, Easing, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
+import Reanimated, {
+  Easing as REasing,
+  FadeIn,
+  FadeOut,
+  useAnimatedStyle,
+  useDerivedValue,
+  withTiming,
+} from 'react-native-reanimated';
+import Svg, { Circle, Path } from 'react-native-svg';
 
-import { getAmplifyTokens, getHeroV3Tokens, type AmplifyTokens, type HeroV3Tokens } from '../markdown/amplifyTokens';
+import { getAmplifyTokens, getHeroV3Tokens, type AmplifyTokens } from '../markdown/amplifyTokens';
 import type { TodoItem } from '@/lib/blocks';
+import { hapticLight } from '@/lib/haptics';
 
-function TodoCheckbox({ checked, hero }: { checked: boolean; hero: HeroV3Tokens }) {
+// Web BY verbatim colors (hardcoded on the web for both themes).
+const CHECK_FILL = '#F9F5FF';
+const CHECK_GREEN = '#079455';
+
+/** Spinning arc — web `animate-spin` arc icon (1s linear infinite). */
+function InProgressSpin({ color }: { color: string }) {
+  const [spin] = useState(() => new Animated.Value(0));
+  React.useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(spin, { toValue: 1, duration: 1000, easing: Easing.linear, useNativeDriver: true }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [spin]);
   return (
-    <View
-      style={[
-        styles.checkbox,
-        checked
-          ? { backgroundColor: hero.accent }
-          : {
-              backgroundColor: hero.surface,
-              borderWidth: StyleSheet.hairlineWidth,
-              borderColor: 'rgba(255, 255, 255, 0.3)',
-            },
-      ]}
-    >
-      {checked && (
-        <Svg width={10} height={10} viewBox="0 0 17 18" fill="none">
-          <Polyline
-            points="1,9 7,14 15,4"
-            stroke="#fcfcfc" // --accent-foreground
-            strokeWidth={2.5}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </Svg>
+    <Animated.View style={{ transform: [{ rotate: spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }) }] }}>
+      <MaterialCommunityIcons name="loading" size={18} color={color} />
+    </Animated.View>
+  );
+}
+
+function TodoStatusIcon({ status, messageDone, accent, muted }: {
+  status: TodoItem['status'];
+  messageDone: boolean;
+  accent: string;
+  muted: string;
+}) {
+  if (status === 'completed') {
+    return (
+      <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+        <Circle cx="12" cy="12" r="10.5" fill={CHECK_FILL} stroke={CHECK_GREEN} strokeWidth={1.6} />
+        <Path d="M7.6 12.4l2.9 2.9 5.6-6.2" stroke={CHECK_GREEN} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+      </Svg>
+    );
+  }
+  if (status === 'in_progress' && !messageDone) {
+    return <InProgressSpin color={accent} />;
+  }
+  return (
+    <Svg width={22} height={22} viewBox="0 0 24 24" fill="none">
+      <Circle
+        cx="12"
+        cy="12"
+        r="10.5"
+        stroke={status === 'in_progress' ? muted : muted}
+        strokeWidth={1.6}
+        strokeOpacity={status === 'in_progress' ? 1 : 0.24}
+      />
+      {status === 'in_progress' && (
+        <Circle cx="12" cy="12" r="4" fill={accent} fillOpacity={0.9} />
       )}
-    </View>
+    </Svg>
   );
 }
 
@@ -63,28 +96,83 @@ function todoText(t: TodoItem, tokens: AmplifyTokens): { color: string; fontWeig
   return { color: tokens.textPrimary };
 }
 
-function TodoListCardImpl({ todos }: { todos: TodoItem[] }) {
+function TodoListCardImpl({ todos, messageDone = true }: { todos: TodoItem[]; messageDone?: boolean }) {
   const colorScheme = useColorScheme();
   const isDark = colorScheme !== 'light'; // Rule 5: dark-first default
   const tokens = getAmplifyTokens(isDark);
   const hero = getHeroV3Tokens(isDark);
+  const [open, setOpen] = useState(true); // web QD: body open BY DEFAULT
+
+  const completed = todos.filter((t) => t.status === 'completed').length;
+  const allDone = todos.length > 0 && completed === todos.length;
+
+  // Chevron rotate — same pattern as ThinkingPanel's animated chevron.
+  const chevronProgress = useDerivedValue(() =>
+    withTiming(open ? 1 : 0, { duration: 200, easing: REasing.out(REasing.cubic) }),
+  );
+  const chevronStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${chevronProgress.value * 180}deg` }],
+  }));
+
+  if (todos.length === 0) return null;
 
   return (
     <View style={[styles.card, { backgroundColor: tokens.bgDepth2, borderColor: tokens.border }]}>
-      {todos.map((t, i) => {
-        const style = todoText(t, tokens);
-        // In-progress shows its active form ("Running tests…") when present
-        // — the z.ai/claude todo convention — falling back to the content.
-        const label = t.status === 'in_progress' && t.activeForm ? t.activeForm : t.content;
-        return (
-          <View key={`${i}-${t.content}`} style={styles.row}>
-            <TodoCheckbox checked={t.status === 'completed'} hero={hero} />
-            <Text style={[styles.text, { color: style.color }, style.fontWeight ? { fontWeight: style.fontWeight } : null]}>
-              {label}
-            </Text>
-          </View>
-        );
-      })}
+      {/* Header — web QD: icon + "Todos" + count badge + chevron; pressable */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={`Plan, ${completed} of ${todos.length} done`}
+        onPress={() => {
+          hapticLight();
+          setOpen((v) => !v);
+        }}
+        style={({ pressed }) => [styles.header, pressed && { opacity: 0.85 }]}
+      >
+        {allDone ? (
+          <MaterialCommunityIcons name="check-circle" size={16} color={CHECK_GREEN} />
+        ) : (
+          <MaterialCommunityIcons name="format-list-checks" size={16} color={tokens.textSecondary} />
+        )}
+        <Text style={[styles.title, { color: tokens.textPrimary }]}>Todos</Text>
+        <View style={[styles.countBadge, isDark ? styles.countBadgeDark : styles.countBadgeLight]}>
+          <Text style={[styles.countText, { color: tokens.textSecondary }]}>
+            {completed}/{todos.length}
+          </Text>
+        </View>
+        <Reanimated.View style={chevronStyle}>
+          <MaterialCommunityIcons name="chevron-down" size={16} color={tokens.textSecondary} />
+        </Reanimated.View>
+      </Pressable>
+
+      {/* Body — open on plain sight (web QD shows it whenever items exist) */}
+      {open && (
+        <Reanimated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={styles.body}>
+          {todos.map((t, i) => {
+            const style = todoText(t, tokens);
+            // In-progress shows its active form ("Running tests…") — the
+            // z.ai/claude todo convention — falling back to the content.
+            const label = t.status === 'in_progress' && t.activeForm ? t.activeForm : t.content;
+            return (
+              <View key={`${i}-${t.content}`} style={styles.row}>
+                <View style={styles.iconCol}>
+                  <TodoStatusIcon
+                    status={t.status}
+                    messageDone={messageDone}
+                    accent={hero.accent}
+                    muted={tokens.textSecondary}
+                  />
+                </View>
+                <Text
+                  style={[styles.text, { color: style.color }, style.fontWeight ? { fontWeight: style.fontWeight } : null]}
+                >
+                  {label}
+                </Text>
+              </View>
+            );
+          })}
+        </Reanimated.View>
+      )}
     </View>
   );
 }
@@ -93,7 +181,38 @@ const styles = StyleSheet.create({
   card: {
     borderRadius: 12,
     borderWidth: 1,
-    padding: 12,
+    overflow: 'hidden',
+    marginVertical: 2,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  title: {
+    fontSize: 14,
+    fontWeight: '500',
+    lineHeight: 20,
+  },
+  countBadge: {
+    paddingHorizontal: 6,
+    height: 18,
+    borderRadius: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  countBadgeLight: { backgroundColor: 'rgba(0,0,0,0.08)' },
+  countBadgeDark: { backgroundColor: 'rgba(255,255,255,0.12)' },
+  countText: {
+    fontSize: 11,
+    fontWeight: '500',
+  },
+  body: {
+    paddingHorizontal: 12,
+    paddingBottom: 10,
+    paddingTop: 2,
     gap: 10,
   },
   row: {
@@ -101,12 +220,9 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 10,
   },
-  // .checkbox__control — 16×16 rounded-md(6)
-  checkbox: {
-    width: 16,
-    height: 16,
-    borderRadius: 6,
-    marginTop: 2, // optical align with the 14px/20 text line
+  iconCol: {
+    width: 22,
+    height: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -114,6 +230,7 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 14,
     lineHeight: 20,
+    marginTop: 1,
   },
 });
 

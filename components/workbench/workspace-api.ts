@@ -137,19 +137,61 @@ export async function restartWorkspace(chatId: string): Promise<void> {
 
 // ─── §3.5 deploy / §3.6 deployments ───────────────────────────────────────
 
-/** Date-based deploymentId in the Tze() shape: 12-char prefix + checksum + '-d' (R8 §3.5). */
+// Web Tze() charsets (bundle byte ~2,416,922): KA = 23 lowercase letters
+// WITHOUT i/l/o (glyph-collision-free), ALPHANUM = digits + KA.
+const KA = 'abcdefghjkmnpqrstuvwxyz';
+const ALPHANUM = `0123456789${KA}`;
+
+/** Web-parity date-based deploymentId (Tze()): year (from 2025) in base-23
+ *  over KA + zero-padded day-of-year, random chars interleaved over digits
+ *  + KA to fill, parity checksum (charcode-sum % 2 ? '1' : '0'), 12 chars
+ *  total + the '-d' suffix that marks it as a deployment id. */
 export function generateDeploymentId(): string {
   const now = new Date();
   const dayOfYear = Math.floor((now.getTime() - new Date(now.getFullYear(), 0, 0).getTime()) / 86400000);
-  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  // Year (from 2025) in base-23 over KA ('a' = 2025, 'b' = 2026, …).
+  let y = now.getFullYear() - 2025;
+  let yearPart = '';
+  do {
+    yearPart = KA[y % KA.length] + yearPart;
+    y = Math.floor(y / KA.length);
+  } while (y > 0);
+  const datePart = `${yearPart}${String(dayOfYear).padStart(3, '0')}`;
   const rand = (n: number) =>
-    Array.from({ length: n }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
-  const prefix = `${(now.getFullYear() % 36).toString(36)}${dayOfYear.toString(36)}${rand(10)}`.slice(0, 12);
-  const checksum = chars[prefix.length % chars.length];
-  return `${prefix}${checksum}-d`;
+    Array.from({ length: n }, () => ALPHANUM[Math.floor(Math.random() * ALPHANUM.length)]).join('');
+  const core = (datePart + rand(Math.max(0, 11 - datePart.length))).slice(0, 11);
+  const parity = core.split('').reduce((sum, ch) => sum + ch.charCodeAt(0), 0) % 2 ? '1' : '0';
+  return `${core}${parity}-d`;
 }
 
-/** POST /workspaces/deploy — publish the workspace → { deploymentUrl } (R8 §3.5). */
+/** Deployed URL construction — web bundle (publish modal Oze):
+ *  `https://${deploymentId}${hostname === 'chat.z.ai' ? '.space-z.ai' : '.space.chatglm.site'}`.
+ *  The mobile app always talks to chat.z.ai. */
+export function deployedUrlFor(deploymentId: string): string {
+  return `https://${deploymentId}.space-z.ai`;
+}
+
+/** Web F() validation, verbatim semantics (publish dialog):
+ *  starts with a lowercase letter; only [a-z0-9-]; 4–50 chars; whitespace
+ *  is stripped before validating (web z(q) pre-clean). Returns true or the
+ *  web's exact error strings. */
+export function validateDeploymentName(raw: string): string | true {
+  const q = raw.replace(/[\r\n\t\s]/g, '');
+  if (!q || q.length === 0 || !/^[a-z]/.test(q)) {
+    return 'Project name must start with a lowercase letter';
+  }
+  if (!/^[a-z0-9-]+$/.test(q)) {
+    return 'Project name can only contain lowercase letters, numbers, and hyphens';
+  }
+  if (q.length < 4 || q.length > 50) {
+    return 'Project name must be between 4 and 50 characters';
+  }
+  return true;
+}
+
+/** POST /workspaces/deploy — publish the workspace → { deploymentUrl } (R8 §3.5).
+ *  Web parity (LN): failure parses `{detail}` — subdomain conflicts surface
+ *  through it ("Deployment failed: {{error}}"). */
 export async function deployWorkspace(
   chatId: string,
   workspaceId?: string,
@@ -163,9 +205,16 @@ export async function deployWorkspace(
       workspace_id: workspaceId,
     }),
   }, 60000);
-  if (!res.ok) throw new Error(`Deploy failed: HTTP ${res.status}`);
-  const data = (await res.json()) as { deploymentUrl?: string };
-  if (!data.deploymentUrl) throw new Error('Deploy succeeded but no deploymentUrl returned');
+  if (!res.ok) {
+    const detail = (await res.json().catch(() => null)) as { detail?: unknown } | null;
+    const msg = typeof detail?.detail === 'string' && detail.detail ? detail.detail : `Deploy failed: HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  const data = (await res.json()) as { deploymentUrl?: string; detail?: unknown };
+  if (!data.deploymentUrl) {
+    const msg = typeof data.detail === 'string' && data.detail ? data.detail : 'Deployment failed: No URL returned';
+    throw new Error(msg);
+  }
   return data.deploymentUrl;
 }
 

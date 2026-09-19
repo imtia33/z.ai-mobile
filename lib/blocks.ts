@@ -1261,7 +1261,18 @@ export type RenderGroup =
    *  single-call view of the original tool_calls block (results re-paired
    *  by index); rendered as its own "Subagent N" accordion. */
   | { kind: 'delegate'; block: ToolCallsBlock; index: number; subagentSerial: number | null }
+  /** Web parity (bundle tool-block builder): TodoWrite/TodoRead NEVER ride
+   *  the tool accordion — `filter(A.name!=="TodoWrite"&&A.name!=="TodoRead")`
+   *  — each one renders as its own ALWAYS-OPEN plan card at its own message
+   *  position (the user: todo must sit "open on plain sight", not inside a
+   *  collapsible). Original block + callIndex so results pair by index. */
+  | { kind: 'todo'; block: ToolCallsBlock; callIndex: number; index: number }
   | { kind: 'other'; block: ContentBlock; index: number };
+
+/** Web parity: these two tools are plan cards, never accordion rows. */
+export function isTodoToolName(name: string): boolean {
+  return name === 'TodoWrite' || name === 'TodoRead';
+}
 
 /** Shallow single-call view of a tool_calls block: content trimmed to one
  *  call and results[] re-paired BY INDEX (bundle p4: `const O = i().results
@@ -1305,10 +1316,15 @@ export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
       return;
     }
     // Round 38-c: a tool_calls block is split PER CALL — delegate calls are
-    // pulled OUT of the run and become their own subagent groups; the
-    // remaining calls stay merged in the chain, order preserved (multi-call
-    // blocks are sliced per contiguous normal stretch).
-    if (isToolCallsBlock(b) && Array.isArray(b.content) && b.content.some((c) => isDelegateCall(c?.function?.name ?? '', parseArgs(c)))) {
+    // pulled OUT of the run and become their own subagent groups; TodoWrite/
+    // TodoRead calls are pulled OUT as their own always-open plan cards (web
+    // parity — the plan must never hide inside a collapsible); the remaining
+    // calls stay merged in the chain, order preserved (multi-call blocks are
+    // sliced per contiguous normal stretch).
+    if (isToolCallsBlock(b) && Array.isArray(b.content) && b.content.some((c) => {
+      const name = c?.function?.name ?? '';
+      return isDelegateCall(name, parseArgs(c)) || isTodoToolName(name);
+    })) {
       let pending: number[] = [];
       const pushPending = () => {
         if (pending.length === 0) return;
@@ -1319,10 +1335,15 @@ export function groupChainSegments(blocks: ContentBlock[]): RenderGroup[] {
         pending = [];
       };
       b.content.forEach((call, ci) => {
-        if (isDelegateCall(call?.function?.name ?? '', parseArgs(call))) {
+        const name = call?.function?.name ?? '';
+        if (isDelegateCall(name, parseArgs(call))) {
           pushPending();
           flushRun();
           out.push({ kind: 'delegate', block: singleCallBlock(b, ci), index: i, subagentSerial: null });
+        } else if (isTodoToolName(name)) {
+          pushPending();
+          flushRun();
+          out.push({ kind: 'todo', block: b, callIndex: ci, index: i });
         } else {
           pending.push(ci);
         }

@@ -15,8 +15,11 @@
  *     chat-history drawer's footer now (DrawerUserBar).
  */
 import React from 'react';
-import { View, Text, Pressable, useColorScheme } from 'react-native';
+import { View, Text, useColorScheme } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import { PressableFeedback } from 'heroui-native';
+import { pressScaleIcon } from '@/lib/motion';
+import { hapticLight } from '@/lib/haptics';
 
 interface Props {
   title: string;
@@ -50,14 +53,20 @@ export function ChatHeader({
         backgroundColor: isDark ? '#0a0a0c' : '#fff',
       }}
     >
-      {/* Menu button */}
-      <Pressable
-        onPress={onMenuPress}
+      {/* Menu button — Apple-style press-scale (compact icon button) */}
+      <PressableFeedback
+        onPress={() => {
+          hapticLight();
+          onMenuPress();
+        }}
         hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
+        animation={pressScaleIcon}
         style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
+        accessibilityRole="button"
+        accessibilityLabel="Chat history"
       >
         <Icon name="menu" size={24} color={textColor} />
-      </Pressable>
+      </PressableFeedback>
 
       {/* Title */}
       <Text
@@ -71,14 +80,19 @@ export function ChatHeader({
           the history drawer footer, round 10) */}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         {showWorkspace && (
-          <Pressable
-            onPress={onWorkspacePress}
+          <PressableFeedback
+            onPress={() => {
+              hapticLight();
+              onWorkspacePress();
+            }}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            animation={pressScaleIcon}
             style={{
               width: 36, height: 36, borderRadius: 10,
               backgroundColor: workspaceActive ? '#0d9fff' : surfaceColor,
               alignItems: 'center', justifyContent: 'center',
             }}
+            accessibilityRole="button"
             accessibilityLabel="Workspace"
           >
             <Text
@@ -90,7 +104,7 @@ export function ChatHeader({
             >
               {'</>'}
             </Text>
-          </Pressable>
+          </PressableFeedback>
         )}
       </View>
     </View>

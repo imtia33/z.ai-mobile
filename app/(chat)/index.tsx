@@ -32,6 +32,8 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 import { useRouter } from 'expo-router';
+import Reanimated, { FadeInDown, Easing } from 'react-native-reanimated';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { Shimmer } from '@/components/chat/markdown/ThinkingPanel';
 
@@ -1883,13 +1885,32 @@ export default function ChatScreen() {
             flash, the wait is explicit. */
         <ChatLoadingSkeleton />
       ) : messages.length === 0 ? (
+        /* Premium empty-state hero (Apple-style): soft accent halo + greeting
+           that settles in with one gentle spring — no chrome, pure focus. */
         <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40, paddingBottom: 24 }}>
-          <Text style={{ fontSize: 22, fontWeight: '700', color: isDark ? '#f5f5f7' : '#0a0a0c', textAlign: 'center', marginBottom: 8 }}>
-            How can I help you today?
-          </Text>
-          <Text style={{ fontSize: 14, color: isDark ? '#9aa' : '#666', textAlign: 'center' }}>
-            Using {selectedModelName} · {isAgentMode ? 'Agent mode' : 'Chat mode'}
-          </Text>
+          <Reanimated.View entering={FadeInDown.duration(450).easing(Easing.out(Easing.cubic))} style={{ alignItems: 'center' }}>
+            <View
+              style={{
+                width: 64,
+                height: 64,
+                borderRadius: 20,
+                alignItems: 'center',
+                justifyContent: 'center',
+                marginBottom: 20,
+                backgroundColor: isDark ? 'rgba(13,159,255,0.13)' : 'rgba(13,159,255,0.10)',
+                borderWidth: 1,
+                borderColor: isDark ? 'rgba(13,159,255,0.22)' : 'rgba(13,159,255,0.18)',
+              }}
+            >
+              <Icon name="sparkles" size={30} color="#0d9fff" />
+            </View>
+            <Text style={{ fontSize: 24, fontWeight: '700', letterSpacing: -0.4, color: isDark ? '#f5f5f7' : '#0a0a0c', textAlign: 'center', marginBottom: 8 }}>
+              How can I help you today?
+            </Text>
+            <Text style={{ fontSize: 14, lineHeight: 20, color: isDark ? '#9aa0a8' : '#667085', textAlign: 'center' }}>
+              Using {selectedModelName} · {isAgentMode ? 'Agent mode' : 'Chat mode'}
+            </Text>
+          </Reanimated.View>
         </View>
       ) : (
         /* Task 29-c (open-freeze): tune the virtualization burst. Defaults
