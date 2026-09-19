@@ -33,7 +33,6 @@ import Svg, { Circle, Path } from 'react-native-svg';
 
 import { getAmplifyTokens, getHeroV3Tokens, type AmplifyTokens } from '../markdown/amplifyTokens';
 import type { TodoItem } from '@/lib/blocks';
-import { hapticLight } from '@/lib/haptics';
 
 // Web BY verbatim colors (hardcoded on the web for both themes).
 const CHECK_FILL = '#F9F5FF';
@@ -123,10 +122,7 @@ function TodoListCardImpl({ todos, messageDone = true }: { todos: TodoItem[]; me
         accessibilityRole="button"
         accessibilityState={{ expanded: open }}
         accessibilityLabel={`Plan, ${completed} of ${todos.length} done`}
-        onPress={() => {
-          hapticLight();
-          setOpen((v) => !v);
-        }}
+        onPress={() => setOpen((v) => !v)}
         style={({ pressed }) => [styles.header, pressed && { opacity: 0.85 }]}
       >
         {allDone ? (

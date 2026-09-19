@@ -27,7 +27,6 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { PressableFeedback } from 'heroui-native';
 import { pressScaleIcon } from '@/lib/motion';
-import { hapticLight } from '@/lib/haptics';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { WorkbenchSlider } from '@/components/workbench/WorkbenchSlider';
 import type { WorkbenchView } from '@/components/workbench/workspace-store';
@@ -253,10 +252,7 @@ export default function WorkbenchScreen() {
       {/* ═══ THE one bar (user directive): back | slider | version | path | publish ═══ */}
       <View style={styles.header}>
         <PressableFeedback
-          onPress={() => {
-            hapticLight();
-            router.back();
-          }}
+          onPress={() => router.back()}
           hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
           animation={pressScaleIcon}
           style={styles.headerBtn}

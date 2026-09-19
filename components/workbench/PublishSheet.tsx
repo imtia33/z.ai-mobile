@@ -40,7 +40,6 @@ import {
 } from './workspace-api';
 import { getClipboard } from '@/lib/native-caps';
 import { showToast, showErrorToast } from '@/lib/toast';
-import { hapticLight, hapticSuccess } from '@/lib/haptics';
 
 /** Imperative handle — the workbench only needs present/close/dismiss. */
 export type PublishSheetRef = Pick<BottomSheetMethods, 'present' | 'close' | 'dismiss'>;
@@ -127,7 +126,6 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
       .then((url) => {
         setDeployedUrl(url);
         setPhase('success');
-        hapticSuccess(); // Apple-style success tick on deploy
         showToast({
           variant: 'success',
           label: isUpdate ? 'URL saved successfully!' : 'Published',
@@ -268,10 +266,7 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
             </Text>
 
             <Pressable
-              onPress={() => {
-                hapticLight();
-                handlePublish();
-              }}
+              onPress={handlePublish}
               disabled={busy || loadingPrefill}
               style={({ pressed }) => [
                 styles.publishBtn,

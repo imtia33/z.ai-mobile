@@ -19,7 +19,6 @@ import { View, Text, useColorScheme } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { PressableFeedback } from 'heroui-native';
 import { pressScaleIcon } from '@/lib/motion';
-import { hapticLight } from '@/lib/haptics';
 
 interface Props {
   title: string;
@@ -55,10 +54,7 @@ export function ChatHeader({
     >
       {/* Menu button — Apple-style press-scale (compact icon button) */}
       <PressableFeedback
-        onPress={() => {
-          hapticLight();
-          onMenuPress();
-        }}
+        onPress={onMenuPress}
         hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
         animation={pressScaleIcon}
         style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
@@ -81,10 +77,7 @@ export function ChatHeader({
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         {showWorkspace && (
           <PressableFeedback
-            onPress={() => {
-              hapticLight();
-              onWorkspacePress();
-            }}
+            onPress={onWorkspacePress}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             animation={pressScaleIcon}
             style={{
