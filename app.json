@@ -50,7 +50,34 @@
             "newArchEnabled": true
           }
         }
-      ]
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#2D2D2D"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow Zai to take photos for chat attachments"
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "savePhotosPermission": "Allow Zai to save generated images and videos to your gallery"
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow Zai to record audio for voice input"
+        }
+      ],
+      "expo-video",
+      "expo-sharing",
+      "expo-sqlite"
     ],
     "experiments": {
       "typedRoutes": true,
