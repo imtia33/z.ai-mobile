@@ -1,6 +1,7 @@
 // Learn more https://docs.expo.io/guides/customizing-metro
 const { getDefaultConfig } = require('expo/metro-config');
 const { withUniwindConfig } = require('uniwind/metro');
+const { getBundleModeMetroConfig } = require('react-native-worklets/bundleMode');
 
 /** @type {import('expo/metro-config').MetroConfig} */
 const config = getDefaultConfig(__dirname);
@@ -19,9 +20,21 @@ config.resolver.blockList = [
   /node_modules[\/\\]@[^\/\\]+[\/\\][^\/\\]+[\/\\](ios|android|apple|macos|prebuilds)[\/\\]/,
 ];
 
+// react-native-worklets Bundle Mode (required by react-native-streamdown):
+// 1) watch the generated .worklets output dir (official streamdown setup step),
+// 2) bundle-mode-aware resolver that preserves the blockList resolveRequest
+//    above. The metro/metro-runtime patches (patches/, applied via
+//    patch-package postinstall) fix "Failed to get the SHA-1" for freshly
+//    generated worklet modules + Fast Refresh on worklet runtimes — per
+//    docs.swmansion.com/react-native-worklets/docs/bundleMode/setup.
+config.watchFolders.push(
+  require('path').resolve(__dirname, 'node_modules/react-native-worklets/.worklets'),
+);
+const bundleModeConfig = getBundleModeMetroConfig(config);
+
 // Uniwind (Tailwind CSS 4 for React Native) — must be the outermost wrapper.
 // Per https://docs.uniwind.dev/quickstart
-module.exports = withUniwindConfig(config, {
+module.exports = withUniwindConfig(bundleModeConfig, {
   // global.css is at the project root
   cssEntryFile: './global.css',
   // auto-generated typings — placed at root so tsconfig picks it up
