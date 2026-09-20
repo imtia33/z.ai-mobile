@@ -17,7 +17,7 @@
  *     ┌──────────────────────────────────────────────┐
  *     │ ▾ Thinking…            (ThinkingPanel)       │ ← collapsible, shimmer
  *     │ [icon] status row      (StatusHistoryGroup)  │ ← ToolInvocation style
- *     │ <markdown body>        (MarkdownRenderer)    │ ← Amplify scss typography
+ *     │ <markdown body>        (NativeMarkdown)      │ ← Amplify scss typography
  *     │ [!] error card                               │ ← ChatAlert form
  *     │ [favicon] source chip  (link chips)          │ ← citations
  *     └──────────────────────────────────────────────┘
@@ -61,7 +61,6 @@ import {
   parseLegacySegments,
   type ToolCallsBlock,
 } from '@/lib/blocks';
-import { MarkdownRenderer } from './markdown/MarkdownRenderer';
 import { NativeMarkdown } from './markdown/NativeMarkdown';
 import { ThinkingPanel, Shimmer } from './markdown/ThinkingPanel';
 import { StatusHistoryGroup } from './markdown/StatusChips';
@@ -211,10 +210,12 @@ function SourceChip({ source, tokens, styles }: { source: MessageSource; tokens:
 /** PERF: answer markdown renders through the NATIVE Fabric pipeline
  *  (NativeMarkdown → StreamdownText: remend on a worklet runtime + md4c C
  *  parser + native TextKit views — no JS view-tree construction, no WebView
- *  for math/tables/code). Flip to false to fall back to the JS pipeline
- *  (MarkdownRenderer) if the device's dev build lacks the enriched-markdown
- *  native module (needs a dev-build rebuild containing it). */
-const USE_NATIVE_MARKDOWN = true;
+ *  for math/tables/code). NO JS fallback (user: "remove the fallback else
+ *  we would not know what we are using js or native thread") — if the
+ *  device's dev build predates the enriched-markdown native module the
+ *  render fails LOUDLY (redbox naming the missing Fabric component); the
+ *  fix is a dev-build rebuild containing the module, never a silent JS
+ *  detour. */
 
 /** Renders a markdown string as ordered segments: plain md chunks between
  *  legacy <glm_block> / <details type="reasoning"> tokens (web marked
@@ -237,11 +238,7 @@ function TextSegments({
     <>
       {segments.map((seg, i) => {
         if (seg.kind === 'md' && seg.text) {
-          return USE_NATIVE_MARKDOWN ? (
-            <NativeMarkdown key={`md-${i}`} content={seg.text} streaming={isStreaming} />
-          ) : (
-            <MarkdownRenderer key={`md-${i}`} content={seg.text} streaming={isStreaming} variant="answer" />
-          );
+          return <NativeMarkdown key={`md-${i}`} content={seg.text} streaming={isStreaming} />;
         }
         if (seg.kind === 'reasoning' && seg.text) {
           return (

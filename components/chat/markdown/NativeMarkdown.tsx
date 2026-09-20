@@ -21,6 +21,13 @@
  * blockMargin 2, HEADING_SCALE_THOUGHT) mapped onto native MarkdownStyle
  * fields with the same documented native-API divergences as the answer map.
  *
+ * NO JS fallback (user directive: "remove the fallback else we would not
+ * know what we are using js or native thread"): there is no error boundary
+ * and no JS-renderer detour. If a device's dev build predates the
+ * enriched-markdown native module, the render fails LOUDLY (redbox naming
+ * the missing Fabric component) — the fix is rebuilding the dev build, so
+ * what you see on screen is always the thread that actually rendered it.
+ *
  * Splitting: mermaid/chart fenced blocks are extracted BEFORE the native
  * renderer (md4c has no diagram/Chart.js support) and keep rendering through
  * the deferred RichContentWebView — same behavior as the legacy pipeline's
@@ -35,14 +42,13 @@
  * h6 loses uppercase/letter-spacing (no such style fields); strong uses the
  * 'bold' step (no 600).
  */
-import { memo, useCallback, useMemo, Component, type ReactNode } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { Linking, useColorScheme, View } from 'react-native';
 import { StreamdownText } from 'react-native-streamdown';
 import type { MarkdownStyle } from 'react-native-enriched-markdown';
 
 import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/tokens';
 import { RichContentWebView } from './RichContentWebView';
-import { MarkdownRenderer } from './MarkdownRenderer';
 
 // ─── Rich-fence splitting (mermaid / chart keep the WebView pipeline) ────
 
@@ -341,56 +347,6 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
   };
 }
 
-// ─── Native capability boundary ────────────────────────────────────────
-
-interface BoundaryProps {
-  content: string;
-  streaming?: boolean;
-  variant: 'answer' | 'thought';
-  children: ReactNode;
-}
-
-/** Device-capability guard: a dev build compiled BEFORE
- *  react-native-enriched-markdown was added to package.json has no
- *  EnrichedMarkdown Fabric component registered. Rendering StreamdownText
- *  on such a binary throws during the Fabric commit in dev — surfacing as
- *  RangeError/crash instead of a styled render. This boundary catches the
- *  JS-side throw ONCE, logs it, and permanently (per instance) falls back
- *  to the proven JS pipeline (MarkdownRenderer) for this surface. The real
- *  fix is rebuilding the dev build containing the native module — after
- *  which the boundary never trips and native rendering engages.
- */
-class NativeMarkdownBoundary extends Component<BoundaryProps, { failed: boolean }> {
-  state = { failed: false };
-
-  static getDerivedStateFromError() {
-    return { failed: true };
-  }
-
-  componentDidCatch(error: Error) {
-    // Log once per instance — visible in Metro/device logs for diagnosis.
-    console.error(
-      '[NativeMarkdown] native pipeline failed on this device — falling back to JS renderer.',
-      error?.name,
-      error?.message,
-    );
-  }
-
-  render() {
-    if (this.state.failed) {
-      const { content, streaming, variant } = this.props;
-      return (
-        <MarkdownRenderer
-          content={content}
-          streaming={streaming}
-          variant={variant === 'thought' ? 'thought' : 'answer'}
-        />
-      );
-    }
-    return this.props.children;
-  }
-}
-
 function NativeMarkdownImpl({
   content,
   streaming,
@@ -414,32 +370,30 @@ function NativeMarkdownImpl({
   }, []);
 
   return (
-    <NativeMarkdownBoundary content={content} streaming={streaming} variant={variant}>
-      <View>
-        {segments.map((seg, i) =>
-          seg.kind === 'rich' ? (
-            <RichContentWebView
-              key={`rich-${i}`}
-              kind={seg.rich}
-              source={seg.source}
-              isDark={scheme === 'dark'}
-              textColor={c.elements.textPrimary}
-              mutedColor={c.muted}
-            />
-          ) : (
-            <StreamdownText
-              key={`md-${i}`}
-              markdown={seg.text}
-              flavor="github"
-              streamingAnimation={streaming ?? false}
-              selectable
-              markdownStyle={mdStyle}
-              onLinkPress={handleLinkPress}
-            />
-          ),
-        )}
-      </View>
-    </NativeMarkdownBoundary>
+    <View>
+      {segments.map((seg, i) =>
+        seg.kind === 'rich' ? (
+          <RichContentWebView
+            key={`rich-${i}`}
+            kind={seg.rich}
+            source={seg.source}
+            isDark={scheme === 'dark'}
+            textColor={c.elements.textPrimary}
+            mutedColor={c.muted}
+          />
+        ) : (
+          <StreamdownText
+            key={`md-${i}`}
+            markdown={seg.text}
+            flavor="github"
+            streamingAnimation={streaming ?? false}
+            selectable
+            markdownStyle={mdStyle}
+            onLinkPress={handleLinkPress}
+          />
+        ),
+      )}
+    </View>
   );
 }
 
