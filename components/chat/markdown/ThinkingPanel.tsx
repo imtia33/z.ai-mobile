@@ -55,7 +55,6 @@
 import React, { memo, useEffect, useMemo, useState } from 'react';
 import {
   Animated,
-  InteractionManager,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -73,7 +72,7 @@ import Reanimated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import { MarkdownRenderer, prewarmMarkdownPipeline } from './MarkdownRenderer';
+import { NativeMarkdown } from './NativeMarkdown';
 
 import { theme, resolveScheme } from '@/constants/tokens';
 
@@ -182,20 +181,13 @@ function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'rea
     return typeof content === 'string' && content ? [content] : [];
   }, [steps, content]);
 
-  // FLASH-OPEN prewarm (Task 32: "when I open a thought block I need to
-  // wait like 2-3 seconds — make it like flash"): while the panel is
-  // collapsed, every content flush runs remend+parse in the BACKGROUND
-  // (after interactions settle) so the module parse cache already holds the
-  // current content when the user taps. The open then mounts parsed blocks
-  // directly — no parse, no remend, just element creation.
-  useEffect(() => {
-    if (isOpen || stepList.length === 0) return;
-    const joined = stepList.join('\n\n');
-    const handle = InteractionManager.runAfterInteractions(() => {
-      prewarmMarkdownPipeline(joined, isStreaming);
-    });
-    return () => handle.cancel();
-  }, [stepList, isStreaming, isOpen]);
+  // FLASH-OPEN (Task 32 → native): while collapsed NOTHING renders (user
+  // directive — no render cost while streaming), so there is no JS parse
+  // cache to prewarm anymore. The steps now render through the NATIVE
+  // pipeline (NativeMarkdown variant="thought"): remend repairs on the
+  // worklets runtime and md4c parses in C on mount — the 2-3s tap-open
+  // freeze the old prewarm existed for was the JS-thread parse, which no
+  // longer runs on the JS thread at all.
 
   // CRASH-SAFE rotation: withTiming runs INSIDE useDerivedValue (numeric
   // target); the style worklet reads the numeric .value and only THEN
@@ -257,9 +249,9 @@ function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'rea
                     <View style={[styles.rail, { backgroundColor: `${c.foreground}1F` }]} />
                   </View>
                   {/* step body — web blockquote text-sm leading-6 black/40|white/40
-                      via MarkdownRenderer variant="thought" */}
+                      via NATIVE renderer (StreamdownText thought variant) */}
                   <View style={styles.stepBody}>
-                    <MarkdownRenderer content={step} streaming={isStreaming} variant="thought" />
+                    <NativeMarkdown content={step} streaming={isStreaming} variant="thought" />
                   </View>
                 </View>
               ))}

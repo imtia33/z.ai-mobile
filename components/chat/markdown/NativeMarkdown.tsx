@@ -13,10 +13,13 @@
  *   remend → same streaming-repair lib the web Streamdown uses (the app's
  *   legacy JS pipeline already ran it on the JS thread — this moves it OFF)
  *
- * Scope: ANSWER bodies only (TextSegments md chunks). Thinking panels,
- * subagent reasoning and status chips keep the JS MarkdownRenderer (variant
- * thought/reasoning — small, collapsible surfaces); flip back per segment by
- * restoring the MarkdownRenderer branch in ChatMessageBubble.
+ * Scope: ANSWER bodies AND the thinking chain (variant="thought" — the
+ * ThinkingPanel steps now render through the same native pipeline; user
+ * directive: "thinking block why is it not native yet?"). Status chips and
+ * tiny inline surfaces keep the JS MarkdownRenderer. The thought variant
+ * mirrors MarkdownRenderer's thought values (14/24 base, foreground66 muted,
+ * blockMargin 2, HEADING_SCALE_THOUGHT) mapped onto native MarkdownStyle
+ * fields with the same documented native-API divergences as the answer map.
  *
  * Splitting: mermaid/chart fenced blocks are extracted BEFORE the native
  * renderer (md4c has no diagram/Chart.js support) and keep rendering through
@@ -126,7 +129,112 @@ const CODE_BLOCK_LEAVES = {
   },
 } as const;
 
-function buildMarkdownStyle(c: ColorPalette): MarkdownStyle {
+// ─── Thought variant (MarkdownRenderer thought values → native map) ──────
+
+const HEADING_SCALE_THOUGHT = [18, 17, 15, 14, 13, 12]; // MarkdownRenderer.tsx parity
+const THOUGHT_TOP = 12; // :is(h1..h6) margin-block-start (thought)
+
+function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): MarkdownStyle {
+  if (variant === 'thought') {
+    // z.ai web thinking-chain step (thoughtblockidea.txt): blockquote
+    // text-sm(14) leading-6(24) text-black/40 dark:text-white/40 → 40% ink.
+    const muted = `${c.foreground}66`;
+    const heading = (level: number) => ({
+      fontSize: HEADING_SCALE_THOUGHT[level - 1],
+      lineHeight: Math.round(HEADING_SCALE_THOUGHT[level - 1] * 1.3),
+      fontWeight: '600',
+      color: muted,
+      marginTop: level === 1 ? 0 : THOUGHT_TOP,
+      marginBottom: 2,
+    });
+    return {
+      paragraph: {
+        fontSize: 14,
+        lineHeight: 24,
+        color: muted,
+        marginTop: 0,
+        marginBottom: 2,
+      },
+      h1: heading(1),
+      h2: heading(2),
+      h3: heading(3),
+      h4: heading(4),
+      h5: heading(5),
+      h6: heading(6),
+      // Native blockquote = full-box border only → transparent borderless
+      // (the chain rail already supplies the visual indent).
+      blockquote: {
+        fontSize: 14,
+        lineHeight: 24,
+        color: muted,
+        borderWidth: 0,
+        padding: 0,
+        marginBottom: 2,
+      },
+      list: {
+        fontSize: 14,
+        lineHeight: 24,
+        color: muted,
+        bulletColor: muted,
+        markerColor: muted,
+        markerMinWidth: 18,
+        marginLeft: 22, // thought ul padding-left 1.5em
+        itemSpacing: 4,
+      },
+      code: {
+        fontFamily: fonts.mono,
+        fontSize: 12,
+        color: c.elements.messagesInlineCodeText,
+        backgroundColor: c.elements.messagesInlineCodeBackground,
+      },
+      codeBlock: {
+        fontSize: 12,
+        color: CODE_BLOCK_LEAVES.fg,
+        backgroundColor: CODE_BLOCK_LEAVES.bg,
+        borderColor: CODE_BLOCK_LEAVES.border,
+        borderWidth: 1,
+        borderRadius: 8,
+        padding: 10,
+        marginBottom: 2,
+        syntaxColors: { ...CODE_BLOCK_LEAVES.syntax },
+      },
+      link: {
+        color: c.elements.messagesLinkColor,
+        underline: false,
+      },
+      strong: { color: muted },
+      table: {
+        fontSize: 12,
+        color: muted,
+        headerFontFamily: fonts.sans,
+        headerBackgroundColor: c.elements.bgDepth2,
+        headerTextColor: c.muted,
+        borderColor: c.border,
+        borderWidth: 1,
+        borderRadius: 8,
+        cellPaddingHorizontal: 8,
+        cellPaddingVertical: 5,
+        marginBottom: 2,
+      },
+      taskList: {
+        checkedColor: c.successSoft,
+        checkmarkColor: c.success,
+        borderColor: c.border,
+        checkedTextColor: muted,
+        checkedStrikethrough: false,
+      },
+      math: {
+        fontSize: 14,
+        color: muted,
+        textAlign: 'center',
+        marginTop: 4,
+        marginBottom: 2,
+      },
+      inlineMath: { color: muted },
+      thematicBreak: { color: c.border, height: 1, marginTop: 12, marginBottom: 12 },
+    };
+  }
+
   const heading = (level: number) => ({
     fontSize: HEADING_SCALE_ANSWER[level - 1],
     lineHeight: Math.round(HEADING_SCALE_ANSWER[level - 1] * 1.3),
@@ -234,12 +342,20 @@ function buildMarkdownStyle(c: ColorPalette): MarkdownStyle {
 
 // ─── Component ───────────────────────────────────────────────────────────
 
-function NativeMarkdownImpl({ content, streaming }: { content: string; streaming?: boolean }) {
+function NativeMarkdownImpl({
+  content,
+  streaming,
+  variant = 'answer',
+}: {
+  content: string;
+  streaming?: boolean;
+  variant?: 'answer' | 'thought';
+}) {
   const colorScheme = useColorScheme();
   const scheme = resolveScheme(colorScheme);
   const c = theme(scheme);
 
-  const mdStyle = useMemo(() => buildMarkdownStyle(c), [c]);
+  const mdStyle = useMemo(() => buildMarkdownStyle(c, variant), [c, variant]);
   const segments = useMemo(() => splitRichFences(content), [content]);
 
   const handleLinkPress = useCallback(({ url }: { url: string }) => {
@@ -276,4 +392,10 @@ function NativeMarkdownImpl({ content, streaming }: { content: string; streaming
   );
 }
 
-export const NativeMarkdown = memo(NativeMarkdownImpl);
+export const NativeMarkdown = memo(
+  NativeMarkdownImpl,
+  (a, b) =>
+    // content grows per flush; everything else stays referentially stable —
+    // completed rows never re-render (same contract as MarkdownRenderer).
+    a.content === b.content && a.streaming === b.streaming && a.variant === b.variant,
+);
