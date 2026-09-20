@@ -35,13 +35,14 @@
  * h6 loses uppercase/letter-spacing (no such style fields); strong uses the
  * 'bold' step (no 600).
  */
-import { memo, useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo, Component, type ReactNode } from 'react';
 import { Linking, useColorScheme, View } from 'react-native';
 import { StreamdownText } from 'react-native-streamdown';
 import type { MarkdownStyle } from 'react-native-enriched-markdown';
 
 import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/tokens';
 import { RichContentWebView } from './RichContentWebView';
+import { MarkdownRenderer } from './MarkdownRenderer';
 
 // ─── Rich-fence splitting (mermaid / chart keep the WebView pipeline) ────
 
@@ -340,7 +341,55 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
   };
 }
 
-// ─── Component ───────────────────────────────────────────────────────────
+// ─── Native capability boundary ────────────────────────────────────────
+
+interface BoundaryProps {
+  content: string;
+  streaming?: boolean;
+  variant: 'answer' | 'thought';
+  children: ReactNode;
+}
+
+/** Device-capability guard: a dev build compiled BEFORE
+ *  react-native-enriched-markdown was added to package.json has no
+ *  EnrichedMarkdown Fabric component registered. Rendering StreamdownText
+ *  on such a binary throws during the Fabric commit in dev — surfacing as
+ *  RangeError/crash instead of a styled render. This boundary catches the
+ *  JS-side throw ONCE, logs it, and permanently (per instance) falls back
+ *  to the proven JS pipeline (MarkdownRenderer) for this surface. The real
+ *  fix is rebuilding the dev build containing the native module — after
+ *  which the boundary never trips and native rendering engages.
+ */
+class NativeMarkdownBoundary extends Component<BoundaryProps, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error) {
+    // Log once per instance — visible in Metro/device logs for diagnosis.
+    console.error(
+      '[NativeMarkdown] native pipeline failed on this device — falling back to JS renderer.',
+      error?.name,
+      error?.message,
+    );
+  }
+
+  render() {
+    if (this.state.failed) {
+      const { content, streaming, variant } = this.props;
+      return (
+        <MarkdownRenderer
+          content={content}
+          streaming={streaming}
+          variant={variant === 'thought' ? 'thought' : 'answer'}
+        />
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function NativeMarkdownImpl({
   content,
@@ -365,30 +414,32 @@ function NativeMarkdownImpl({
   }, []);
 
   return (
-    <View>
-      {segments.map((seg, i) =>
-        seg.kind === 'rich' ? (
-          <RichContentWebView
-            key={`rich-${i}`}
-            kind={seg.rich}
-            source={seg.source}
-            isDark={scheme === 'dark'}
-            textColor={c.elements.textPrimary}
-            mutedColor={c.muted}
-          />
-        ) : (
-          <StreamdownText
-            key={`md-${i}`}
-            markdown={seg.text}
-            flavor="github"
-            streamingAnimation={streaming ?? false}
-            selectable
-            markdownStyle={mdStyle}
-            onLinkPress={handleLinkPress}
-          />
-        ),
-      )}
-    </View>
+    <NativeMarkdownBoundary content={content} streaming={streaming} variant={variant}>
+      <View>
+        {segments.map((seg, i) =>
+          seg.kind === 'rich' ? (
+            <RichContentWebView
+              key={`rich-${i}`}
+              kind={seg.rich}
+              source={seg.source}
+              isDark={scheme === 'dark'}
+              textColor={c.elements.textPrimary}
+              mutedColor={c.muted}
+            />
+          ) : (
+            <StreamdownText
+              key={`md-${i}`}
+              markdown={seg.text}
+              flavor="github"
+              streamingAnimation={streaming ?? false}
+              selectable
+              markdownStyle={mdStyle}
+              onLinkPress={handleLinkPress}
+            />
+          ),
+        )}
+      </View>
+    </NativeMarkdownBoundary>
   );
 }
 
