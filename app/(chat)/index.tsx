@@ -115,6 +115,10 @@ function RowMountReporter({
   }, [id, onMounted]);
   return <>{children}</>;
 }
+// Render-performance round: memo the reporter — renderMessage re-creates the
+// element tree per stream flush (renderItem identity churn), and without
+// memo every mounted row re-ran this component's render on every flush.
+const RowMountReporterMemo = React.memo(RowMountReporter);
 
 /** Coalesced stream-flush interval (ms) — the render cadence for streamed
  *  markdown. 280ms ≈ 3.5 renders/s: well under perception lag, and 10-50×
@@ -144,6 +148,36 @@ const MAX_ATTACH_RETRIES = 12;
  */
 const STREAM_FIRST_BYTE_TIMEOUT_MS = 120_000;
 const STREAM_IDLE_TIMEOUT_MS = 75_000;
+/** Busy auto-retry (user spec): "after getting one model busy, it will wait
+ *  for 7 seconds and resend the message again and again. But if it hits the
+ *  1 hour wait error then the retry mechanism should stop." */
+const BUSY_RETRY_DELAY_MS = 7_000;
+
+/**
+ * Classify a send failure for the busy auto-retry.
+ *   'busy'     → model-busy class (MODEL_CONCURRENCY_LIMIT — the web's own
+ *                "Model is busy" copy —, HTTP 429 rate limit, or a busy/
+ *                capacity text without a machine code): transient, retry in
+ *                BUSY_RETRY_DELAY_MS, forever.
+ *   'terminal' → the 1-hour-wait family (FREE_AGENT_MODE_COOLDOWN,
+ *                FEATURE_QUOTA_EXCEEDED, CODING_PLAN_USAGE_LIMIT, or any
+ *                "wait an hour" phrasing): STOP the retry mechanism — roll
+ *                the turn back and hand the input to the composer.
+ *   null       → not a retry-class failure at all (plain error path).
+ */
+function classifyBusyRetry(kind: LimitKind | null, code: string, message: string): 'busy' | 'terminal' | null {
+  const text = `${code ?? ''} ${message ?? ''}`;
+  // 1-hour wait → the retry mechanism stops (user spec). Matches before the
+  // busy checks: "you will be able to retry in 1 hour" is NOT a 7s-retryable
+  // busy even if the word "retry" appears.
+  if (/(?:wait|retry|try again|come back)[^.]{0,40}(?:1\s*hour|an\s*hour|one\s*hour)|1\s*hour[^.]{0,20}wait|一小时|个小时/i.test(text)) {
+    return 'terminal';
+  }
+  if (kind === 'quota') return 'terminal'; // FEATURE_QUOTA_EXCEEDED / CODING_PLAN_USAGE_LIMIT / FREE_AGENT_MODE_COOLDOWN — the usage-limit family whose reset is the hourly window
+  if (kind === 'concurrency' || kind === 'rate') return 'busy'; // MODEL_CONCURRENCY_LIMIT ("Model is busy"), USER/SYSTEM/LONG_TERM concurrency, HTTP 429
+  if (/model[^.]{0,30}busy|busy[^.]{0,20}(?:model|capacity)|at (?:full )?capacity|服务器繁忙|模型繁忙/i.test(text)) return 'busy';
+  return null;
+}
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -272,6 +306,35 @@ export default function ChatScreen() {
     }
   }, []);
   useEffect(() => () => clearQuietCloseTimer(), [clearQuietCloseTimer]);
+  // ── Busy auto-retry (user spec) ──────────────────────────────────────────
+  // A model-busy rejection resends the SAME turn 7 s later, again and again,
+  // until the model frees up or a 1-hour-wait failure stops the mechanism.
+  // The pending retry holds the turn "ongoing" (isStreaming stays true, the
+  // user bubble stays mounted) so the 100%-detection invariant holds: sends
+  // into a retrying chat are guard-blocked, and the stop button cancels.
+  const busyRetryRef = useRef<{ timer: ReturnType<typeof setTimeout>; chatId: string; assistantId: string } | null>(null);
+  const busyRetryAttemptRef = useRef(0);
+  // TDZ-safe indirection: scheduleBusyRetry is declared BEFORE parkTurn-
+  // ForCaptcha / runStream in the component body (same problem the captcha
+  // machinery solves with retryParkedTurnRef) — both are published below
+  // their definitions. Null only during the first render pass; a busy
+  // failure can never fire that early.
+  const parkTurnForCaptchaRef = useRef<((spec: TurnSpec) => void) | null>(null);
+  const runStreamRef = useRef<((
+    spec: TurnSpec,
+    controller: AbortController,
+    captchaVerifyParam?: string | Record<string, unknown>,
+  ) => Promise<void>) | null>(null);
+  /** Cancel a pending busy retry AND reset its attempt counter (stop, chat
+   *  switch, identity change, terminal failure, unmount). */
+  const clearBusyRetry = useCallback(() => {
+    if (busyRetryRef.current) {
+      clearTimeout(busyRetryRef.current.timer);
+      busyRetryRef.current = null;
+    }
+    busyRetryAttemptRef.current = 0;
+  }, []);
+  useEffect(() => () => clearBusyRetry(), [clearBusyRetry]);
   const listRef = useRef<FlatList>(null);
   // Task 30-a (thought-expand scroll jump): the old onContentSizeChange
   // called scrollToEnd UNCONDITIONALLY, so expanding a collapsible block
@@ -621,20 +684,26 @@ export default function ChatScreen() {
   // Per-delta state writes re-parse/re-layout the growing markdown on EVERY
   // token. The stream data itself is losslessly buffered (the block
   // accumulator / text buffers keep every byte); only the STATE WRITE is
-  // coalesced to one trailing-edge write per STREAM_FLUSH_MS. Latest write
-  // wins — a snapshot of the buffers, so nothing is ever dropped.
+  // coalesced to trailing-edge writes per STREAM_FLUSH_MS.
+  // Render-performance round: the slot holds a QUEUE of pending writes, not
+  // just the latest. Every write closure reads cumulative state at apply
+  // time (token writes snapshot the buffers; status/source writes append a
+  // captured event), so applying them ALL in order is lossless — this lets
+  // onStatus/onSource ride the same coalescer (they used to applyMessages
+  // per SSE event, each building a new messages array → dozens of full-list
+  // renders between flushes on agent-mode status bursts).
   const streamFlushRef = useRef<{
     timer: ReturnType<typeof setTimeout> | null;
-    write: (() => void) | null;
-  }>({ timer: null, write: null });
+    writes: Array<() => void>;
+  }>({ timer: null, writes: [] });
   const coalesceStreamWrite = useCallback((write: () => void) => {
-    streamFlushRef.current.write = write; // latest snapshot wins
+    streamFlushRef.current.writes.push(write);
     if (streamFlushRef.current.timer) return;
     streamFlushRef.current.timer = setTimeout(() => {
       streamFlushRef.current.timer = null;
-      const w = streamFlushRef.current.write;
-      streamFlushRef.current.write = null;
-      w?.();
+      const queue = streamFlushRef.current.writes;
+      streamFlushRef.current.writes = [];
+      for (const w of queue) w();
     }, STREAM_FLUSH_MS);
   }, []);
   /** Terminal settles flush the tail immediately (last ≤280ms of tokens
@@ -644,9 +713,9 @@ export default function ChatScreen() {
       clearTimeout(streamFlushRef.current.timer);
       streamFlushRef.current.timer = null;
     }
-    const w = streamFlushRef.current.write;
-    streamFlushRef.current.write = null;
-    w?.();
+    const queue = streamFlushRef.current.writes;
+    streamFlushRef.current.writes = [];
+    for (const w of queue) w();
   }, []);
 
   const patchConfig = useCallback((patch: Partial<ChatConfig>) => {
@@ -669,6 +738,7 @@ export default function ChatScreen() {
     controller?.abort();
     setIsStreaming(false);
     clearQuietCloseTimer();
+    clearBusyRetry(); // a pending busy-resend belongs to the detached chat
     disarmStreamWatchdog();
     attachRetryCountRef.current = 0;
     blockAccumulatorRef.current = null;
@@ -679,7 +749,7 @@ export default function ChatScreen() {
       attachTriedRef.current.delete(attachId);
       activeAttachIdRef.current = null;
     }
-  }, [clearQuietCloseTimer, disarmStreamWatchdog, setIsStreaming]);
+  }, [clearQuietCloseTimer, clearBusyRetry, disarmStreamWatchdog, setIsStreaming]);
 
   // ── Auto-attach to a RUNNING server turn (R2 §6.5 + §7) ──────────────────
   // A turn started from the web (or another device) keeps generating
@@ -834,18 +904,21 @@ export default function ChatScreen() {
           syncBlocks();
         },
         onStatus: (status) => {
-          applyMessages(prev => prev.map(m =>
+          // Coalesced append (render-performance round) — ONE render per
+          // STREAM_FLUSH_MS instead of one per status burst event.
+          coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
             m.id === attachId
               ? { ...m, statusHistory: [...(m.statusHistory || []), status] }
               : m
-          ));
+          )));
         },
         onSource: (source) => {
-          applyMessages(prev => prev.map(m =>
+          // Coalesced append — same contract as onStatus above.
+          coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
             m.id === attachId
               ? { ...m, sources: [...(m.sources || []), source] }
               : m
-          ));
+          )));
         },
         onTitle: (title) => {
           titleRef.current = title;
@@ -1153,7 +1226,13 @@ export default function ChatScreen() {
       // commit so row mounts during the one-pass burst hit the markdown LRU
       // instead of paying remend+parse on the JS thread mid-burst (~0.1-2ms
       // per row — every ms there is frame budget the row view-trees need).
-      for (const m of list) {
+      // Render-performance round 2 (audit fix): prewarm ONLY the rows that
+      // will actually mount — the newest MESSAGE_WINDOW slice. Pre-warming
+      // the ENTIRE fetched history parsed every assistant message of long
+      // chats synchronously on the JS thread (open stall) and filled the
+      // parse LRU with full parse trees the native pipeline never reads
+      // (pure memory bloat on the 1.2GB path).
+      for (const m of list.slice(Math.max(0, list.length - MESSAGE_WINDOW))) {
         if (m.role === 'assistant' && m.content) prewarmMarkdownPipeline(m.content, false);
       }
       React.startTransition(() => {
@@ -1284,10 +1363,11 @@ export default function ChatScreen() {
     // Captcha park hygiene: nothing may stay parked across an identity swap.
     captchaTurnRef.current = null;
     clearCaptchaFallback();
+    clearBusyRetry(); // a pending busy-resend must never fire under the new account
     setCaptchaVisible(false);
     setCaptchaFullscreen(false);
     historyDrawerRef.current?.close();
-  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback, armListReveal, setIsStreaming]);
+  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback, clearBusyRetry, armListReveal, setIsStreaming]);
 
   // Post-stream persistence (review 3-f P0): the z.ai server chat MUST be
   // updated after every turn. Timestamps use unix SECONDS per R3 §2.6.
@@ -1546,6 +1626,102 @@ export default function ChatScreen() {
         );
     });
   }, [applyMessages]);
+
+  /** Does the turn's assistant bubble already carry rendered content? A
+   *  model-busy rejection never produces any (the model never ran), so a
+   *  non-empty bubble means the failure is NOT a clean busy — no auto-retry. */
+  const turnHasAssistantContent = useCallback((assistantId: string): boolean => {
+    const m = messagesRef.current.find(x => x.id === assistantId);
+    return !!m && ((m.content ?? '').trim().length > 0 || (m.content_blocks?.length ?? 0) > 0);
+  }, []);
+
+  /**
+   * Busy auto-retry (user spec): "after getting one model busy, it will wait
+   * for 7 seconds and resend the message again and again. But this is for the
+   * model busy error. If it hits the 1hour wait error then the retry
+   * mechanism should stop."
+   *
+   * Schedules ONE resend of the SAME spec in BUSY_RETRY_DELAY_MS. The turn
+   * stays ongoing while waiting: isStreaming stays true (pause button +
+   * send-guard hold the chat), the user bubble stays mounted, and the empty
+   * assistant bubble of the dead attempt is removed (the retry re-streams
+   * into a fresh one under the SAME ids — the model never ran, so id reuse
+   * is the web's §19.16 parity, exactly like the captcha retry).
+   *
+   * Callers: runStream's onLimitHit (kind concurrency/rate) and onError
+   * (busy/capacity text without a machine code). The 1-hour class NEVER
+   * reaches here — it takes the rollback path, which also calls
+   * clearBusyRetry to stop any already-pending resend.
+   */
+  const scheduleBusyRetry = useCallback((spec: TurnSpec, serverMessage: string) => {
+    // Cancel any prior timer WITHOUT resetting the attempt counter — the
+    // count lives in busyRetryAttemptRef until a terminal/stop clears it.
+    if (busyRetryRef.current) clearTimeout(busyRetryRef.current.timer);
+    const attempt = busyRetryAttemptRef.current + 1;
+    busyRetryAttemptRef.current = attempt;
+    // Remove the dead attempt's EMPTY assistant bubble (mirror of
+    // discardFailedAssistant) — the user bubble stays: the message IS sent,
+    // the answer is merely pending.
+    applyMessages(prev => {
+      const target = prev.find(m => m.id === spec.assistantId);
+      if (!target) return prev;
+      if (target.content.trim().length > 0 || (target.content_blocks?.length ?? 0) > 0) {
+        return prev.map(m => (m.id === spec.assistantId ? { ...m, done: true } : m));
+      }
+      return prev
+        .filter(m => m.id !== spec.assistantId)
+        .map(m =>
+          m.childrenIds.includes(spec.assistantId)
+            ? { ...m, childrenIds: m.childrenIds.filter(c => c !== spec.assistantId) }
+            : m,
+        );
+    });
+    const detail = (serverMessage || '').trim();
+    showToast({
+      variant: 'warning',
+      label: 'Model busy',
+      description: `${detail ? `${detail} — ` : ''}resending automatically in 7 s (attempt ${attempt}).`,
+      duration: 5000,
+    });
+    const timer = setTimeout(() => {
+      busyRetryRef.current = null;
+      // Fire-guards: the chat/identity the retry belongs to must still be on
+      // screen, the turn must not have been explicitly stopped, and no newer
+      // stream may own the transport.
+      if (chatIdRef.current !== spec.activeChatId) return;
+      if (stoppedTurnIdsRef.current.has(spec.assistantId)) return;
+      if (abortControllerRef.current !== null) return;
+      console.log(`[chat] model busy — resending turn after 7 s wait (attempt ${attempt})`);
+      void (async () => {
+        try {
+          // FIX A parity: never token-less — mint a fresh param for the
+          // resend. No token in 15 s → hand the turn to the parked-captcha
+          // machinery (silent solve; 25 s stall → recovery modal).
+          const token = await requestCaptchaToken(15000);
+          if (chatIdRef.current !== spec.activeChatId) return;
+          if (stoppedTurnIdsRef.current.has(spec.assistantId)) return;
+          if (abortControllerRef.current !== null) return;
+          if (!token) {
+            console.log('[chat] busy retry has no captcha token — parking turn for silent solve');
+            setIsStreaming(false);
+            parkTurnForCaptchaRef.current?.(spec);
+            return;
+          }
+          const controller = new AbortController();
+          abortControllerRef.current = controller;
+          activeTurnAssistantIdRef.current = spec.assistantId;
+          setIsStreaming(true);
+          await runStreamRef.current?.(spec, controller, token);
+        } catch (retryErr) {
+          console.error('[chat] busy auto-retry attempt failed:', retryErr);
+          showErrorToast(retryErr instanceof Error ? retryErr : new Error(String(retryErr)), 'Auto-retry failed');
+          discardFailedAssistant(spec.assistantId);
+          setIsStreaming(false);
+        }
+      })();
+    }, BUSY_RETRY_DELAY_MS);
+    busyRetryRef.current = { timer, chatId: spec.activeChatId, assistantId: spec.assistantId };
+  }, [applyMessages, discardFailedAssistant, setIsStreaming]);
 
   /**
    * Chat-title sync (R2 §5.4 web parity). The server generates the chat
@@ -1829,19 +2005,24 @@ export default function ChatScreen() {
         },
         onStatus: (status) => {
           ensureAssistantBubble();
-          applyMessages(prev => prev.map(m =>
+          // Coalesced append (render-performance round): each event queues
+          // its own append write; the flush applies every queued write in
+          // order — lossless, ONE messages-array render per STREAM_FLUSH_MS
+          // instead of one per status burst event.
+          coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
             m.id === spec.assistantId
               ? { ...m, statusHistory: [...(m.statusHistory || []), status] }
               : m
-          ));
+          )));
         },
         onSource: (source) => {
           ensureAssistantBubble();
-          applyMessages(prev => prev.map(m =>
+          // Coalesced append — same contract as onStatus above.
+          coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
             m.id === spec.assistantId
               ? { ...m, sources: [...(m.sources || []), source] }
               : m
-          ));
+          )));
         },
         onTitle: (title) => {
           titleRef.current = title;
@@ -1936,16 +2117,42 @@ export default function ChatScreen() {
           parkTurnForCaptcha({ ...spec, sentWithParam: !!captchaVerifyParam });
         },
         // R2 §6.3 limit family: MODEL_CONCURRENCY_LIMIT / 429 / usage-limit
-        // codes — the model never ran, so the turn rolls back: bubbles
-        // removed, text restored to the composer, explanatory toast. Abort
-        // AFTER the rollback: abort() settles the transport synchronously
-        // (same contract as the captcha path) and the trailing onDone then
-        // maps by spec.assistantId — a no-op on the removed bubbles.
+        // codes — plus the busy auto-retry (user spec): model-busy class
+        // failures wait 7 s and resend the SAME turn again and again; the
+        // 1-hour-wait class (quota family / "wait an hour" text) STOPS the
+        // mechanism with the classic rollback (bubbles removed, text +
+        // files restored to the composer). Either way the dead transport is
+        // aborted AFTER the state decision (abort() settles it synchronously
+        // and the trailing onDone maps by spec.assistantId — a no-op on the
+        // removed/kept bubbles).
         onLimitHit: (kind, code, message) => {
           console.warn('[chat] limit hit:', kind, code, message);
           disarmStreamWatchdog();
-          setIsStreaming(false);
           flushStreamWriteNow();
+          const busyClass = classifyBusyRetry(kind, code, message);
+          if (busyClass === 'busy' && !turnHasAssistantContent(spec.assistantId)) {
+            console.log('[chat-api] model-busy failure — scheduling 7 s auto-resend (turn stays ongoing)');
+            // Keep isStreaming TRUE: the message is still ours to answer —
+            // the send-guard must keep blocking sends into this chat and
+            // the pause button must stay (100%-detection invariant).
+            controller.abort();
+            abortControllerRef.current = null;
+            scheduleBusyRetry(spec, message);
+            return;
+          }
+          // Terminal (quota / 1-hour / unknown-limit): stop any pending
+          // resend and roll the turn back to the pre-send state.
+          if (busyClass === 'terminal') {
+            console.log('[chat-api] 1-hour-wait class failure — stopping the busy retry mechanism');
+            showToast({
+              variant: 'warning',
+              label: 'Retry stopped — usage limit',
+              description: 'The server asked for a long wait (about an hour). Auto-retry stopped; your message is back in the input.',
+              duration: 7000,
+            });
+          }
+          setIsStreaming(false);
+          clearBusyRetry();
           rollbackFailedTurn(spec, kind, message);
           console.log('[chat-api] aborting stream after limit rollback');
           controller.abort();
@@ -1960,6 +2167,17 @@ export default function ChatScreen() {
           if (controller.signal.aborted) return;
           console.error('[chat] stream error:', error);
           flushStreamWriteNow();
+          // Busy-text failures with no machine code ("Model is currently at
+          // capacity…") never reach onLimitHit (classifyLimitError returns
+          // null) — the auto-retry covers them here, but ONLY on a clean
+          // busy (no partial answer yet; a mid-stream failure with content
+          // keeps the partial as the outcome).
+          if (classifyBusyRetry(null, '', error.message) === 'busy' && !turnHasAssistantContent(spec.assistantId)) {
+            console.log('[chat] busy-class stream error — scheduling 7 s auto-resend (turn stays ongoing)');
+            abortControllerRef.current = null;
+            scheduleBusyRetry(spec, error.message);
+            return;
+          }
           showErrorToast(error, 'Stream error');
           discardFailedAssistant(spec.assistantId);
           setIsStreaming(false);
@@ -1987,7 +2205,16 @@ export default function ChatScreen() {
       // vanish — nothing error-marked is ever written).
       await persistTurn();
     }
-  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant, attachLiveStream, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer, armStreamWatchdog, resetStreamWatchdog, disarmStreamWatchdog, setIsStreaming]);
+  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant, attachLiveStream, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer, clearBusyRetry, scheduleBusyRetry, turnHasAssistantContent, armStreamWatchdog, resetStreamWatchdog, disarmStreamWatchdog, setIsStreaming]);
+
+  // Publish the latest park/runStream for the busy auto-retry (ref avoids
+  // the scheduleBusyRetry → parkTurnForCaptcha/runStream declaration cycle).
+  useEffect(() => {
+    parkTurnForCaptchaRef.current = parkTurnForCaptcha;
+  }, [parkTurnForCaptcha]);
+  useEffect(() => {
+    runStreamRef.current = runStream;
+  }, [runStream]);
 
   /** Captcha solved → reset the parked bubble and retry the SAME turn.
    * Idempotent: the captchaTurnRef null-check makes a duplicate solve (late
@@ -2342,16 +2569,18 @@ export default function ChatScreen() {
       // /api/tasks/running and every chat open re-attaches to it.
       void stopTask(stopId);
     }
-    // Kill the quiet-close re-attach loop too: an explicit stop ends the
-    // turn locally — no re-attach, pause button settles to send.
+    // Kill the quiet-close re-attach loop AND any pending busy auto-resend:
+    // an explicit stop ends the turn locally — no re-attach, no 7 s resend,
+    // pause button settles to send.
     clearQuietCloseTimer();
+    clearBusyRetry();
     disarmStreamWatchdog();
     attachRetryCountRef.current = 0;
     activeAttachIdRef.current = null;
     activeTurnAssistantIdRef.current = null;
     abortControllerRef.current?.abort();
     setIsStreaming(false);
-  }, [clearQuietCloseTimer, disarmStreamWatchdog, setIsStreaming]);
+  }, [clearQuietCloseTimer, clearBusyRetry, disarmStreamWatchdog, setIsStreaming]);
 
   const handleModelSelect = useCallback((modelId: string, modelName: string) => {
     setSelectedModel(modelId);
@@ -2526,15 +2755,33 @@ export default function ChatScreen() {
     setAttachments(prev => prev.filter(a => a.id !== id));
   }, []);
 
+  // Render-performance round (audit fix — per-flush prop identity churn):
+  // renderMessage used to read `isStreaming` + `messages` STATE, so its
+  // identity changed on EVERY stream flush → a new renderItem per flush →
+  // element re-creation for every mounted row, plus composer/header
+  // re-render churn downstream. It now reads the SYNCHRONOUS refs (both are
+  // kept current by the single-writer setters) — the streaming row still
+  // re-renders on every flush because its message object identity changes,
+  // which is exactly when the isStreaming prop is read fresh. handleSend is
+  // invoked through the bubble's comparator-shielded onAskSubmit, so its
+  // identity stays out of the hot path via handleSendRef.
+  const handleSendRef = useRef(handleSend);
+  useEffect(() => {
+    handleSendRef.current = handleSend;
+  }, [handleSend]);
   const renderMessage = useCallback(({ item }: { item: Message }) => (
-    <RowMountReporter id={item.id} onMounted={handleRowMounted}>
+    <RowMountReporterMemo id={item.id} onMounted={handleRowMounted}>
       <ChatMessageBubble
         message={item}
-        isStreaming={isStreaming && item.id === messages[messages.length - 1]?.id && item.role === 'assistant'}
-        onAskSubmit={handleSend}
+        isStreaming={
+          isStreamingRef.current
+          && item.id === messagesRef.current[messagesRef.current.length - 1]?.id
+          && item.role === 'assistant'
+        }
+        onAskSubmit={(text: string) => handleSendRef.current(text, [])}
       />
-    </RowMountReporter>
-  ), [isStreaming, messages, handleSend, handleRowMounted]);
+    </RowMountReporterMemo>
+  ), [handleRowMounted]);
 
   return (
     <ScreenContainer>
@@ -2629,7 +2876,17 @@ export default function ChatScreen() {
             // Round-40 reveal mask already hides this burst behind the
             // skeleton. Follow-up batches (load-older prepends, live appends)
             // are frame-aligned instead of a 50ms tick.
-            initialNumToRender={Math.max(visibleMessages.length, 6)}
+            // Render-performance round 2 (audit fix, THE memory leak): this
+            // used to be Math.max(visibleMessages.length, 6) — it tracked the
+            // list length, so on any live chat (windowStart===0) or after
+            // load-older the render mask re-covered EVERY row on EVERY data
+            // change, windowSize={9} was neutralized, nothing was ever
+            // unmounted, and every stream flush re-reconciled the whole
+            // history (the 4-5x-vs-web lag + the ~1.2GB close spike).
+            // MESSAGE_WINDOW is a constant: the open swap mounts its full
+            // ≤10-row window in one commit (the one-commit intent preserved)
+            // while windowSize actually windows everything else.
+            initialNumToRender={MESSAGE_WINDOW}
             maxToRenderPerBatch={16}
             updateCellsBatchingPeriod={16}
             windowSize={9}

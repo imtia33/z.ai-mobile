@@ -108,12 +108,33 @@ export function isToolCallsBlock(b: ContentBlock | undefined | null): b is ToolC
 
 // ─── Parsed-arguments accessors ──────────────────────────────────────────
 
+// Render-performance round (audit fix): blocks are re-cloned per stream
+// flush (BlockAccumulator.getBlocks → snapshot()), so parsed_arguments is
+// absent on every clone and parseArgs re-ran JSON.parse of the FULL
+// argument string for EVERY tool row on EVERY flush (3.5Hz × rows ×
+// multi-KB args for file writes). Cache the parse per call id + raw string
+// — bounded, content-checked (a growing args delta stream misses until the
+// call completes, then hits forever).
+const PARSE_ARGS_CACHE = new Map<string, { raw: string; parsed: Record<string, unknown> }>();
+const PARSE_ARGS_CACHE_MAX = 300;
+
 export function parseArgs(item: ToolCallItem | undefined | null): Record<string, unknown> {
   if (!item) return {};
   if (item.function.parsed_arguments && typeof item.function.parsed_arguments === 'object') {
     return item.function.parsed_arguments as Record<string, unknown>;
   }
-  return safeJsonParse<Record<string, unknown>>(item.function.arguments, {});
+  const raw = item.function.arguments;
+  if (typeof raw !== 'string' || raw.length === 0) return {};
+  const key = item.id ?? raw;
+  const hit = PARSE_ARGS_CACHE.get(key);
+  if (hit && hit.raw === raw) return hit.parsed;
+  const parsed = safeJsonParse<Record<string, unknown>>(raw, {});
+  if (PARSE_ARGS_CACHE.size >= PARSE_ARGS_CACHE_MAX) {
+    const oldest = PARSE_ARGS_CACHE.keys().next().value;
+    if (oldest !== undefined) PARSE_ARGS_CACHE.delete(oldest);
+  }
+  PARSE_ARGS_CACHE.set(key, { raw, parsed });
+  return parsed;
 }
 
 export function safeJsonParse<T>(raw: unknown, fallback: T): T {

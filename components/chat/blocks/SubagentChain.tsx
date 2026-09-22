@@ -49,10 +49,11 @@
  * So there should be double tree for that."):
  *   - The accordion header is the ROOT of the tree: the brain glyph is
  *     replaced by the Amplify AGENT icon (fluent:agents-16-filled — user
- *     directive; amplify-icons module), with a small pulsing activity dot
- *     while the chain streams. "Subagent N" label logic is untouched —
- *     only the glyph changed, so a delegate group reads "agent → Subagent
- *     N → sub-tasks" and a plain chain reads "agent → its own steps".
+ *     directive; amplify-icons module). "Subagent N" label logic is
+ *     untouched — only the glyph changed, so a delegate group reads
+ *     "agent → Subagent N → sub-tasks" and a plain chain reads
+ *     "agent → its own steps". (The round-39 pulsing activity dot was
+ *     removed in a later round — user: no pulsing dot on the header.)
  *   - The delegate's sub-task series inside DelegateBody is now a nested
  *     tree on the same rail/elbow geometry (DelegateRow) — the second
  *     level of the double tree.
@@ -160,23 +161,6 @@ function SpinningIcon({ color }: { color: string }) {
   );
 }
 
-// Round 39: the header agent icon gets a small pulsing activity dot while
-// the chain streams — calm "working" signal, no spinner churn on the root.
-function PulsingDot({ color }: { color: string }) {
-  const [pulse] = useState(() => new Animated.Value(0.35));
-  React.useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, { toValue: 1, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
-        Animated.timing(pulse, { toValue: 0.35, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [pulse]);
-  return <Animated.View style={[styles.agentDot, { backgroundColor: color, opacity: pulse }]} />;
-}
-
 // ─── Component ───────────────────────────────────────────────────────────
 
 export interface SubagentChainProps {
@@ -268,7 +252,6 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
         ) : (
           <MaterialCommunityIcons name="tools" size={18} color={p.muted} />
         )}
-        {active && <PulsingDot color={p.muted} />}
       </View>
       {active ? (
         <Shimmer duration={1}>
@@ -443,20 +426,13 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     flexShrink: 1,
   },
-  // round 39: 20px box anchoring the agent icon + its activity dot
+  // round 39: 20px box anchoring the agent icon (activity dot removed —
+  // user request: no pulsing dot on the ongoing tool session header)
   agentBadge: {
     width: 20,
     height: 20,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  agentDot: {
-    position: 'absolute',
-    right: -2,
-    bottom: -1,
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
   },
   // ThinkingBox ::after — the curved elbow (left 5, 8×16, 1px bl+bb, r6)
   elbow: {

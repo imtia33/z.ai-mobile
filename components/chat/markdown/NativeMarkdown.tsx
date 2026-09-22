@@ -53,6 +53,38 @@ import { RichContentWebView } from './RichContentWebView';
 import { isTableOpener, parseBlocks, tableEndIndex, type Block } from './parser';
 import { MarkdownTableView } from './MarkdownRenderer';
 
+// ─── Per-flush render cost guards (render-performance round) ─────────────
+// The streaming row re-runs NativeMarkdownImpl on every coalesced flush.
+// Completed segments receive IDENTICAL props across flushes, but neither
+// StreamdownText nor MarkdownTableView is memoized upstream — every flush
+// re-rendered every completed segment's subtree (hook re-gating, native
+// prop churn). Wrap both; the table's `block` identity is stabilized by
+// the parse cache below, so a completed table's whole View tree is skipped.
+const MemoStreamdownText = memo(StreamdownText);
+const MemoTableView = memo(
+  MarkdownTableView,
+  (a, b) => a.block === b.block && a.variant === b.variant,
+);
+
+/** parseBlocks result per table source — the JS-fallback table source never
+ *  changes after the fence closes, yet parseBlocks re-ran on it every flush
+ *  (per table per flush). Bounded content-keyed LRU. */
+type TableBlock = Extract<Block, { type: 'table' }>;
+const TABLE_BLOCK_CACHE = new Map<string, TableBlock | null>();
+const TABLE_BLOCK_CACHE_MAX = 60;
+function parseTableBlockCached(source: string): TableBlock | null {
+  const hit = TABLE_BLOCK_CACHE.get(source);
+  if (hit !== undefined) return hit;
+  const blocks = parseBlocks(source);
+  const table = blocks.find((b: Block): b is TableBlock => b.type === 'table') ?? null;
+  if (TABLE_BLOCK_CACHE.size >= TABLE_BLOCK_CACHE_MAX) {
+    const oldest = TABLE_BLOCK_CACHE.keys().next().value;
+    if (oldest !== undefined) TABLE_BLOCK_CACHE.delete(oldest);
+  }
+  TABLE_BLOCK_CACHE.set(source, table);
+  return table;
+}
+
 // ─── Rich-fence splitting (mermaid / chart keep the WebView pipeline) ────
 
 /** ```lang / ~~~lang fence marker — capture marker chars + language. */
@@ -479,13 +511,15 @@ function NativeMarkdownImpl({
           // is bypassed entirely (user directive). parseBlocks on the table
           // source yields exactly one table block (the opener predicate
           // guarantees the delimiter row; a degenerate parse renders null).
-          const blocks = parseBlocks(seg.source);
-          const table = blocks.find((b: Block): b is Extract<Block, { type: 'table' }> => b.type === 'table');
+          // Cached: a closed table's source never changes, so the parse AND
+          // the block identity are stable across flushes → MemoTableView
+          // skips the whole subtree.
+          const table = parseTableBlockCached(seg.source);
           if (!table) return null;
-          return <MarkdownTableView key={`table-${i}`} block={table} variant={variant === 'thought' ? 'thought' : 'answer'} />;
+          return <MemoTableView key={`table-${i}`} block={table} variant={variant === 'thought' ? 'thought' : 'answer'} />;
         }
         return (
-          <StreamdownText
+          <MemoStreamdownText
             key={`md-${i}`}
             markdown={seg.text}
             flavor="github"
