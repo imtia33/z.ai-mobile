@@ -26,6 +26,7 @@ import {
   FlatList,
   KeyboardAvoidingView,
   Platform,
+  AppState,
   StyleSheet,
   useColorScheme,
   type NativeSyntheticEvent,
@@ -55,7 +56,7 @@ import {
 import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/history/ChatHistoryDrawer';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
-import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, fetchChatSubagents, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
+import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, fetchChatSubagents, fetchRunningTasks, stopTask, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
 import { createBlockAccumulator, decorateWithSubagentRecords, type BlockAccumulator } from '@/lib/blocks';
 import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
 // Task 29-c (open-freeze): warms the Shiki highlighter singleton on open —
@@ -126,6 +127,23 @@ const STREAM_FLUSH_MS = 280;
 const ATTACH_RETRY_BASE_MS = 1500;
 const ATTACH_RETRY_MAX_MS = 6000;
 const MAX_ATTACH_RETRIES = 12;
+/**
+ * Stream liveness watchdog thresholds (100%-detection invariant).
+ * The z.ai SSE stream delivers `conn:heartbeat` keep-alives every ~30 s
+ * (R5 Ute=3e4) even while a long tool execution is silent — the web keeps
+ * its pause button on exactly those bytes. ANY byte (token/status/heartbeat)
+ * proves the transport alive:
+ *  - FIRST_BYTE: a request that delivers NOTHING for 2 min (wedged queue,
+ *    proxy stall before headers) — abort → the quiet-close machinery
+ *    rebuilds via /api/chat/continue.
+ *  - IDLE: an established stream with no bytes for 75 s (~2 missed
+ *    heartbeats) — half-open socket / proxy stall. Abort → re-attach.
+ * Without this a hung transport NEVER settles: isStreaming sticks true, the
+ * composer shows pause forever, sends are blocked — "the chat is loading
+ * crashing forever, nothing ever loads".
+ */
+const STREAM_FIRST_BYTE_TIMEOUT_MS = 120_000;
+const STREAM_IDLE_TIMEOUT_MS = 75_000;
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -138,7 +156,20 @@ export default function ChatScreen() {
   const c = theme(scheme);
 
   const [messages, setMessages] = useState<Message[]>([]);
-  const [isStreaming, setIsStreaming] = useState(false);
+  const [isStreaming, setIsStreamingState] = useState(false);
+  /**
+   * Synchronous truth for the streaming flag (100%-detection invariant):
+   * the send guard, the running-task poller and the watchdog read
+   * `isStreamingRef` — a state-only read can be a render behind and async
+   * callbacks can see stale closures. Single writer: this setter updates
+   * the ref AND the state; every setIsStreaming call site routes here.
+   */
+  const isStreamingRef = useRef(false);
+  const setIsStreaming = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
+    const next = typeof v === 'function' ? v(isStreamingRef.current) : v;
+    isStreamingRef.current = next;
+    setIsStreamingState(next);
+  }, []);
   // Task 31: windowed rendering + chat-switch loading surface.
   const [windowStart, setWindowStart] = useState(0);
   // Round 35: the prepend anchor (maintainVisibleContentPosition) stays
@@ -387,6 +418,87 @@ export default function ChatScreen() {
   useEffect(() => {
     chatLoadingRef.current = chatLoading;
   }, [chatLoading]);
+
+  // ── 100%-detection state (user: "if a message is ongoing, we need to be
+  // 100% be able to detect it ... if someone tries to send a message in that
+  // chat during that time, that chat is loading crashing forever") ─────────
+  /** Turn ids the user EXPLICITLY stopped. The auto-attach and the
+   *  running-task poller never resurrect them, and the send guard does not
+   *  treat them as ongoing even while the server record still says
+   *  done:false (the stop request may take a moment to land server-side). */
+  const stoppedTurnIdsRef = useRef<Set<string>>(new Set());
+  /** The send's own assistant id (own-turn mode) — handleStop's fallback
+   *  target when no attach stream is active. */
+  const activeTurnAssistantIdRef = useRef<string | null>(null);
+  /** The controller the WATCHDOG aborted (vs a user stop / switch abort) —
+   *  lets onDone's `signal.aborted` guard distinguish a liveness recovery
+   *  (must proceed to the re-attach path) from a user stop (must not). */
+  const watchdogAbortForRef = useRef<AbortController | null>(null);
+  // ── Stream liveness watchdog ──────────────────────────────────────────
+  // Arms against the two zombie-transport classes (see the constants above).
+  // The transport feeds `onActivity` on EVERY byte (incl. conn:heartbeat);
+  // silence past the threshold aborts the controller, which settles through
+  // the EXISTING quiet-close machinery: onDone({completed:false}) → bounded
+  // /api/chat/continue re-attach loop. A dead stream can never wedge the
+  // chat state again.
+  const streamWatchdogRef = useRef<{
+    timer: ReturnType<typeof setTimeout> | null;
+    sawBytes: boolean;
+    lastReset: number;
+    controller: AbortController | null;
+  }>({ timer: null, sawBytes: false, lastReset: 0, controller: null });
+  const watchdogRescheduleRef = useRef<((delay: number) => void) | null>(null);
+  const disarmStreamWatchdog = useCallback(() => {
+    const w = streamWatchdogRef.current;
+    if (w.timer) clearTimeout(w.timer);
+    w.timer = null;
+    w.sawBytes = false;
+    w.lastReset = 0;
+    w.controller = null;
+    watchdogRescheduleRef.current = null;
+  }, []);
+  const armStreamWatchdog = useCallback((controller: AbortController) => {
+    disarmStreamWatchdog();
+    const w = streamWatchdogRef.current;
+    w.controller = controller;
+    w.sawBytes = false;
+    w.lastReset = 0;
+    const reschedule = (delay: number) => {
+      const cur = streamWatchdogRef.current;
+      if (cur.timer) clearTimeout(cur.timer);
+      cur.timer = setTimeout(() => {
+        const w2 = streamWatchdogRef.current;
+        w2.timer = null;
+        // Stand down if the stream settled, a newer stream took over, or
+        // the controller was aborted by stop/switch before we fired.
+        if (w2.controller !== controller || controller.signal.aborted) return;
+        console.warn(
+          `[chat] stream watchdog fired — ${w2.sawBytes ? 'idle' : 'no first byte'} for ${delay}ms, aborting for liveness recovery`,
+        );
+        watchdogAbortForRef.current = controller;
+        disarmStreamWatchdog();
+        controller.abort(); // settles → onDone({completed:false}) → re-attach loop
+      }, delay);
+    };
+    watchdogRescheduleRef.current = reschedule;
+    reschedule(STREAM_FIRST_BYTE_TIMEOUT_MS);
+  }, [disarmStreamWatchdog]);
+  /** onActivity sink — every transport byte lands here. Throttled to one
+   *  timer reset per 5s (streams can burst hundreds of chunks/s). */
+  const resetStreamWatchdog = useCallback(() => {
+    const w = streamWatchdogRef.current;
+    if (!w.controller || w.controller.signal.aborted) return;
+    const now = Date.now();
+    if (!w.sawBytes) {
+      w.sawBytes = true;
+      w.lastReset = now;
+      watchdogRescheduleRef.current?.(STREAM_IDLE_TIMEOUT_MS);
+      return;
+    }
+    if (now - w.lastReset < 5000) return;
+    w.lastReset = now;
+    watchdogRescheduleRef.current?.(STREAM_IDLE_TIMEOUT_MS);
+  }, []);
   /** Composer imperative handle — limit-rollback restores the unsent text. */
   const inputBarRef = useRef<ChatInputBarRef>(null);
   /** /api/models catalog cache — resolves a chat's model NAME from its id
@@ -557,15 +669,17 @@ export default function ChatScreen() {
     controller?.abort();
     setIsStreaming(false);
     clearQuietCloseTimer();
+    disarmStreamWatchdog();
     attachRetryCountRef.current = 0;
     blockAccumulatorRef.current = null;
     blocksModeRef.current = false;
+    activeTurnAssistantIdRef.current = null;
     const attachId = activeAttachIdRef.current;
     if (attachId) {
       attachTriedRef.current.delete(attachId);
       activeAttachIdRef.current = null;
     }
-  }, [clearQuietCloseTimer]);
+  }, [clearQuietCloseTimer, disarmStreamWatchdog, setIsStreaming]);
 
   // ── Auto-attach to a RUNNING server turn (R2 §6.5 + §7) ──────────────────
   // A turn started from the web (or another device) keeps generating
@@ -580,6 +694,12 @@ export default function ChatScreen() {
   // from the start, the FIRST delta REPLACES the persisted partial content
   // (appending would double the prefix) and the block accumulator seeds
   // from EMPTY legacy strings (never the stale persisted partial).
+  /** Latest-safe indirection for the SELF-recursive re-attach: the quiet-
+   *  close retry timer inside the callback re-enters attachLiveStream, and
+   *  a direct self-reference trips the React Compiler rule (the closure
+   *  cannot see its own declaration). The ref is set right below and the
+   *  call site goes through it. */
+  const attachLiveStreamRef = useRef<((attachId: string, opts?: { autoRetry?: boolean }) => Promise<void>) | null>(null);
   const attachLiveStream = useCallback(async (attachId: string, opts?: { autoRetry?: boolean }) => {
     attachTriedRef.current.add(attachId);
     activeAttachIdRef.current = attachId; // detachStream re-arms on switch-away
@@ -587,6 +707,11 @@ export default function ChatScreen() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setIsStreaming(true);
+    // Listening to a live stream for this message = it IS ongoing again
+    // (covers the poller re-attaching after a retry-exhaust zombie settle
+    // marked it done — the send guard then blocks while we listen).
+    applyMessages(prev => prev.map(m => (m.id === attachId && m.done ? { ...m, done: false } : m)));
+    armStreamWatchdog(controller);
     // Replay-rebuild flags + buffers (closure-local per attach): the first
     // answer / thinking delta REPLACES the persisted partial instead of
     // appending. Deltas buffer locally and only the COALESCED snapshot
@@ -616,8 +741,31 @@ export default function ChatScreen() {
       const attempt = attachRetryCountRef.current + 1;
       attachRetryCountRef.current = attempt;
       if (attempt > MAX_ATTACH_RETRIES) {
-        console.warn('[chat] attach retry loop exhausted — leaving the partial answer as-is');
+        console.warn('[chat] attach retry loop exhausted — probing server truth before settling');
+        if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
         if (abortControllerRef.current === null) setIsStreaming(false);
+        // 100%-detection invariant: a turn we can no longer listen to must
+        // NEVER block the chat. Ask /api/tasks/running (web parity, R5 §2):
+        // definitive "no task for this chat" ⇒ the worker is gone ⇒ settle
+        // the bubble locally (partial content preserved) so sends unblock.
+        // Unknown (network error / guest 403 handled inside) ⇒ leave it
+        // un-done — the 30s poller keeps probing and settles or re-attaches
+        // when truth arrives.
+        void (async () => {
+          const tasks = await fetchRunningTasks();
+          if (tasks === null) {
+            console.log('[chat] tasks/running unavailable — leaving the turn un-done for the poller');
+            return;
+          }
+          const chat = chatIdRef.current;
+          const running = tasks.some(t => t.chat_id && t.chat_id === chat);
+          if (running) {
+            console.log('[chat] server task still running — leaving the turn un-done for the poller to re-attach');
+            return;
+          }
+          console.log('[chat] no running task for this chat — settling zombie turn locally:', attachId);
+          applyMessages(prev => prev.map(m => (m.id === attachId ? { ...m, done: true } : m)));
+        })();
         return;
       }
       const delay = Math.min(ATTACH_RETRY_BASE_MS * attempt, ATTACH_RETRY_MAX_MS);
@@ -626,12 +774,13 @@ export default function ChatScreen() {
         quietCloseTimerRef.current = null;
         // Stand down if a newer stream/turn took over while we waited.
         if (abortControllerRef.current !== null || activeAttachIdRef.current !== null) return;
-        void attachLiveStream(attachId, { autoRetry: true });
+        void attachLiveStreamRef.current?.(attachId, { autoRetry: true });
       }, delay);
     };
 
     try {
       await streamChatContinue(attachId, {
+        onActivity: resetStreamWatchdog,
         onToken: (delta, phase) => {
           if (blocksModeRef.current && blockAccumulatorRef.current) {
             blockAccumulatorRef.current.push({ phase, delta_content: delta } as never);
@@ -707,6 +856,7 @@ export default function ChatScreen() {
           console.log('[chat] attach notification:', type, content);
         },
         onDone: ({ completed }) => {
+          disarmStreamWatchdog();
           flushStreamWriteNow();
           if (completed) {
             // The server marked its own record done — mirror locally so the
@@ -729,7 +879,12 @@ export default function ChatScreen() {
           // likely still running (long tool execution; z.ai closes the SSE
           // while it works). Keep the streaming state alive and listen again
           // (web parity: the pause button stays while the stream is silent).
-          if (controller.signal.aborted) return; // user stop / mid-stream switch
+          if (controller.signal.aborted) {
+            // A WATCHDOG abort is a liveness recovery, not a user stop —
+            // it must reach the re-attach path below.
+            if (watchdogAbortForRef.current !== controller) return;
+            watchdogAbortForRef.current = null;
+          }
           if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
           if (abortControllerRef.current === controller) abortControllerRef.current = null;
           scheduleAttachRetry();
@@ -740,6 +895,7 @@ export default function ChatScreen() {
           // to this message within the session. No scary toast: opening a
           // chat must never feel like an error.
           console.warn('[chat] attach stream ended:', err.message);
+          disarmStreamWatchdog();
           if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
           if (abortControllerRef.current === controller) {
             abortControllerRef.current = null;
@@ -749,13 +905,81 @@ export default function ChatScreen() {
       }, controller.signal);
     } catch (err) {
       console.warn('[chat] attach failed:', err);
+      disarmStreamWatchdog();
       if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
         setIsStreaming(false);
       }
     }
-  }, [applyMessages, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer]);
+  }, [applyMessages, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer, armStreamWatchdog, resetStreamWatchdog, disarmStreamWatchdog, setIsStreaming]);
+  useEffect(() => {
+    attachLiveStreamRef.current = attachLiveStream;
+  }, [attachLiveStream]);
+
+  // ── Server-truth running-task discovery (R5 §2 — web parity) ─────────────
+  // The web polls GET /api/tasks/running every 30 s + on window focus +
+  // network reconnect (TanStack refetchInterval, R5 §2.2). The result is the
+  // authoritative "a message is ongoing in chat X" map keyed by chat_id —
+  // it survives app restarts, hung transports and web-started turns, and it
+  // is the signal the local done:false heuristic can miss (the chat record
+  // lags the task registration). Feeds the send guard and auto-re-attach.
+  const runningChatIdsRef = useRef<Set<string>>(new Set());
+  /** false until one tasks/running fetch SUCCEEDS (a guest 403 counts as a
+   *  successful empty answer; network failure leaves truth unknown — the
+   *  send guard then stays on the safe side and never settles a zombie). */
+  const runningTasksKnownRef = useRef(false);
+  const runningProbeBusyRef = useRef(false);
+  const probeRunningTasks = useCallback(async (opts?: { reattach?: boolean }) => {
+    if (runningProbeBusyRef.current) return;
+    runningProbeBusyRef.current = true;
+    try {
+      const tasks = await fetchRunningTasks();
+      const ids = new Set<string>();
+      for (const t of tasks ?? []) if (t.chat_id) ids.add(t.chat_id);
+      runningChatIdsRef.current = ids;
+      runningTasksKnownRef.current = tasks !== null;
+      const chat = chatIdRef.current;
+      if (
+        opts?.reattach &&
+        chat &&
+        ids.has(chat) &&
+        !isStreamingRef.current &&
+        abortControllerRef.current === null &&
+        quietCloseTimerRef.current === null
+      ) {
+        // The server says this chat's turn is running but nothing local is
+        // listening (app restart, transport death, web-started turn) —
+        // 100%-detection recovery: re-attach to the last assistant turn,
+        // unless the user explicitly stopped it.
+        const last = [...messagesRef.current].reverse().find(m => m.role === 'assistant');
+        if (
+          last &&
+          !last.error &&
+          !stoppedTurnIdsRef.current.has(last.id) &&
+          activeAttachIdRef.current !== last.id
+        ) {
+          console.log('[chat] tasks/running: server turn active with no listener — re-attaching:', last.id);
+          attachTriedRef.current.delete(last.id);
+          void attachLiveStream(last.id);
+        }
+      }
+    } finally {
+      runningProbeBusyRef.current = false;
+    }
+  }, [attachLiveStream]);
+
+  // Poll cadence (R5 §15): 30 s interval + app-foreground refetch.
+  useEffect(() => {
+    const interval = setInterval(() => { void probeRunningTasks({ reattach: true }); }, 30_000);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void probeRunningTasks({ reattach: true });
+    });
+    return () => {
+      clearInterval(interval);
+      sub.remove();
+    };
+  }, [probeRunningTasks]);
 
   // ── History integration (round-6 build-6d + 4-e open-chat spec) ──
   // Open an existing server chat: GET /chats/{id} → walk the id-tree from
@@ -955,16 +1179,24 @@ export default function ChatScreen() {
       // server-side. An unfinished last assistant record (done:false, R3)
       // means a live stream may exist — attach and LISTEN instead of showing
       // a dead partial. Turns already probed this session are skipped
-      // (attachTriedRef) unless detachStream re-armed them on switch-away.
+      // (attachTriedRef) unless detachStream re-armed them on switch-away,
+      // and turns the user EXPLICITLY stopped are never resurrected —
+      // a stop must stay stopped even if the server task lingers.
       if (
         lastAssistant &&
         lastAssistant.done === false &&
         !lastAssistant.error &&
-        !attachTriedRef.current.has(lastAssistant.id)
+        !attachTriedRef.current.has(lastAssistant.id) &&
+        !stoppedTurnIdsRef.current.has(lastAssistant.id)
       ) {
         console.log('[chat] unfinished assistant turn — attaching to live stream:', lastAssistant.id);
         void attachLiveStream(lastAssistant.id);
       }
+      // Server-truth probe on open (R5 §2 web parity): catches the race the
+      // done:false heuristic misses — a task registered AFTER the record we
+      // just fetched, or a listener-less running turn whose attach already
+      // failed earlier this session. The 30 s poller covers it from here.
+      void probeRunningTasks({ reattach: true });
     } catch (e) {
       console.warn('[chat] open chat failed:', e);
       if (seq === openSeqRef.current) {
@@ -987,7 +1219,7 @@ export default function ChatScreen() {
       }
       showErrorToast(e, 'Could not open chat');
     }
-  }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream, armListReveal]);
+  }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream, armListReveal, probeRunningTasks]);
 
   // Amplify ProjectSidebar empty-chat guard: reset in place, never push a
   // second empty chat; no-op when the current chat is already empty.
@@ -1042,13 +1274,20 @@ export default function ChatScreen() {
     setMcpArmed(false);
     setIsStreaming(false);
     setAttachments([]);
+    // 100%-detection hygiene: nothing carries across identities — the old
+    // account's running tasks and stopped turns are not this account's.
+    runningChatIdsRef.current = new Set();
+    runningTasksKnownRef.current = false;
+    stoppedTurnIdsRef.current.clear();
+    activeTurnAssistantIdRef.current = null;
+    watchdogAbortForRef.current = null;
     // Captcha park hygiene: nothing may stay parked across an identity swap.
     captchaTurnRef.current = null;
     clearCaptchaFallback();
     setCaptchaVisible(false);
     setCaptchaFullscreen(false);
     historyDrawerRef.current?.close();
-  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback, armListReveal]);
+  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback, armListReveal, setIsStreaming]);
 
   // Post-stream persistence (review 3-f P0): the z.ai server chat MUST be
   // updated after every turn. Timestamps use unix SECONDS per R3 §2.6.
@@ -1493,6 +1732,11 @@ export default function ChatScreen() {
     };
 
     try {
+      // Liveness watchdog (100%-detection invariant): any byte — token,
+      // status, heartbeat — resets it; silence past the thresholds aborts
+      // the controller and the quiet-close machinery below re-attaches. A
+      // wedged completions request can never stick isStreaming forever.
+      armStreamWatchdog(controller);
       await streamChatCompletion({
         stream: true,
         model: spec.activeModel,
@@ -1523,6 +1767,7 @@ export default function ChatScreen() {
           tags_generation: false,
         },
       }, {
+        onActivity: resetStreamWatchdog,
         onToken: (delta, phase) => {
           // Blocks mode: deltas feed the accumulator (the web appends to the
           // LAST matching block — jr), then the snapshot syncs to state.
@@ -1609,6 +1854,7 @@ export default function ChatScreen() {
           console.log('[chat] notification:', type, content);
         },
         onDone: ({ completed }) => {
+          disarmStreamWatchdog();
           flushStreamWriteNow();
           if (completed) {
             // Real completion (phase:"done") — settle exactly as before.
@@ -1633,7 +1879,12 @@ export default function ChatScreen() {
           // un-done, and re-attach via POST /api/chat/continue — the
           // server replays the buffered events and continues streaming
           // (attachLiveStream's retry loop owns the backoff).
-          if (controller.signal.aborted) return; // user stop / mid-stream switch
+          if (controller.signal.aborted) {
+            // A WATCHDOG abort is a liveness recovery, not a user stop —
+            // it must reach the re-attach path below.
+            if (watchdogAbortForRef.current !== controller) return;
+            watchdogAbortForRef.current = null;
+          }
           if (abortControllerRef.current === controller) {
             abortControllerRef.current = null; // attachLiveStream installs its own
           }
@@ -1653,6 +1904,7 @@ export default function ChatScreen() {
         // Aliyun challenge, retry with the solved captcha_verify_param.
         onCaptchaRequired: (code, message) => {
           console.warn('[chat] captcha required:', code, message);
+          disarmStreamWatchdog();
           captchaAttemptsRef.current += 1;
           // FIX 2 (retry hygiene): abort THE outstanding stream of THIS turn
           // before parking it — abort() settles the transport synchronously
@@ -1691,6 +1943,7 @@ export default function ChatScreen() {
         // maps by spec.assistantId — a no-op on the removed bubbles.
         onLimitHit: (kind, code, message) => {
           console.warn('[chat] limit hit:', kind, code, message);
+          disarmStreamWatchdog();
           setIsStreaming(false);
           flushStreamWriteNow();
           rollbackFailedTurn(spec, kind, message);
@@ -1703,6 +1956,7 @@ export default function ChatScreen() {
           // Detached stream (mid-stream switch / stop) surfacing as an error
           // on this transport: every aborter owns its own state transition —
           // never toast or touch global state from here.
+          disarmStreamWatchdog();
           if (controller.signal.aborted) return;
           console.error('[chat] stream error:', error);
           flushStreamWriteNow();
@@ -1723,6 +1977,7 @@ export default function ChatScreen() {
     } catch (err) {
       // Belt-and-braces: if an abort ever THROWS on some transport (it
       // normally settles as onDone), the switch/stop already owns the state.
+      disarmStreamWatchdog();
       if (controller.signal.aborted) return;
       console.error('[chat] stream failed:', err);
       showErrorToast(err, 'Failed to send message');
@@ -1732,7 +1987,7 @@ export default function ChatScreen() {
       // vanish — nothing error-marked is ever written).
       await persistTurn();
     }
-  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant, attachLiveStream, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer]);
+  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant, attachLiveStream, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer, armStreamWatchdog, resetStreamWatchdog, disarmStreamWatchdog, setIsStreaming]);
 
   /** Captcha solved → reset the parked bubble and retry the SAME turn.
    * Idempotent: the captchaTurnRef null-check makes a duplicate solve (late
@@ -1756,7 +2011,7 @@ export default function ChatScreen() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
     await runStream(spec, controller, captchaVerifyParam);
-  }, [applyMessages, runStream, clearCaptchaFallback]);
+  }, [applyMessages, runStream, clearCaptchaFallback, setIsStreaming]);
 
   // Task 20 FIX 1c: publish the latest handleCaptchaSolved for
   // parkTurnForCaptcha's background-mint recovery (ref avoids the
@@ -1827,6 +2082,59 @@ export default function ChatScreen() {
       console.log('[chat] send ignored — chat is loading');
       return;
     }
+
+    // ── 100%-detection send guard ────────────────────────────────────
+    // (user: "if a message is ongoing, we need to 100% be able to detect
+    // it ... if someone tries to send a message in that chat during that
+    // time, that chat is loading crashing forever — nothing ever loads")
+    // A send into a chat whose previous turn is still generating wedges
+    // the chat: the server never delivers for the second turn, the
+    // transport hangs, and the screen bricks. THREE positive signals block
+    // the send — the local listener (synchronous ref), an unfinished last
+    // assistant record (R3 done:false), and the server's /api/tasks/running
+    // truth (web parity, R5 §2). Reads are ref-based so they can never see
+    // a stale render.
+    const lastAssistant = [...messagesRef.current].reverse().find(m => m.role === 'assistant');
+    const unfinishedTurn =
+      !!lastAssistant &&
+      lastAssistant.done === false &&
+      !lastAssistant.error &&
+      !stoppedTurnIdsRef.current.has(lastAssistant.id);
+    const serverRunning = !!chatIdRef.current && runningChatIdsRef.current.has(chatIdRef.current);
+    if (isStreamingRef.current || unfinishedTurn || serverRunning) {
+      const attachFailed = !!lastAssistant && attachTriedRef.current.has(lastAssistant.id);
+      if (unfinishedTurn && !isStreamingRef.current && attachFailed && !serverRunning && runningTasksKnownRef.current) {
+        // Attach already failed this session AND the server DEFINITIVELY
+        // (a successful tasks/running read — a guest 403 counts) lists no
+        // running task for this chat ⇒ the turn is DEAD (worker gone
+        // before it could finish). Settle it locally — partial content
+        // stays, the bubble unblocks — and let THIS send proceed. The chat
+        // must never be held hostage by a turn nobody can listen to.
+        console.log('[chat] zombie turn settled locally (attach failed + no running task):', lastAssistant!.id);
+        applyMessages(prev => prev.map(m => (m.id === lastAssistant!.id ? { ...m, done: true } : m)));
+      } else {
+        console.log('[chat] send blocked — a message is ongoing in this chat:', {
+          streaming: isStreamingRef.current,
+          unfinished: unfinishedTurn ? lastAssistant?.id : null,
+          serverRunning,
+        });
+        showToast({
+          variant: 'warning',
+          label: 'Still generating',
+          description: 'The previous response is still running in this chat. Stop it or wait for it to finish.',
+        });
+        // Refresh server truth NOW (throttled by the probe lock) — the next
+        // attempt settles or the re-attach inside the probe reconnects the
+        // listener, so this guard can never wedge into a permanent block.
+        void probeRunningTasks({ reattach: true });
+        // Recover the listener if the turn runs but nothing is attached —
+        // the user sees the pause button again instead of a dead composer.
+        if (lastAssistant && unfinishedTurn && !isStreamingRef.current && !attachFailed) {
+          void attachLiveStream(lastAssistant.id);
+        }
+        return;
+      }
+    }
     const uploadedChips = composerAttachments.filter(a => a.status === 'uploaded' && a.uploadedFile);
     // R6 §2b/§4a: FileItem wire objects (url = /api/v1/files/{id}, name
     // URI-encoded, full server FileResponse under `file`).
@@ -1846,6 +2154,9 @@ export default function ChatScreen() {
     // Task 39-3: the turn's uploaded files ride the message record
     // (Message.files — same MessageFile shape the server stores).
     const assistantId = uuidv4();
+    // handleStop's fallback target for OWN turns (attach mode uses
+    // activeAttachIdRef) — the id the server knows as task_id (R5 §16).
+    activeTurnAssistantIdRef.current = assistantId;
     const userMsg: Message = {
       id: uuidv4(),
       parentId: messages.length > 0 ? messages[messages.length - 1].id : null,
@@ -2015,17 +2326,32 @@ export default function ChatScreen() {
       // Persist the surviving messages — a failed turn must not break the chat.
       await persistTurn();
     }
-  }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream, parkTurnForCaptcha, discardFailedAssistant]);
+  }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream, parkTurnForCaptcha, discardFailedAssistant, attachLiveStream, probeRunningTasks, setIsStreaming]);
 
   const handleStop = useCallback(() => {
+    // Which turn is live? Attach mode listens by message id; an own turn by
+    // the send's assistant id. Both are the server's task_id (R5 §16: 1).
+    const stopId = activeAttachIdRef.current ?? activeTurnAssistantIdRef.current;
+    if (stopId) {
+      // Register BEFORE aborting: the onDone settle path must see this id as
+      // stopped so the quiet-close loop and the running-task poller never
+      // resurrect a turn the user explicitly killed.
+      stoppedTurnIdsRef.current.add(stopId);
+      // Tell the SERVER to stop too — aborting the local listener does not
+      // stop the worker (R2 §6.5); without this the task stays listed in
+      // /api/tasks/running and every chat open re-attaches to it.
+      void stopTask(stopId);
+    }
     // Kill the quiet-close re-attach loop too: an explicit stop ends the
     // turn locally — no re-attach, pause button settles to send.
     clearQuietCloseTimer();
+    disarmStreamWatchdog();
     attachRetryCountRef.current = 0;
     activeAttachIdRef.current = null;
+    activeTurnAssistantIdRef.current = null;
     abortControllerRef.current?.abort();
     setIsStreaming(false);
-  }, [clearQuietCloseTimer]);
+  }, [clearQuietCloseTimer, disarmStreamWatchdog, setIsStreaming]);
 
   const handleModelSelect = useCallback((modelId: string, modelName: string) => {
     setSelectedModel(modelId);

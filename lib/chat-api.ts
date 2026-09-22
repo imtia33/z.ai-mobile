@@ -258,6 +258,17 @@ export async function fetchChatSubagents(chatId: string): Promise<unknown[]> {
 export interface SSECallbacks {
   onToken: (deltaContent: string, phase: string) => void;
   /**
+   * Liveness hook (100%-detection invariant): fires on EVERY raw byte the
+   * transport delivers — tokens, status, and crucially `conn:heartbeat`
+   * keep-alives (~30s cadence, R5 Ute=3e4) that the event dispatcher
+   * otherwise swallows. The web shows a pause button during long silent
+   * tool executions precisely because it still receives these heartbeats;
+   * without this hook the app cannot tell "alive but silent" from "dead
+   * connection" and a hung transport sticks isStreaming forever. The
+   * screen feeds it into a watchdog that aborts + re-attaches on silence.
+   */
+  onActivity?: () => void;
+  /**
    * Raw chat:completion payload hook (task 27-a forensics). Fires for EVERY
    * non-error chat:completion event AFTER error routing — the screen uses it
    * to feed the content-blocks accumulator (tool_call/tool_response phases,
@@ -436,6 +447,9 @@ export async function streamChatCompletion(
   let pending = '';
   const feed = (chunk: string) => {
     if (!chunk || finished) return;
+    // ANY byte is liveness — including bare keep-alive bytes that never
+    // parse into an event (the watchdog's heartbeat signal).
+    callbacks.onActivity?.();
     pending += chunk.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     const events = pending.split('\n\n');
     pending = events.pop() || '';
@@ -676,6 +690,9 @@ export async function streamChatContinue(
   let processedOffset = 0;
   const feed = (chunk: string) => {
     if (!chunk || finished) return;
+    // ANY byte is liveness — replay bytes, deltas and keep-alives alike
+    // (the watchdog's heartbeat signal for the re-attach listener).
+    callbacks.onActivity?.();
     pending += chunk.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
     const events = pending.split('\n\n');
     pending = events.pop() || '';
@@ -848,5 +865,79 @@ function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: (viaPh
     default:
       // Unknown event — ignore
       break;
+  }
+}
+
+// ─── R5 §2: GET /api/tasks/running — server-side running-task discovery ────
+//
+// The web polls this every 30 s + on window focus + on network reconnect
+// (TanStack `refetchInterval: 30 * 1e3`, R5 §2.2) and ties tasks to chats
+// via `chat_id` — the SAME relay key the completions body carries (R5 §1.3).
+// This is the server's authoritative "a message is ongoing in this chat"
+// signal: it stays listed while the worker runs, no matter how many
+// devices/transports disconnected. Guest tokens receive 403 — return null
+// and let the caller fall back to the local done:false heuristic.
+//
+// Response shape (R5 §2.4): { summary, tasks_by_kind: { normal, cron,
+// long_term_task } } — we flatten to the only field the app needs.
+export interface RunningTask {
+  task_kind: 'normal' | 'cron' | 'long_term_task';
+  chat_id: string;
+  title?: string;
+  flags?: string[];
+}
+
+export async function fetchRunningTasks(): Promise<RunningTask[] | null> {
+  try {
+    const res = await api.request<{
+      summary?: unknown;
+      tasks_by_kind?: Record<string, RunningTask[]>;
+    }>('/api/tasks/running', { auth: true, timeoutMs: 8000 });
+    const kinds = res?.tasks_by_kind;
+    if (!kinds || typeof kinds !== 'object') return [];
+    const flat: RunningTask[] = [];
+    for (const list of Object.values(kinds)) {
+      if (!Array.isArray(list)) continue;
+      for (const t of list) {
+        if (t && typeof t === 'object' && typeof (t as RunningTask).chat_id === 'string') {
+          flat.push(t as RunningTask);
+        }
+      }
+    }
+    return flat;
+  } catch (e) {
+    // Guest tokens are DENIED this endpoint (403, R5 header note) — for them
+    // "cannot see tasks" is the PERMANENT truth, so return a definitive
+    // empty answer (the callers' settle logic may run). Any other failure
+    // (network / timeout / 401-expired) returns null = truth UNKNOWN: the
+    // callers then stay on the safe side and never settle a possibly-live
+    // turn on missing data.
+    const status = (e as { status?: unknown } | null)?.status;
+    if (status === 403 || status === 401) return [];
+    return null;
+  }
+}
+
+// ─── R5 §14 #4: POST /api/tasks/stop/{task_id} — stop a server-side task ───
+//
+// task_id == the assistant message UUID (R5 §16 invariant 1). Aborting the
+// local SSE listener does NOT stop the server worker (R2 §6.5) — the web
+// hits this endpoint on stop so the task disappears from /tasks/running.
+// For the app this is what keeps an explicit stop EXPLICIT: without it the
+// running-task poller would see the task still listed and re-attach to a
+// turn the user killed. Best-effort — the local state settles either way.
+export async function stopTask(taskId: string, reason = 'user_stop'): Promise<boolean> {
+  try {
+    await api.request(`/api/tasks/stop/${taskId}`, {
+      method: 'POST',
+      body: { reason },
+      auth: true,
+      timeoutMs: 8000,
+    });
+    console.log('[chat-api] server task stop requested:', taskId);
+    return true;
+  } catch (e) {
+    console.warn('[chat-api] server task stop failed (continuing):', e instanceof Error ? e.message : e);
+    return false;
   }
 }
