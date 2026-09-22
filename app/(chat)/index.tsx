@@ -419,6 +419,19 @@ export default function ChatScreen() {
   // listViewportH = the FlatList's own height (onLayout) for the
   // content-fits completion rule.
   const pendingLandRef = useRef(false);
+  // Round 41 (user: "when rendered I am at second newest message area"): the
+  // open burst is LONGER than the landing — after the 3-row tail lands, the
+  // background grower keeps PREPENDING rows above the reader for up to
+  // (window − tail) ticks. Each prepend adds height at the TOP of this
+  // non-inverted list (oldest top → newest bottom), which shifts the reader
+  // OFF the absolute bottom by exactly that row's height, and the
+  // post-landing conditional stick (isNearBottomRef ≤ 120px) loses that race
+  // whenever a scroll event observes the post-prepend distance first — the
+  // reader is stranded one message above the newest one. burstStick keeps
+  // the landing contract alive for the WHOLE burst: scrollToEnd on EVERY
+  // content-size change, no isNearBottomRef consultation, until the grower
+  // reaches its parked target (+ one final settle) or the reader drags.
+  const burstStickRef = useRef(false);
   const listViewportHRef = useRef(0);
   // Task 31 top-edge loading state (refs so the scroll handler stays stable).
   const loadingOlderRef = useRef(false);
@@ -460,6 +473,11 @@ export default function ChatScreen() {
       !mcpArmed &&
       windowStart > 0 &&
       Date.now() > topLoadReadyAtRef.current &&
+      // Round 41: never mid-burst — MCP pins the first visible (oldest) cell
+      // and counters the burst's unconditional scrollToEnd settle (the
+      // Round 35 "opens at the oldest message" fight). It rearms from the
+      // settle's own post-burst scroll events.
+      !burstStickRef.current &&
       distanceFromBottom <= STICK_TO_BOTTOM_OFFSET_PX
     ) {
       setMcpArmed(true);
@@ -517,17 +535,24 @@ export default function ChatScreen() {
       }
       setListRevealing(false);
     }
-    // Round 36 (landing latch): while pending, scroll to the end on EVERY
-    // content-size change — the burst contentSize is an estimate that jumps
-    // up and down, and a single missed scrollToEnd strands the open near
-    // the top. isNearBottomRef is deliberately IGNORED here (an early
+    // Round 36 (landing latch) + Round 41 (burst stick): while either is
+    // live, scroll to the end on EVERY content-size change — the burst
+    // contentSize is an estimate that jumps up and down, a single missed
+    // scrollToEnd strands the open near the top, and (the Round 41 bug) a
+    // prepend above a bottom-anchored reader shifts them OFF the bottom by
+    // exactly one row height, which the conditional stick below loses the
+    // race for. isNearBottomRef is deliberately IGNORED here (an early
     // estimate-jump may already have flipped it false before the tail
-    // cells rendered). The latch completes when a scroll event observes
-    // the bottom, or right here when the content provably fits the
-    // viewport (everything visible — landing trivially satisfied).
-    if (pendingLandRef.current) {
+    // cells rendered). The landing latch completes when a scroll event
+    // observes the bottom, or right here when the content provably fits
+    // the viewport; the burst stick ends only via the grower's final
+    // settle or a genuine reader drag.
+    if (pendingLandRef.current || burstStickRef.current) {
       listRef.current?.scrollToEnd({ animated: false });
-      if (contentH <= listViewportHRef.current + LAND_BOTTOM_EPS_PX) {
+      if (
+        !burstStickRef.current &&
+        contentH <= listViewportHRef.current + LAND_BOTTOM_EPS_PX
+      ) {
         pendingLandRef.current = false;
       }
       return;
@@ -538,12 +563,13 @@ export default function ChatScreen() {
       listRef.current?.scrollToEnd({ animated: false });
     }
   }, []);
-  // Round 36: a real finger drag cancels the landing — the reader took
-  // over. Programmatic scrollToEnd never fires onScrollBeginDrag, so only
-  // genuine touches reach this; the landing never fights an impatient
-  // user mid-burst.
+  // Round 36/41: a real finger drag cancels the landing AND the burst stick
+  // — the reader took over. Programmatic scrollToEnd never fires
+  // onScrollBeginDrag, so only genuine touches reach this; the landing
+  // never fights an impatient user mid-burst.
   const handleScrollBeginDrag = useCallback(() => {
     pendingLandRef.current = false;
+    burstStickRef.current = false;
     lastUserScrollAtRef.current = Date.now(); // RC1: real user intent stamp
   }, []);
   const historyDrawerRef = useRef<ChatHistoryDrawerRef>(null);
@@ -1172,6 +1198,10 @@ export default function ChatScreen() {
       clearTimeout(growTimerRef.current);
       growTimerRef.current = null;
     }
+    // Round 41: every reset path (chat switch, new chat, session epoch,
+    // unmount — and the re-arm inside startWindowGrower) also ends the burst
+    // stick — it must never outlive the fill it belongs to.
+    burstStickRef.current = false;
   }, []);
   useEffect(() => () => stopWindowGrower(), [stopWindowGrower]);
   /** Fill the rest of the MESSAGE_WINDOW behind the mounted tail — one row
@@ -1181,19 +1211,46 @@ export default function ChatScreen() {
   const startWindowGrower = useCallback((seq: number, listLen: number) => {
     stopWindowGrower();
     parkedTargetRef.current = Math.max(0, listLen - MESSAGE_WINDOW);
-    if (parkedTargetRef.current === 0) return; // short chat — nothing parked
+    // Round 41: the old `target === 0` early-return killed the fill for every
+    // chat with INITIAL_TAIL < listLen ≤ MESSAGE_WINDOW — a 5-message chat
+    // opened showing rows 3-5 and silently DROPPED rows 1-2 (they only came
+    // back via a manual top-edge page — another "where am I" confusion).
+    // The park bound is MESSAGE_WINDOW, not the early return: park nothing
+    // only when the open commit already mounted everything.
+    if (listLen <= INITIAL_TAIL) return; // open commit mounted everything
+    // Round 41: hold the reader GLUED to the absolute bottom (the newest end
+    // of this non-inverted list) for the whole fill — see burstStickRef.
+    burstStickRef.current = true;
+    const committedStart = listLen - INITIAL_TAIL; // the swap's windowStart
+    let sawCommitted = false; // flips once the pre-swap 0 is replaced
     const deadline = Date.now() + 3000; // RC2 grace for the transition commit
     const tick = () => {
       if (openSeqRef.current !== seq) return; // chat switched — stale fill dies
-      if (renderedStartRef.current <= parkedTargetRef.current) {
-        // RC2 (round 4): renderedStartRef syncs from windowStart via an
-        // effect — a first tick landing BEFORE the open transition commits
-        // reads 0 and must NOT kill the fill (silent parked-tail death).
-        // Reschedule until the deadline; a genuinely settled start (filled
-        // or paged-to-top) ends the loop either way.
-        if (renderedStartRef.current === 0 && Date.now() < deadline) {
+      const start = renderedStartRef.current;
+      if (!sawCommitted) {
+        if (start === committedStart) {
+          // RC2 (round 4): renderedStartRef syncs from windowStart via an
+          // effect — a first tick landing BEFORE the open transition commits
+          // reads the pre-swap reset (0) and must NOT drive the fill.
+          sawCommitted = true;
+        } else if (Date.now() < deadline) {
           growTimerRef.current = setTimeout(tick, 120);
+          return;
+        } else {
+          sawCommitted = true; // deadline: treat the swap as committed
         }
+      }
+      if (start <= parkedTargetRef.current) {
+        // Round 41: fill complete — one LAST unconditional settle after the
+        // final prepend's content-size change (and any late tail-cell
+        // growth), THEN hand control back to the conditional stick. Skipped
+        // when the reader already took over (drag cleared the stick).
+        growTimerRef.current = setTimeout(() => {
+          growTimerRef.current = null;
+          if (openSeqRef.current !== seq || !burstStickRef.current) return;
+          listRef.current?.scrollToEnd({ animated: false });
+          burstStickRef.current = false;
+        }, 400);
         return;
       }
       if (pendingLandRef.current) {
@@ -1202,7 +1259,9 @@ export default function ChatScreen() {
         growTimerRef.current = setTimeout(tick, 120);
         return;
       }
-      if (!isNearBottomRef.current) return; // user is reading — demand only
+      // Round 41: while the burst stick pins the reader, a transient
+      // post-prepend distance spike must not kill the fill.
+      if (!burstStickRef.current && !isNearBottomRef.current) return; // user is reading — demand only
       // Functional guard: a top-edge page may already have pushed windowStart
       // BELOW the parked target — never write it back up (rows would vanish).
       setWindowStart(s => (s > parkedTargetRef.current ? Math.max(parkedTargetRef.current, s - 1) : s));
@@ -1472,6 +1531,11 @@ export default function ChatScreen() {
           // Round 36: the restore repopulates the list — re-arm the landing
           // latch for the remounting FlatList.
           pendingLandRef.current = true;
+          // Round 41: the restore must match the open path — refill the
+          // parked window (the old restore left everything between the tail
+          // and the window boundary unmounted until a manual top page) and
+          // hold the absolute bottom while it does (burst stick).
+          startWindowGrower(seq, prevMessages.length);
         }
         // Task 39-3: and its draft attachments (cleared only for a
         // different-chat open above).
