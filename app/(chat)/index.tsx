@@ -43,7 +43,6 @@ import { theme, resolveScheme, alpha } from '@/constants/tokens';
 import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatInputBar, type ChatInputBarRef } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
-import { RowReadyContext } from '@/components/chat/rowReady';
 import { CaptchaModal } from '@/components/chat/CaptchaModal';
 import { CaptchaEngineView } from '@/components/chat/CaptchaEngineView';
 import {
@@ -110,19 +109,11 @@ const LAND_BOTTOM_EPS_PX = 80;
 
 /**
  * RowMountReporter — module-level (component definitions inside render would
- * remount the whole row every render): per-row wrapper that (a) hands the
- * row's CONTENT-READY report callback to the bubble through RowReadyContext
- * and (b) keeps a safety auto-report so one degenerate row can never wedge
- * the reveal mask open.
- *
- * Round 42 (user: "extend the loader — it disappears when things start to
- * render; tools/todos/tables show first, text last"): the mask used to lift
- * on bare MOUNT — but plain JS views (todo cards, tool accordions, status
- * chips) exist in the first commit while the answer text still runs the
- * native md4c → TextKit pipeline and paints LAST. The bubble now reports
- * when its text is actually LAID OUT (or immediately for rows with no
- * deferred anatomy); the mask lifts onto real text, never onto tool cards
- * with an empty body. Zero render cost (children pass through).
+ * remount the whole row every render): transparent wrapper that reports a
+ * row's MOUNT to the reveal mask (Round 40 "render all then load"). The
+ * effect fires exactly once per mount — FlatList windowing remounts report
+ * again, which is a dedup no-op for the mask. Zero render cost (children
+ * pass through).
  */
 function RowMountReporter({
   id,
@@ -133,14 +124,10 @@ function RowMountReporter({
   onMounted: (id: string) => void;
   children: React.ReactNode;
 }) {
-  const report = useCallback(() => onMounted(id), [id, onMounted]);
   useEffect(() => {
-    // Safety: rows whose bubble never signals (degenerate content, native
-    // layout hiccup) still complete the mask within this budget.
-    const t = setTimeout(report, 1500);
-    return () => clearTimeout(t);
-  }, [report]);
-  return <RowReadyContext.Provider value={report}>{children}</RowReadyContext.Provider>;
+    onMounted(id);
+  }, [id, onMounted]);
+  return <>{children}</>;
 }
 // Render-performance round: memo the reporter — renderMessage re-creates the
 // element tree per stream flush (renderItem identity churn), and without
@@ -331,9 +318,8 @@ export default function ChatScreen() {
       setListRevealing(false);
     }, 3000);
   }, []);
-  /** Per-row CONTENT-READY report (RowMountReporter → RowReadyContext →
-   *  ChatMessageBubble) — completes the mask when every row of the visible
-   *  window has its answer text LAID OUT (Round 42), not merely mounted. */
+  /** Per-row mount report (RowMountReporter) — completes the mask when the
+   *  whole visible window has mounted. */
   const handleRowMounted = useCallback((id: string) => {
     const expected = revealExpectedRef.current;
     if (expected <= 0) return; // not revealing
