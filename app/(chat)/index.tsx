@@ -38,7 +38,6 @@ import Reanimated, { FadeInDown, Easing } from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { Shimmer } from '@/components/chat/markdown/ThinkingPanel';
-import { prewarmMarkdownPipeline } from '@/components/chat/markdown/MarkdownRenderer';
 import { theme, resolveScheme, alpha } from '@/constants/tokens';
 
 import { ChatHeader } from '@/components/chat/ChatHeader';
@@ -78,10 +77,20 @@ import type { Message, MessageFile, Model } from '@/lib/types';
 
 // Task 31 (incremental chat loading): the full server history lands in
 // `messages`, but the list renders only the LAST WINDOW at first — older
-// messages prepend when the reader reaches the top edge. Task 32: the user
-// wants the initial burst at 10 messages ("try to load 10 messages, 5 mine
-// and 5 ais") — newest at the BOTTOM, older ones arrive on scroll-up.
+// messages prepend when the reader reaches the top edge. Round 3 (demand
+// render — user: "still rendering ALL complete messages, 10-15 s of render
+// time"): the open swap mounts only the newest INITIAL_TAIL rows in its ONE
+// blocking commit; the rest of MESSAGE_WINDOW fills paced in the background
+// while the reader sits at the bottom, and anything older pages in at the
+// top edge (PAGE_OLDER per hit) — never a start-render of the full history.
 const MESSAGE_WINDOW = 10;
+/** Rows the open swap mounts in its single commit (the open latency budget).
+ *  The user accepts as few as one message on screen — speed wins. */
+const INITIAL_TAIL = 3;
+/** Rows added per scroll-up top-edge hit — small pages, never a big burst. */
+const PAGE_OLDER = 5;
+/** Background fill pace: one row per tick while the reader is at the bottom. */
+const GROW_PACE_MS = 200;
 /** Scroll distance from the top edge that triggers prepending older msgs. */
 const TOP_LOAD_THRESHOLD_PX = 120;
 /** Cooldown after any data swap before top-edge loading re-arms — guards
@@ -204,7 +213,11 @@ export default function ChatScreen() {
     isStreamingRef.current = next;
     setIsStreamingState(next);
   }, []);
-  // Task 31: windowed rendering + chat-switch loading surface.
+  // Task 31: windowed rendering + chat-switch loading surface. Round 3
+  // (demand render): windowStart is the FIRST RENDERED index — the open
+  // swap parks the fetch behind the newest INITIAL_TAIL rows, the grower
+  // walks it down to the MESSAGE_WINDOW boundary, the top-edge loader
+  // pages it further down on demand.
   const [windowStart, setWindowStart] = useState(0);
   // Round 35: the prepend anchor (maintainVisibleContentPosition) stays
   // UNMOUNTED until the initial land-at-bottom is observed — see the
@@ -397,9 +410,11 @@ export default function ChatScreen() {
       setMcpArmed(true);
     }
     // Reached the top edge with older messages still parked? Prepend the
-    // next window. maintainVisibleContentPosition on the FlatList keeps the
-    // reader anchored to the same message (no jump). Gated by the cooldown
-    // so mount-time y≈0 events of a freshly swapped list cannot fire it.
+    // next DEMAND PAGE (PAGE_OLDER — small on purpose: a 10-row prepend of
+    // heavy messages is the same burst class the open path just got rid
+    // of). maintainVisibleContentPosition on the FlatList keeps the reader
+    // anchored to the same message (no jump). Gated by the cooldown so
+    // mount-time y≈0 events of a freshly swapped list cannot fire it.
     // (windowStart flows in via closure — deps below; a ref mirror trips
     // react-hooks/immutability once the value feeds a hook dep.)
     if (
@@ -410,7 +425,7 @@ export default function ChatScreen() {
     ) {
       loadingOlderRef.current = true;
       setLoadingOlder(true);
-      setWindowStart((s) => Math.max(0, s - MESSAGE_WINDOW));
+      setWindowStart((s) => Math.max(0, s - PAGE_OLDER));
       topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
       if (olderLoadTimerRef.current) clearTimeout(olderLoadTimerRef.current);
       olderLoadTimerRef.current = setTimeout(() => {
@@ -606,8 +621,9 @@ export default function ChatScreen() {
   }, []);
   useEffect(() => { applyModelPreference('chat'); }, [applyModelPreference]);
 
-  /** Visible slice — the newest MESSAGE_WINDOW messages first, older ones
-   *  prepend at the top edge (Task 31). */
+  /** Visible slice — demand render (round 3): the newest INITIAL_TAIL rows
+   *  at open; the background grower extends toward the MESSAGE_WINDOW
+   *  boundary and the top-edge loader pages older history in on demand. */
   const visibleMessages = useMemo(
     () => (windowStart > 0 ? messages.slice(windowStart) : messages),
     [messages, windowStart],
@@ -1060,6 +1076,51 @@ export default function ChatScreen() {
   // land in messagesRef (via applyMessages) BEFORE any persistTurn so the
   // next full-replace write contains the server history (4-e F2/F3 guard).
   //
+  // ── Demand-render background fill (render-performance round 3) ──────────
+  // The open swap mounts only the newest INITIAL_TAIL rows (the one blocking
+  // commit the open latency budget pays for); the rest of the MESSAGE_WINDOW
+  // fills ONE ROW PER TICK afterwards, paced, while the reader sits at the
+  // bottom. A reader who scrolled up to browse history stops the fill — from
+  // there the top-edge loader pages on demand (PAGE_OLDER per hit).
+  const growTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const parkedTargetRef = useRef(0);
+  const renderedStartRef = useRef(0);
+  useEffect(() => {
+    renderedStartRef.current = windowStart;
+  }, [windowStart]);
+  const stopWindowGrower = useCallback(() => {
+    if (growTimerRef.current) {
+      clearTimeout(growTimerRef.current);
+      growTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => () => stopWindowGrower(), [stopWindowGrower]);
+  /** Fill the rest of the MESSAGE_WINDOW behind the mounted tail — one row
+   *  per GROW_PACE_MS, only while the reader is still parked at the bottom
+   *  and the landing latch has settled. seq = the open that armed it; a
+   *  newer open invalidates a running fill instantly. */
+  const startWindowGrower = useCallback((seq: number, listLen: number) => {
+    stopWindowGrower();
+    parkedTargetRef.current = Math.max(0, listLen - MESSAGE_WINDOW);
+    if (parkedTargetRef.current === 0) return; // short chat — nothing parked
+    const tick = () => {
+      if (openSeqRef.current !== seq) return; // chat switched — stale fill dies
+      if (renderedStartRef.current <= parkedTargetRef.current) return; // filled
+      if (pendingLandRef.current) {
+        // Landing latch unsettled — hold the fill until the list has landed
+        // at the bottom (a prepend during the landing fight is pure churn).
+        growTimerRef.current = setTimeout(tick, 120);
+        return;
+      }
+      if (!isNearBottomRef.current) return; // user is reading — demand only
+      // Functional guard: a top-edge page may already have pushed windowStart
+      // BELOW the parked target — never write it back up (rows would vanish).
+      setWindowStart(s => (s > parkedTargetRef.current ? Math.max(parkedTargetRef.current, s - 1) : s));
+      growTimerRef.current = setTimeout(tick, GROW_PACE_MS);
+    };
+    growTimerRef.current = setTimeout(tick, GROW_PACE_MS);
+  }, [stopWindowGrower]);
+
   // v2 STORAGE (web Kr → Hr → hse parity, worklog Task 24): GET returns only
   // ID-STUBS in chat.history.messages (no content) and an empty messages
   // array — content arrives exclusively via POST /chats/{id}/messages/batch
@@ -1085,6 +1146,7 @@ export default function ChatScreen() {
     setChatLoading(true);
     applyMessages(() => []);
     setWindowStart(0);
+    stopWindowGrower(); // a stale fill must never write into the next chat
     armListReveal(0); // clear any stale mask from a previous open
     // Task 39-3: attachments are a DRAFT for the current target chat — they
     // reset when a DIFFERENT chat is opened (web clears on chat switch); the
@@ -1222,26 +1284,22 @@ export default function ChatScreen() {
       // priority changes.
       // Task 31: the swap renders ONLY the newest window (MESSAGE_WINDOW);
       // startTransition keeps taps/typing responsive through the burst.
-      // Render-performance round: parse the incoming slice BEFORE the swap
-      // commit so row mounts during the one-pass burst hit the markdown LRU
-      // instead of paying remend+parse on the JS thread mid-burst (~0.1-2ms
-      // per row — every ms there is frame budget the row view-trees need).
-      // Render-performance round 2 (audit fix): prewarm ONLY the rows that
-      // will actually mount — the newest MESSAGE_WINDOW slice. Pre-warming
-      // the ENTIRE fetched history parsed every assistant message of long
-      // chats synchronously on the JS thread (open stall) and filled the
-      // parse LRU with full parse trees the native pipeline never reads
-      // (pure memory bloat on the 1.2GB path).
-      for (const m of list.slice(Math.max(0, list.length - MESSAGE_WINDOW))) {
-        if (m.role === 'assistant' && m.content) prewarmMarkdownPipeline(m.content, false);
-      }
+      // Render-performance round 3 (user: "10-15 s of render time — render
+      // paginate, demand render, not on-start render"): the prewarm loop is
+      // GONE — it parsed assistant messages into the JS parseCache, which
+      // the native StreamdownText path NEVER reads (pure JS-thread stall on
+      // the open critical path). The swap now parks the fetch behind the
+      // INITIAL_TAIL tail: only that slice mounts in the ONE open commit
+      // (the open latency budget), the rest of the MESSAGE_WINDOW fills
+      // paced in the background (startWindowGrower), and anything older
+      // pages in on demand at the top edge (PAGE_OLDER per hit).
       React.startTransition(() => {
         applyMessages(() => list);
-        const nextWindowStart = Math.max(0, list.length - MESSAGE_WINDOW);
+        const nextWindowStart = Math.max(0, list.length - INITIAL_TAIL);
         setWindowStart(nextWindowStart);
         // Round 40: the swapped history mounts BEHIND the skeleton — the
-        // mask lifts when every visible-window row has mounted (or the
-        // content fills the viewport / safety timeout).
+        // mask lifts when every TAIL row has mounted (or the content fills
+        // the viewport / safety timeout). Tail-sized, so it lifts fast.
         armListReveal(list.length - nextWindowStart);
         // Round 36: empty → populated — arm the landing latch so the fresh
         // FlatList mount lands on the newest message even when a burst
@@ -1250,6 +1308,9 @@ export default function ChatScreen() {
         setChatLoading(false);
         topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
       });
+      // Background fill for the rest of the parked window — armed OUTSIDE
+      // the transition (a paced timer, not state), guarded by the open seq.
+      startWindowGrower(seq, list.length);
       const emptyAssistant = list.filter(m => m.role === 'assistant' && !(m.content ?? '').trim()).length;
       console.log('[chat] opened chat:', chat.id, 'messages:', list.length, `(batched: ${batched}, type: ${chat.type}, emptyAssistant: ${emptyAssistant})`);
 
@@ -1283,7 +1344,7 @@ export default function ChatScreen() {
         // Restore the previous conversation — a failed open must not leave
         // the screen empty after the optimistic unrender.
         if (prevMessages.length > 0) {
-          const restoreWindowStart = Math.max(0, prevMessages.length - MESSAGE_WINDOW);
+          const restoreWindowStart = Math.max(0, prevMessages.length - INITIAL_TAIL);
           applyMessages(() => prevMessages);
           setWindowStart(restoreWindowStart);
           // Round 40: the restored list also mounts behind the mask.
@@ -1298,7 +1359,7 @@ export default function ChatScreen() {
       }
       showErrorToast(e, 'Could not open chat');
     }
-  }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream, armListReveal, probeRunningTasks]);
+  }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream, armListReveal, probeRunningTasks, startWindowGrower, stopWindowGrower]);
 
   // Amplify ProjectSidebar empty-chat guard: reset in place, never push a
   // second empty chat; no-op when the current chat is already empty.
@@ -1315,6 +1376,7 @@ export default function ChatScreen() {
     setChatTitle('New Chat');
     applyMessages(() => []);
     setWindowStart(0);
+    stopWindowGrower();
     armListReveal(0);
     setChatLoading(false);
     // Task 39-3: a new chat = a new draft — attachments do not carry over
@@ -1322,7 +1384,7 @@ export default function ChatScreen() {
     setAttachments([]);
     // Fresh chat — restore the mode's remembered model (lib/model-prefs).
     void applyModelPreference(isAgentMode ? 'agent' : 'chat');
-  }, [detachStream, applyMessages, isAgentMode, applyModelPreference, armListReveal]);
+  }, [detachStream, applyMessages, isAgentMode, applyModelPreference, armListReveal, stopWindowGrower]);
 
   // Task 39-3 (39-2 wiring): sessionEpoch bumps on boot/signIn/signOut/
   // switchAccount. The FIRST epoch after mount is the baseline — any LATER
@@ -1348,6 +1410,7 @@ export default function ChatScreen() {
     setChatTitle('New Chat');
     applyMessages(() => []);
     setWindowStart(0);
+    stopWindowGrower();
     armListReveal(0);
     setChatLoading(false);
     setMcpArmed(false);
@@ -1367,7 +1430,7 @@ export default function ChatScreen() {
     setCaptchaVisible(false);
     setCaptchaFullscreen(false);
     historyDrawerRef.current?.close();
-  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback, clearBusyRetry, armListReveal, setIsStreaming]);
+  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback, clearBusyRetry, armListReveal, setIsStreaming, stopWindowGrower]);
 
   // Post-stream persistence (review 3-f P0): the z.ai server chat MUST be
   // updated after every turn. Timestamps use unix SECONDS per R3 §2.6.
@@ -2867,25 +2930,17 @@ export default function ChatScreen() {
                 </View>
               ) : null
             }
-            // Render-performance round (user: "messages render one at a time
-            // and it's slow — web is faster"): the whole Task-31 window mounts
-            // in ONE commit — web parity with Amplify, which renders every
-            // message in a single map() pass. There is no batch cascade, so
-            // the newest on-screen row exists in the SAME commit as the
-            // oldest and the land-at-bottom latch settles in one hop; the
-            // Round-40 reveal mask already hides this burst behind the
-            // skeleton. Follow-up batches (load-older prepends, live appends)
-            // are frame-aligned instead of a 50ms tick.
-            // Render-performance round 2 (audit fix, THE memory leak): this
-            // used to be Math.max(visibleMessages.length, 6) — it tracked the
-            // list length, so on any live chat (windowStart===0) or after
-            // load-older the render mask re-covered EVERY row on EVERY data
-            // change, windowSize={9} was neutralized, nothing was ever
-            // unmounted, and every stream flush re-reconciled the whole
-            // history (the 4-5x-vs-web lag + the ~1.2GB close spike).
-            // MESSAGE_WINDOW is a constant: the open swap mounts its full
-            // ≤10-row window in one commit (the one-commit intent preserved)
-            // while windowSize actually windows everything else.
+            // Render-performance round 3 (demand render): the open swap's
+            // data IS the newest INITIAL_TAIL rows — that tiny slice is the
+            // whole one-commit burst (sub-second even for heavy agent
+            // messages; the 10-row window burst was the 10-15 s open). The
+            // background grower extends the data one paced row at a time
+            // toward MESSAGE_WINDOW; top-edge hits page older history in
+            // (PAGE_OLDER). Round 2's constant stays correct — it covers
+            // the tail slice at mount time while windowSize={9} windows
+            // everything else (round 2 fixed the length-tracking leak that
+            // kept every row mounted forever: the 4-5x-vs-web lag + the
+            // ~1.2GB close spike).
             initialNumToRender={MESSAGE_WINDOW}
             maxToRenderPerBatch={16}
             updateCellsBatchingPeriod={16}
