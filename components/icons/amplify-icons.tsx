@@ -334,6 +334,42 @@ const TREE_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } = {
   ],
 };
 
+/** Zap (bolt) — Phosphor "lightning-fill" (user directive: replace the wrench
+ *  as the generic tool-call glyph with a zap/bolt). Same 256×256 fill family
+ *  as the other Phosphor tool glyphs in this set. */
+const ZAP_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } = {
+  viewBox: "0 0 256 256",
+  defaultMode: 'fill',
+  geoms: [
+  { k: 'path', d: "m213.85 125.46l-112 120a8 8 0 0 1-13.69-7l14.66-73.33l-57.63-21.64a8 8 0 0 1-3-13l112-120a8 8 0 0 1 13.69 7l-14.7 73.41l57.63 21.61a8 8 0 0 1 3 12.95Z", fill: true, sw: undefined },
+  ],
+};
+
+export function ZapIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
+  const g = ZAP_GEOM;
+  const s = strokeWidth;
+  return (
+    <Svg width={size} height={size} viewBox={g.viewBox} fill="none">
+      {g.geoms.map((it, i) => {
+        switch (it.k) {
+          case 'path':
+            return <Path key={i} d={it.d} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'circle':
+            return <Circle key={i} cx={it.cx} cy={it.cy} r={it.r} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'rect':
+            return <Rect key={i} x={it.x} y={it.y} width={it.w} height={it.h} rx={it.rx} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'polyline':
+            return <Polyline key={i} points={it.pts} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'line':
+            return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={color} strokeWidth={s ?? it.sw} strokeLinecap="round" />;
+          default:
+            return null;
+        }
+      })}
+    </Svg>
+  );
+}
+
 export function TreeIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
   const g = TREE_GEOM;
   const s = strokeWidth;

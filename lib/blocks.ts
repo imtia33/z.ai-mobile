@@ -38,7 +38,7 @@ import {
   PlanIcon,
   SearchIcon,
   TerminalIcon,
-  WrenchIcon,
+  ZapIcon,
   type AmplifyIconProps,
 } from '@/components/icons/amplify-icons';
 import React from 'react';
@@ -243,7 +243,9 @@ export function getToolMeta(name: string): ToolMeta {
   if (/search|grep|query|find/i.test(name)) return { icon: SearchIcon, tone: 'accent' };
   if (/bash|shell|exec|command|python|script|run/i.test(name)) return { icon: TerminalIcon, tone: 'neutral' };
   if (THINK_TOOL_RE.test(name)) return { icon: BrainIcon, tone: 'default' };
-  return { icon: WrenchIcon, tone: 'neutral' }; // MCP / unknown tools
+  // MCP / unknown tools — user directive: the generic tool glyph is the
+  // zap/bolt (replaces the wrench).
+  return { icon: ZapIcon, tone: 'neutral' };
 }
 
 function basename(path: string): string {

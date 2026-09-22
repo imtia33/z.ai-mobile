@@ -76,7 +76,7 @@ import {
   resultAt,
   type ToolCallsBlock,
 } from '@/lib/blocks';
-import { AgentIcon, WrenchIcon } from '@/components/icons/amplify-icons';
+import { AgentIcon, ZapIcon } from '@/components/icons/amplify-icons';
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer';
 import { theme, resolveScheme } from '@/constants/tokens';
 import { Shimmer } from '../markdown/ThinkingPanel';
@@ -339,8 +339,9 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
               // generic row.
               const isDelegate = isDelegateCall(name, args);
               // Round 39: tool glyphs are amplify-icons components (lib/
-              // blocks TOOL_META); unknown-tool fallback = the WrenchIcon.
-              const Glyph = name ? getToolMeta(name).icon : WrenchIcon;
+              // blocks TOOL_META); unknown-tool fallback = the ZapIcon
+              // (user directive: zap/bolt replaces the wrench).
+              const Glyph = name ? getToolMeta(name).icon : ZapIcon;
               return (
                 <Pressable
                   key={step.key}

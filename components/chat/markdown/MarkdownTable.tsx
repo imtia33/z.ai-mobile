@@ -11,7 +11,8 @@
  *   .table__scroll-container  overflow-x auto (horizontal ScrollView).
  *   .table__content        font 14/20 (text-sm), min-w-[600px] (user's JSX).
  *   .table__header         bg surface-secondary (gray band, blends with the
- *                          root frame), border-bottom 1px separator@50%.
+ *                          root frame); the 1px border-bottom was removed
+ *                          (user directive — the body card edge separates).
  *   .table__column (th)    padding 10px 16px (py-2.5 px-4), text 12/16,
  *                          weight 500, color muted, nowrap; ::after = 1px×16
  *                          vertical separator on the right edge, radius 4,
@@ -142,12 +143,12 @@ function makeStyles(c: ColorPalette) {
       overflow: 'hidden',
       marginBottom: 16,
     },
-    // .table__header: gray band (blends with the frame) + separator@50% rule
+    // .table__header: gray band (blends with the frame). User directive: the
+    // header row's border-bottom is REMOVED — the white body card starting
+    // under the gray band already separates header from body.
     headerRow: {
       flexDirection: 'row',
       backgroundColor: c.surfaceSecondary,
-      borderBottomWidth: 1,
-      borderBottomColor: `${c.separator}80`, // separator @50% ink
     },
     // .table__column: py-2.5 px-4, text-xs 12/16 medium muted, nowrap
     th: {

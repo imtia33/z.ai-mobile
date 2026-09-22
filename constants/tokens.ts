@@ -278,6 +278,9 @@ const light = {
     messagesCodeBackground: '#FFFFFF',
     messagesInlineCodeBackground: '#EFEFF0',
     messagesInlineCodeText: '#18181B',
+    // ==mark== span — user: the library default #FEF08A is "too bright".
+    // Light: muted pastel amber (amber-100), keeps the mark readable.
+    messagesHighlightBackground: '#FEF3C7',
     artifactsBackground: '#FFFFFF',
     artifactsBackgroundHover: '#EBEBEC',
     artifactsBorderColor: '#DEDEE0',
@@ -430,6 +433,9 @@ const dark = {
     messagesCodeBackground: '#18181B',
     messagesInlineCodeBackground: '#232325',
     messagesInlineCodeText: '#FCFCFC',
+    // ==mark== span — dark: translucent yellow-400 tint, a soft warm wash
+    // instead of the glaring opaque marker yellow.
+    messagesHighlightBackground: 'rgba(250, 204, 21, 0.24)',
     artifactsBackground: '#18181B',
     artifactsBackgroundHover: '#27272A',
     artifactsBorderColor: '#28282C',

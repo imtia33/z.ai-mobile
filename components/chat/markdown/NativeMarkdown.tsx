@@ -38,7 +38,8 @@
  * Styling: markdownStyle mirrors the legacy makeStyles() answer typography
  * (MarkdownRenderer.tsx — HEADING_SCALE_ANSWER, 18/28 body, 14 block margin,
  * HeroUI tokens). Divergences by native-API limits, documented inline:
- * blockquote renders borderless (full-box border only) → bg callout;
+ * blockquote draws the web-prose left bar (borderWidth = LEFT bar width in
+ * the native API) but not the web's italic (no italic field);
  * h6 loses uppercase/letter-spacing (no such style fields); strong uses the
  * 'bold' step (no 600).
  */
@@ -234,6 +235,9 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
         // border — transparent kills it.
         borderColor: 'transparent',
       },
+      // ==mark== — user: library default #FEF08A is too bright; the muted
+      // token (translucent yellow on dark) keeps the mark readable.
+      highlight: { backgroundColor: c.elements.messagesHighlightBackground },
       codeBlock: {
         fontSize: 12,
         color: CODE_BLOCK_LEAVES.fg,
@@ -314,17 +318,21 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
     h4: heading(4),
     h5: heading(5),
     h6: heading(6),
-    // Native blockquote draws a full box border (no left-bar-only option):
-    // keep the legacy depth-2 callout surface, drop the 3px bar.
+    // Native blockquote's borderWidth/borderColor ARE a LEFT BAR (docs:
+    // "borderColor — Left border color", "borderWidth — Left border width"),
+    // so the web prose look is directly expressible: 0.25rem bar + transparent
+    // bg + weight 500 (the web also italicizes — no italic field natively).
     blockquote: {
       fontSize: 18,
       lineHeight: 28,
-      color: c.elements.textSecondary,
-      backgroundColor: c.elements.bgDepth2,
+      color: c.elements.textPrimary,
+      fontWeight: '500',
+      backgroundColor: 'transparent',
       borderColor: c.border,
-      borderWidth: 0,
-      borderRadius: 6,
-      padding: 8,
+      borderWidth: 4,
+      gapWidth: 12,
+      borderRadius: 0,
+      padding: 0,
       marginBottom: BLOCK_MARGIN,
     },
     list: {
@@ -363,6 +371,10 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
       underline: false, // a { text-decoration: none }
     },
     strong: { color: c.elements.textPrimary }, // fontWeight 'bold' — no 600 step
+    // ==mark== — user: library default #FEF08A is too bright; the muted
+    // token (pastel amber on light / translucent yellow on dark) keeps the
+    // mark readable.
+    highlight: { backgroundColor: c.elements.messagesHighlightBackground },
     table: {
       fontSize: 14, // td text-sm
       color: c.foreground,
@@ -401,9 +413,11 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
 
 /** md4c parser flags — the z.ai web renders these extended spans and the
  *  native parser supports all of them; every one defaulted OFF:
- *   - ==highlight==  (HighlightStyle — default #FEF08A marker yellow)
- *   - __underline__  (underscores become underline markers — asterisks
- *                    keep bold, so **bold** is unaffected)
+ *   - ==highlight==  (HighlightStyle — soft token, no marker yellow)
+ *   - _underline_ / __underline__  (MD_FLAG_UNDERLINE turns underscore runs
+ *                    into underline spans — asterisks keep bold/em, so
+ *                    **bold** and *em* are unaffected; intraword underscores
+ *                    like snake_case stay literal, same as CommonMark)
  *   - ^superscript^ / ~subscript~
  *  (latexMath stays at its default true — inline/block KaTeX already work.) */
 const MD4C_FLAGS: Md4cFlags = {
@@ -412,6 +426,16 @@ const MD4C_FLAGS: Md4cFlags = {
   superscript: true,
   subscript: true,
 };
+
+/** remend config for the streamdown worklet — singleTilde DISABLED (user:
+ *  "subscript does not work"). remend's singleTilde handler escapes
+ *  INTRAWORD single tildes (H~2~O → H\~2\~O) to protect comparison text
+ *  like "a ~ b" — but with md4c subscript ON, intraword tildes are exactly
+ *  how subscripts are written, so the escaping destroyed them. Disabled:
+ *  the parser itself only pairs tildes that form valid ~sub~ spans.
+ *  Module-level const: a fresh inline object would re-run the worklet job
+ *  every render (useStreamdownMarkdown gates on its JSON key). */
+const REMEND_CONFIG = { singleTilde: false };
 
 function NativeMarkdownImpl({
   content,
@@ -469,6 +493,7 @@ function NativeMarkdownImpl({
             selectable
             markdownStyle={mdStyle}
             md4cFlags={MD4C_FLAGS}
+            remendConfig={REMEND_CONFIG}
             onLinkPress={handleLinkPress}
           />
         );
