@@ -1020,3 +1020,37 @@ export const MarkdownRenderer = memo(
   MarkdownRendererImpl,
   (a, b) => a.content === b.content && a.streaming === b.streaming && a.variant === b.variant,
 );
+
+// ─── Standalone table view (native pipeline fallback) ────────────────────
+// NativeMarkdown extracts GFM tables BEFORE the markdown reaches the native
+// renderer (user directive: "the table in markdown should be the old table —
+// the JS fallback one — not the current native one") and renders them through
+// this component: the exact HeroUI-replica MarkdownTable + cell/flow-pill
+// logic the legacy pipeline uses, wrapped so the native segment list can
+// mount it directly with a parsed table block.
+
+export interface MarkdownTableViewProps {
+  block: Extract<Block, { type: 'table' }>;
+  variant?: MarkdownVariant;
+}
+
+export function MarkdownTableView({ block, variant = 'answer' }: MarkdownTableViewProps) {
+  const scheme = resolveScheme(useColorScheme()); // Rule 5: dark-first default
+  const c = theme(scheme);
+  const isDark = scheme === 'dark';
+  const s = useMemo(() => makeStyles(c, variant), [c, variant]);
+  const ctx: InlineCtx = useMemo(
+    () => ({
+      tokens: c,
+      variant,
+      inlineCode: s.inlineCode,
+      pillWrap: s.pillWrap,
+      pillText: s.pillText,
+      paraFlow: s.paraFlow,
+      selectable: true,
+      isDark,
+    }),
+    [c, variant, s, isDark],
+  );
+  return <>{renderTable(block, s, ctx, 'ntable')}</>;
+}

@@ -45,10 +45,12 @@
 import { memo, useCallback, useMemo } from 'react';
 import { Linking, useColorScheme, View } from 'react-native';
 import { StreamdownText } from 'react-native-streamdown';
-import type { MarkdownStyle } from 'react-native-enriched-markdown';
+import type { MarkdownStyle, Md4cFlags } from 'react-native-enriched-markdown';
 
 import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/tokens';
 import { RichContentWebView } from './RichContentWebView';
+import { isTableOpener, parseBlocks, tableEndIndex, type Block } from './parser';
+import { MarkdownTableView } from './MarkdownRenderer';
 
 // ─── Rich-fence splitting (mermaid / chart keep the WebView pipeline) ────
 
@@ -57,6 +59,7 @@ const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)\s*$/;
 
 type NativeSegment =
   | { kind: 'md'; text: string }
+  | { kind: 'table'; source: string }
   | { kind: 'rich'; rich: 'mermaid' | 'chart'; source: string };
 
 function isRichLang(lang: string): 'mermaid' | 'chart' | null {
@@ -66,8 +69,16 @@ function isRichLang(lang: string): 'mermaid' | 'chart' | null {
   return null;
 }
 
-/** Split CLOSED mermaid/chart fences into RichContentWebView segments; all
- *  other lines flow to the native renderer (parser.ts 29-b parity). */
+/** Split CLOSED mermaid/chart fences into RichContentWebView segments and
+ *  GFM tables into JS-fallback table segments; all other lines flow to the
+ *  native renderer (parser.ts 29-b parity).
+ *
+ * Tables (user directive: "the table in markdown should be the old table —
+ * the JS fallback one — not the current native one"): the native md4c table
+ * renderer is REPLACED by the legacy JS pipeline (parseBlocks →
+ * MarkdownTableView → the HeroUI-replica MarkdownTable with column
+ * water-filling). The same opener predicate parseBlocks uses decides where
+ * a table starts, so the split can never disagree with the parser. */
 function splitRichFences(content: string): NativeSegment[] {
   const lines = content.split('\n');
   const segments: NativeSegment[] = [];
@@ -97,6 +108,31 @@ function splitRichFences(content: string): NativeSegment[] {
           continue;
         }
       }
+      // Plain (or unclosed rich) fence — keep fence + body verbatim in the
+      // md buffer, and SKIP table detection until the fence closes: a
+      // pipe-looking line inside a code fence is CODE, not a table
+      // (parseBlocks parity: its fence branch consumes the body first).
+      mdBuffer.push(lines[i]);
+      i += 1;
+      while (i < lines.length) {
+        mdBuffer.push(lines[i]);
+        const close = FENCE_OPEN_RE.exec(lines[i]);
+        const closed = close && close[1][0] === marker[0] && close[1].length >= marker.length;
+        i += 1;
+        if (closed) break;
+      }
+      continue;
+    }
+    // GFM table opener → extract the WHOLE table as a JS-fallback segment.
+    if (isTableOpener(lines, i)) {
+      const end = tableEndIndex(lines, i);
+      if (mdBuffer.length) {
+        segments.push({ kind: 'md', text: mdBuffer.join('\n') });
+        mdBuffer = [];
+      }
+      segments.push({ kind: 'table', source: lines.slice(i, end).join('\n') });
+      i = end;
+      continue;
     }
     mdBuffer.push(lines[i]);
     i++;
@@ -193,6 +229,10 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
         fontSize: 12,
         color: c.elements.messagesInlineCodeText,
         backgroundColor: c.elements.messagesInlineCodeBackground,
+        // User directive: "the inline code has border — remove it". The
+        // enriched-markdown default paints inline code with a #F8D7DA
+        // border — transparent kills it.
+        borderColor: 'transparent',
       },
       codeBlock: {
         fontSize: 12,
@@ -236,6 +276,10 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
         textAlign: 'center',
         marginTop: 4,
         marginBottom: 2,
+        // User directive: block math had a near-white box (the enriched
+        // default #F3F4F6 background) making the content unreadable on the
+        // dark theme — transparent matches the web KaTeX rendering.
+        backgroundColor: 'transparent',
       },
       inlineMath: { color: muted },
       thematicBreak: { color: c.border, height: 1, marginTop: 12, marginBottom: 12 },
@@ -298,6 +342,10 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
       fontSize: 14, // round-40 inline-code answer size
       color: c.elements.messagesInlineCodeText,
       backgroundColor: c.elements.messagesInlineCodeBackground,
+      // User directive: "the inline code has border — remove it". The
+      // enriched-markdown default paints inline code with a #F8D7DA
+      // border — transparent kills it.
+      borderColor: 'transparent',
     },
     codeBlock: {
       fontSize: 14,
@@ -341,11 +389,29 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
       textAlign: 'center',
       marginTop: 6,
       marginBottom: BLOCK_MARGIN,
+      // User directive: block math had a near-white box (the enriched
+      // default #F3F4F6 background) making the content unreadable on the
+      // dark theme — transparent matches the web KaTeX rendering.
+      backgroundColor: 'transparent',
     },
     inlineMath: { color: c.elements.textPrimary },
     thematicBreak: { color: c.border, height: 1, marginTop: 22, marginBottom: 22 },
   };
 }
+
+/** md4c parser flags — the z.ai web renders these extended spans and the
+ *  native parser supports all of them; every one defaulted OFF:
+ *   - ==highlight==  (HighlightStyle — default #FEF08A marker yellow)
+ *   - __underline__  (underscores become underline markers — asterisks
+ *                    keep bold, so **bold** is unaffected)
+ *   - ^superscript^ / ~subscript~
+ *  (latexMath stays at its default true — inline/block KaTeX already work.) */
+const MD4C_FLAGS: Md4cFlags = {
+  highlight: true,
+  underline: true,
+  superscript: true,
+  subscript: true,
+};
 
 function NativeMarkdownImpl({
   content,
@@ -371,17 +437,30 @@ function NativeMarkdownImpl({
 
   return (
     <View>
-      {segments.map((seg, i) =>
-        seg.kind === 'rich' ? (
-          <RichContentWebView
-            key={`rich-${i}`}
-            kind={seg.rich}
-            source={seg.source}
-            isDark={scheme === 'dark'}
-            textColor={c.elements.textPrimary}
-            mutedColor={c.muted}
-          />
-        ) : (
+      {segments.map((seg, i) => {
+        if (seg.kind === 'rich') {
+          return (
+            <RichContentWebView
+              key={`rich-${i}`}
+              kind={seg.rich}
+              source={seg.source}
+              isDark={scheme === 'dark'}
+              textColor={c.elements.textPrimary}
+              mutedColor={c.muted}
+            />
+          );
+        }
+        if (seg.kind === 'table') {
+          // JS-fallback table (HeroUI replica) — the native table renderer
+          // is bypassed entirely (user directive). parseBlocks on the table
+          // source yields exactly one table block (the opener predicate
+          // guarantees the delimiter row; a degenerate parse renders null).
+          const blocks = parseBlocks(seg.source);
+          const table = blocks.find((b: Block): b is Extract<Block, { type: 'table' }> => b.type === 'table');
+          if (!table) return null;
+          return <MarkdownTableView key={`table-${i}`} block={table} variant={variant === 'thought' ? 'thought' : 'answer'} />;
+        }
+        return (
           <StreamdownText
             key={`md-${i}`}
             markdown={seg.text}
@@ -389,10 +468,11 @@ function NativeMarkdownImpl({
             streamingAnimation={streaming ?? false}
             selectable
             markdownStyle={mdStyle}
+            md4cFlags={MD4C_FLAGS}
             onLinkPress={handleLinkPress}
           />
-        ),
-      )}
+        );
+      })}
     </View>
   );
 }

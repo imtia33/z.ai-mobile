@@ -115,6 +115,18 @@ function RowMountReporter({
   return <>{children}</>;
 }
 
+/** Coalesced stream-flush interval (ms) — the render cadence for streamed
+ *  markdown. 280ms ≈ 3.5 renders/s: well under perception lag, and 10-50×
+ *  fewer re-renders than per-token flushing on a fast stream. */
+const STREAM_FLUSH_MS = 280;
+/** Quiet-close re-attach loop caps: one listen per interval, growing from
+ *  1.5s to the 6s cap, giving up after MAX_ATTACH_RETRIES silent closes in
+ *  a row (~1 min of silence) — the partial answer stays, a later chat
+ *  re-open re-attaches, and a runaway loop can never pin the transport. */
+const ATTACH_RETRY_BASE_MS = 1500;
+const ATTACH_RETRY_MAX_MS = 6000;
+const MAX_ATTACH_RETRIES = 12;
+
 export default function ChatScreen() {
   const router = useRouter();
   // Task 39-3: sessionEpoch bumps on every login/logout/account-switch
@@ -214,6 +226,21 @@ export default function ChatScreen() {
   }, [attachments]);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  // ── Quiet-close re-attach (web parity for long-running tool turns) ────
+  // The z.ai server STOPS streaming (and eventually closes the SSE response)
+  // while a long tool execution runs — the turn is NOT over. The web keeps
+  // the pause button because it knows the stream is alive-but-silent; the
+  // parity fix keeps isStreaming true and re-attaches via /api/chat/continue
+  // (replays buffered events + continues). These refs own that loop.
+  const quietCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const attachRetryCountRef = useRef(0);
+  const clearQuietCloseTimer = useCallback(() => {
+    if (quietCloseTimerRef.current) {
+      clearTimeout(quietCloseTimerRef.current);
+      quietCloseTimerRef.current = null;
+    }
+  }, []);
+  useEffect(() => () => clearQuietCloseTimer(), [clearQuietCloseTimer]);
   const listRef = useRef<FlatList>(null);
   // Task 30-a (thought-expand scroll jump): the old onContentSizeChange
   // called scrollToEnd UNCONDITIONALLY, so expanding a collapsible block
@@ -477,6 +504,39 @@ export default function ChatScreen() {
     setMessages(next);
   }, []);
 
+  // ── Coalesced stream flush (user: "load the message when we have rendered
+  // all the markdowns, not like continuously render and load — this lags") ──
+  // Per-delta state writes re-parse/re-layout the growing markdown on EVERY
+  // token. The stream data itself is losslessly buffered (the block
+  // accumulator / text buffers keep every byte); only the STATE WRITE is
+  // coalesced to one trailing-edge write per STREAM_FLUSH_MS. Latest write
+  // wins — a snapshot of the buffers, so nothing is ever dropped.
+  const streamFlushRef = useRef<{
+    timer: ReturnType<typeof setTimeout> | null;
+    write: (() => void) | null;
+  }>({ timer: null, write: null });
+  const coalesceStreamWrite = useCallback((write: () => void) => {
+    streamFlushRef.current.write = write; // latest snapshot wins
+    if (streamFlushRef.current.timer) return;
+    streamFlushRef.current.timer = setTimeout(() => {
+      streamFlushRef.current.timer = null;
+      const w = streamFlushRef.current.write;
+      streamFlushRef.current.write = null;
+      w?.();
+    }, STREAM_FLUSH_MS);
+  }, []);
+  /** Terminal settles flush the tail immediately (last ≤280ms of tokens
+   *  must be on screen before done/status flips). */
+  const flushStreamWriteNow = useCallback(() => {
+    if (streamFlushRef.current.timer) {
+      clearTimeout(streamFlushRef.current.timer);
+      streamFlushRef.current.timer = null;
+    }
+    const w = streamFlushRef.current.write;
+    streamFlushRef.current.write = null;
+    w?.();
+  }, []);
+
   const patchConfig = useCallback((patch: Partial<ChatConfig>) => {
     setConfig(prev => ({ ...prev, ...patch }));
   }, []);
@@ -496,6 +556,8 @@ export default function ChatScreen() {
     abortControllerRef.current = null;
     controller?.abort();
     setIsStreaming(false);
+    clearQuietCloseTimer();
+    attachRetryCountRef.current = 0;
     blockAccumulatorRef.current = null;
     blocksModeRef.current = false;
     const attachId = activeAttachIdRef.current;
@@ -503,7 +565,7 @@ export default function ChatScreen() {
       attachTriedRef.current.delete(attachId);
       activeAttachIdRef.current = null;
     }
-  }, []);
+  }, [clearQuietCloseTimer]);
 
   // ── Auto-attach to a RUNNING server turn (R2 §6.5 + §7) ──────────────────
   // A turn started from the web (or another device) keeps generating
@@ -518,26 +580,54 @@ export default function ChatScreen() {
   // from the start, the FIRST delta REPLACES the persisted partial content
   // (appending would double the prefix) and the block accumulator seeds
   // from EMPTY legacy strings (never the stale persisted partial).
-  const attachLiveStream = useCallback(async (attachId: string) => {
+  const attachLiveStream = useCallback(async (attachId: string, opts?: { autoRetry?: boolean }) => {
     attachTriedRef.current.add(attachId);
     activeAttachIdRef.current = attachId; // detachStream re-arms on switch-away
+    if (!opts?.autoRetry) attachRetryCountRef.current = 0; // manual attach resets the loop
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setIsStreaming(true);
-    // Replay-rebuild flags (closure-local per attach): the first answer /
-    // thinking delta REPLACES the persisted partial instead of appending.
+    // Replay-rebuild flags + buffers (closure-local per attach): the first
+    // answer / thinking delta REPLACES the persisted partial instead of
+    // appending. Deltas buffer locally and only the COALESCED snapshot
+    // writes state (STREAM_FLUSH_MS cadence — see coalesceStreamWrite).
     let replayAnswerStarted = false;
     let replayThinkingStarted = false;
+    let answerBuf = '';
+    let thinkingBuf = '';
 
     const syncBlocks = () => {
       const acc = blockAccumulatorRef.current;
       if (!acc) return;
-      const blocks = acc.getBlocks();
-      applyMessages(prev => prev.map(m =>
-        m.id === attachId
-          ? { ...m, content_blocks: blocks, content: acc.getText(), thinkingContent: acc.getThinking() }
-          : m
-      ));
+      coalesceStreamWrite(() => {
+        const blocks = acc.getBlocks();
+        applyMessages(prev => prev.map(m =>
+          m.id === attachId
+            ? { ...m, content_blocks: blocks, content: acc.getText(), thinkingContent: acc.getThinking() }
+            : m
+        ));
+      });
+    };
+
+    /** One more listen after a silent close — the backoff-capped retry
+     *  loop (web parity: keep streaming while the server turn runs). */
+    const scheduleAttachRetry = () => {
+      clearQuietCloseTimer();
+      const attempt = attachRetryCountRef.current + 1;
+      attachRetryCountRef.current = attempt;
+      if (attempt > MAX_ATTACH_RETRIES) {
+        console.warn('[chat] attach retry loop exhausted — leaving the partial answer as-is');
+        if (abortControllerRef.current === null) setIsStreaming(false);
+        return;
+      }
+      const delay = Math.min(ATTACH_RETRY_BASE_MS * attempt, ATTACH_RETRY_MAX_MS);
+      console.log(`[chat] stream closed without phase:done — re-attaching in ${delay}ms (attempt ${attempt}/${MAX_ATTACH_RETRIES})`);
+      quietCloseTimerRef.current = setTimeout(() => {
+        quietCloseTimerRef.current = null;
+        // Stand down if a newer stream/turn took over while we waited.
+        if (abortControllerRef.current !== null || activeAttachIdRef.current !== null) return;
+        void attachLiveStream(attachId, { autoRetry: true });
+      }, delay);
     };
 
     try {
@@ -549,22 +639,21 @@ export default function ChatScreen() {
             return;
           }
           if (phase === 'answer') {
-            const first = !replayAnswerStarted;
+            answerBuf = replayAnswerStarted ? answerBuf + delta : delta;
             replayAnswerStarted = true;
-            applyMessages(prev => prev.map(m =>
-              m.id === attachId
-                ? { ...m, content: first ? delta : (m.content ?? '') + delta }
-                : m
-            ));
           } else if (phase === 'thinking') {
-            const first = !replayThinkingStarted;
+            thinkingBuf = replayThinkingStarted ? thinkingBuf + delta : delta;
             replayThinkingStarted = true;
-            applyMessages(prev => prev.map(m =>
-              m.id === attachId
-                ? { ...m, thinkingContent: first ? delta : (m.thinkingContent ?? '') + delta }
-                : m
-            ));
+          } else {
+            return;
           }
+          // Coalesced write: one state write per STREAM_FLUSH_MS (buffers
+          // keep every delta — the snapshot is lossless).
+          coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
+            m.id === attachId
+              ? { ...m, content: answerBuf, thinkingContent: thinkingBuf }
+              : m
+          )));
         },
         onCompletion: (data) => {
           const p = data?.phase ?? '';
@@ -578,12 +667,13 @@ export default function ChatScreen() {
             // Seed ONLY replayed-so-far strings. If the block events arrive
             // before any delta (agent turns start with tools), the state
             // still holds the STALE persisted partial — seeding it would
-            // duplicate once the replay re-delivers the same content.
+            // duplicate once the replay re-delivers the same content. The
+            // LOCAL buffers (not state) are the source of truth — state
+            // lags them by up to STREAM_FLUSH_MS.
             const seeded = replayAnswerStarted;
-            const cur = messagesRef.current.find(m => m.id === attachId);
             blockAccumulatorRef.current.seedLegacy(
-              seeded ? (cur?.content ?? '') : '',
-              seeded ? (cur?.thinkingContent ?? '') : '',
+              seeded ? answerBuf : '',
+              seeded ? thinkingBuf : '',
             );
           }
           blockAccumulatorRef.current.push(data);
@@ -616,20 +706,33 @@ export default function ChatScreen() {
         onNotification: (type, content) => {
           console.log('[chat] attach notification:', type, content);
         },
-        onDone: () => {
-          // The server marks its own record done — mirror locally so the
-          // bubble leaves the streaming state.
-          applyMessages(prev => prev.map(m =>
-            m.id === attachId ? { ...m, done: true } : m
-          ));
-          if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
-          // Global state write only from the CURRENT stream: a detached
-          // (switched-away) stream settles as onDone too and must not
-          // clobber the next chat's isStreaming — detachStream owns that.
-          if (abortControllerRef.current === controller) {
-            abortControllerRef.current = null;
-            setIsStreaming(false);
+        onDone: ({ completed }) => {
+          flushStreamWriteNow();
+          if (completed) {
+            // The server marked its own record done — mirror locally so the
+            // bubble leaves the streaming state.
+            attachRetryCountRef.current = 0;
+            applyMessages(prev => prev.map(m =>
+              m.id === attachId ? { ...m, done: true } : m
+            ));
+            if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
+            // Global state write only from the CURRENT stream: a detached
+            // (switched-away) stream settles as onDone too and must not
+            // clobber the next chat's isStreaming — detachStream owns that.
+            if (abortControllerRef.current === controller) {
+              abortControllerRef.current = null;
+              setIsStreaming(false);
+            }
+            return;
           }
+          // Silent close WITHOUT phase:done — the server-side agent is very
+          // likely still running (long tool execution; z.ai closes the SSE
+          // while it works). Keep the streaming state alive and listen again
+          // (web parity: the pause button stays while the stream is silent).
+          if (controller.signal.aborted) return; // user stop / mid-stream switch
+          if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
+          if (abortControllerRef.current === controller) abortControllerRef.current = null;
+          scheduleAttachRetry();
         },
         onError: (err) => {
           // Dead/404 turn (stream interrupted and worker gone) — leave the
@@ -652,8 +755,7 @@ export default function ChatScreen() {
         setIsStreaming(false);
       }
     }
-  }, [applyMessages]);
-
+  }, [applyMessages, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer]);
 
   // ── History integration (round-6 build-6d + 4-e open-chat spec) ──
   // Open an existing server chat: GET /chats/{id} → walk the id-tree from
@@ -1060,6 +1162,12 @@ export default function ChatScreen() {
     userMsgId: string;
     userMsgParentId: string | null;
     assistantId: string;
+    /** The prebuilt EMPTY assistant bubble (deferred mount — see
+     *  handleSend). runStream mounts it on the FIRST sign of stream life
+     *  (user: "show the messages only if there is messages, don't try to
+     *  force it") — a busy model that never delivers data leaves NO empty
+     *  bubble in the list. */
+    assistantMsg: Message;
     agentMode: boolean;
     cfg: ChatConfig;
     /** FIX B: whether the attempt being retried carried captcha_verify_param.
@@ -1109,7 +1217,14 @@ export default function ChatScreen() {
       `[chat-api] turn ids regenerated for verified retry (prior attempt was token-less): ` +
         `user ${spec.userMsgId}→${newUserMsgId} assistant ${spec.assistantId}→${newAssistantId}`,
     );
-    return { ...spec, userMsgId: newUserMsgId, assistantId: newAssistantId };
+    // The deferred assistant bubble rides the spec — remap its ids in
+    // lockstep so the retried attempt mounts it under the NEW id.
+    return {
+      ...spec,
+      userMsgId: newUserMsgId,
+      assistantId: newAssistantId,
+      assistantMsg: { ...spec.assistantMsg, id: newAssistantId, parentId: newUserMsgId },
+    };
   }, [applyMessages]);
 
   /**
@@ -1341,16 +1456,40 @@ export default function ChatScreen() {
     blockAccumulatorRef.current = null;
     blocksModeRef.current = false;
 
+    // Deferred assistant bubble (user: "show the messages only if there is
+    // messages, don't try to force it"): the empty bubble is NOT mounted by
+    // handleSend — it mounts here on the FIRST sign of stream life (token,
+    // block event, status, source). A busy model that never delivers leaves
+    // no forced empty bubble in the list; the stop button (isStreaming)
+    // is the only indicator until data arrives.
+    let assistantMounted = false;
+    const ensureAssistantBubble = () => {
+      if (assistantMounted) return;
+      assistantMounted = true;
+      applyMessages(prev =>
+        prev.some(m => m.id === spec.assistantId) ? prev : [...prev, spec.assistantMsg],
+      );
+    };
+
+    // Lossless stream buffers + coalesced state writes (see
+    // coalesceStreamWrite): the markdown re-renders at STREAM_FLUSH_MS
+    // cadence, not per token. In blocks mode the accumulator IS the buffer;
+    // in legacy mode these strings are.
+    let answerBuf = '';
+    let thinkingBuf = '';
+
     /** Push the accumulator snapshot into the streaming bubble. */
     const syncBlocks = () => {
       const acc = blockAccumulatorRef.current;
       if (!acc) return;
-      const blocks = acc.getBlocks();
-      applyMessages(prev => prev.map(m =>
-        m.id === spec.assistantId
-          ? { ...m, content_blocks: blocks, content: acc.getText(), thinkingContent: acc.getThinking() }
-          : m
-      ));
+      coalesceStreamWrite(() => {
+        const blocks = acc.getBlocks();
+        applyMessages(prev => prev.map(m =>
+          m.id === spec.assistantId
+            ? { ...m, content_blocks: blocks, content: acc.getText(), thinkingContent: acc.getThinking() }
+            : m
+        ));
+      });
     };
 
     try {
@@ -1395,21 +1534,23 @@ export default function ChatScreen() {
             return;
           }
           if (phase === 'answer') {
-            applyMessages(prev => prev.map(m =>
-              m.id === spec.assistantId
-                ? { ...m, content: m.content + delta }
-                : m
-            ));
+            answerBuf += delta;
           } else if (phase === 'thinking') {
             // Reasoning-channel accumulation (R2 §5.3) — closes the
             // documented follow-up: thinking deltas now render live in the
             // ThinkingPanel instead of being dropped.
-            applyMessages(prev => prev.map(m =>
-              m.id === spec.assistantId
-                ? { ...m, thinkingContent: (m.thinkingContent ?? '') + delta }
-                : m
-            ));
+            thinkingBuf += delta;
+          } else {
+            return;
           }
+          ensureAssistantBubble();
+          // Coalesced write — one render per STREAM_FLUSH_MS (buffers keep
+          // every delta, the snapshot is lossless).
+          coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
+            m.id === spec.assistantId
+              ? { ...m, content: answerBuf, thinkingContent: thinkingBuf }
+              : m
+          )));
         },
         onCompletion: (data) => {
           const p = data?.phase ?? '';
@@ -1420,13 +1561,14 @@ export default function ChatScreen() {
           // is never touched. Everything else keeps the legacy gate.
           const isSubagentScope = data?.scope === 'subagent';
           if (!isBlockEvent && !isSubagentScope) return; // answer/thinking deltas → onToken above
+          ensureAssistantBubble();
           if (!blockAccumulatorRef.current) blockAccumulatorRef.current = createBlockAccumulator();
           if (!blocksModeRef.current) {
             blocksModeRef.current = true;
             // Mid-stream migration: strings accumulated so far become blocks
-            // so nothing renders twice or gets lost.
-            const cur = messagesRef.current.find(m => m.id === spec.assistantId);
-            blockAccumulatorRef.current.seedLegacy(cur?.content ?? '', cur?.thinkingContent ?? '');
+            // so nothing renders twice or gets lost. The LOCAL buffers are
+            // the truth (state lags them by up to STREAM_FLUSH_MS).
+            blockAccumulatorRef.current.seedLegacy(answerBuf, thinkingBuf);
           }
           blockAccumulatorRef.current.push(data);
           syncBlocks();
@@ -1435,11 +1577,13 @@ export default function ChatScreen() {
           // Round 38-b: subagent:record mini transcript (web uz() input) →
           // the accumulator's per-task subagent store; the delegate call
           // picks it up via getBlocks() decoration.
+          ensureAssistantBubble();
           if (!blockAccumulatorRef.current) blockAccumulatorRef.current = createBlockAccumulator();
           blockAccumulatorRef.current.pushRecord(data);
           syncBlocks();
         },
         onStatus: (status) => {
+          ensureAssistantBubble();
           applyMessages(prev => prev.map(m =>
             m.id === spec.assistantId
               ? { ...m, statusHistory: [...(m.statusHistory || []), status] }
@@ -1447,6 +1591,7 @@ export default function ChatScreen() {
           ));
         },
         onSource: (source) => {
+          ensureAssistantBubble();
           applyMessages(prev => prev.map(m =>
             m.id === spec.assistantId
               ? { ...m, sources: [...(m.sources || []), source] }
@@ -1463,18 +1608,45 @@ export default function ChatScreen() {
         onNotification: (type, content) => {
           console.log('[chat] notification:', type, content);
         },
-        onDone: () => {
-          applyMessages(prev => prev.map(m =>
-            m.id === spec.assistantId ? { ...m, done: true } : m
-          ));
-          // Abort-surfaced completions (stop / mid-stream switch) settle the
-          // transport as onDone too — only the CURRENT stream may flip global
-          // streaming state, otherwise a detached stream's trailing onDone
-          // clobbers the next chat's isStreaming.
-          if (abortControllerRef.current === controller) {
-            abortControllerRef.current = null;
-            setIsStreaming(false);
+        onDone: ({ completed }) => {
+          flushStreamWriteNow();
+          if (completed) {
+            // Real completion (phase:"done") — settle exactly as before.
+            applyMessages(prev => prev.map(m =>
+              m.id === spec.assistantId ? { ...m, done: true } : m
+            ));
+            if (abortControllerRef.current === controller) {
+              abortControllerRef.current = null;
+              setIsStreaming(false);
+            }
+            return;
           }
+          // ── Quiet close (web parity fix) ──
+          // The transport ended WITHOUT phase:"done". The z.ai server does
+          // this when a tool execution runs long: the SSE stream goes
+          // silent and eventually the response just ends — but the
+          // server-side agent task keeps running (R2 §6.5). The web knows
+          // the stream is alive-but-silent and keeps the pause button; the
+          // old mobile behavior settled onDone here, which (a) dropped the
+          // stop button mid-task and (b) stranded the turn without a
+          // listener. Parity: keep isStreaming true, keep the bubble
+          // un-done, and re-attach via POST /api/chat/continue — the
+          // server replays the buffered events and continues streaming
+          // (attachLiveStream's retry loop owns the backoff).
+          if (controller.signal.aborted) return; // user stop / mid-stream switch
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null; // attachLiveStream installs its own
+          }
+          attachTriedRef.current.delete(spec.assistantId);
+          activeAttachIdRef.current = spec.assistantId;
+          clearQuietCloseTimer();
+          console.log('[chat] stream closed without phase:done — re-attaching to the running server turn');
+          quietCloseTimerRef.current = setTimeout(() => {
+            quietCloseTimerRef.current = null;
+            // Stand down if a newer stream/turn took over while we waited.
+            if (abortControllerRef.current !== null || activeAttachIdRef.current !== spec.assistantId) return;
+            void attachLiveStream(spec.assistantId, { autoRetry: true });
+          }, ATTACH_RETRY_BASE_MS);
         },
         // R2 §6.3: FRONTEND_CAPTCHA_REQUIRED (also CAPTCHA_VERIFICATION_FAILED
         // / CAPTCHA_UNAVAILABLE on a rejected token) → park the turn, open the
@@ -1492,6 +1664,8 @@ export default function ChatScreen() {
           console.log('[chat-api] aborting previous stream before captcha retry');
           controller.abort();
           setIsStreaming(false);
+          flushStreamWriteNow();
+          clearQuietCloseTimer();
 
           if (captchaAttemptsRef.current > 3) {
             captchaTurnRef.current = null;
@@ -1518,6 +1692,7 @@ export default function ChatScreen() {
         onLimitHit: (kind, code, message) => {
           console.warn('[chat] limit hit:', kind, code, message);
           setIsStreaming(false);
+          flushStreamWriteNow();
           rollbackFailedTurn(spec, kind, message);
           console.log('[chat-api] aborting stream after limit rollback');
           controller.abort();
@@ -1530,6 +1705,7 @@ export default function ChatScreen() {
           // never toast or touch global state from here.
           if (controller.signal.aborted) return;
           console.error('[chat] stream error:', error);
+          flushStreamWriteNow();
           showErrorToast(error, 'Stream error');
           discardFailedAssistant(spec.assistantId);
           setIsStreaming(false);
@@ -1556,7 +1732,7 @@ export default function ChatScreen() {
       // vanish — nothing error-marked is ever written).
       await persistTurn();
     }
-  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant]);
+  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant, attachLiveStream, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer]);
 
   /** Captcha solved → reset the parked bubble and retry the SAME turn.
    * Idempotent: the captchaTurnRef null-check makes a duplicate solve (late
@@ -1708,7 +1884,13 @@ export default function ChatScreen() {
               : m
           )
         : prev;
-      return [...withBacklink, userMsg, assistantMsg];
+      // Deferred assistant bubble (user: "show the messages only if there
+      // is messages, dont try to force it"): ONLY the user bubble mounts
+      // here. The app used to force an empty assistant bubble + shimmer
+      // assuming the stream connects — but a busy model can deliver
+      // nothing, leaving a stuck empty row. runStream mounts the assistant
+      // bubble on the FIRST sign of stream life instead (spec.assistantMsg).
+      return [...withBacklink, userMsg];
     });
     if (firstSend) pendingLandRef.current = true;
     setIsStreaming(true);
@@ -1781,6 +1963,7 @@ export default function ChatScreen() {
         userMsgId: userMsg.id,
         userMsgParentId: userMsg.parentId,
         assistantId,
+        assistantMsg,
         agentMode: isAgentMode,
         cfg,
         sentWithParam: !!captchaToken,
@@ -1835,9 +2018,14 @@ export default function ChatScreen() {
   }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream, parkTurnForCaptcha, discardFailedAssistant]);
 
   const handleStop = useCallback(() => {
+    // Kill the quiet-close re-attach loop too: an explicit stop ends the
+    // turn locally — no re-attach, pause button settles to send.
+    clearQuietCloseTimer();
+    attachRetryCountRef.current = 0;
+    activeAttachIdRef.current = null;
     abortControllerRef.current?.abort();
     setIsStreaming(false);
-  }, []);
+  }, [clearQuietCloseTimer]);
 
   const handleModelSelect = useCallback((modelId: string, modelName: string) => {
     setSelectedModel(modelId);

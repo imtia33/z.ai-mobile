@@ -282,6 +282,29 @@ function splitTableRow(line: string): string[] {
   return cells;
 }
 
+/**
+ * True when `lines[i]` opens a GFM table (pipe line whose next line is a
+ * delimiter row) — the SAME predicate parseBlocks uses, exported so the
+ * native pipeline (NativeMarkdown) can extract tables BEFORE the markdown
+ * hits the native renderer (the table renders through the JS HeroUI
+ * fallback per user directive, not the native TableStyle path).
+ */
+export function isTableOpener(lines: string[], i: number): boolean {
+  const line = lines[i];
+  return line.includes('|') && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1]);
+}
+
+/**
+ * Consume a table's rows starting at its opener (index i) — returns the
+ * index of the FIRST line that is NOT part of the table (mirrors
+ * parseBlocks' row loop: pipe lines, blank line terminates).
+ */
+export function tableEndIndex(lines: string[], i: number): number {
+  let j = i + 2; // opener + separator
+  while (j < lines.length && lines[j].includes('|') && !BLANK_RE.test(lines[j])) j += 1;
+  return j;
+}
+
 function parseAligns(sepLine: string): TableAlign[] {
   return splitTableRow(sepLine).map((cell) => {
     const left = cell.startsWith(':');

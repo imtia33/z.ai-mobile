@@ -277,7 +277,17 @@ export interface SSECallbacks {
   onSource: (source: MessageSource) => void;
   onTitle: (title: string) => void;
   onNotification: (type: string, content: string) => void;
-  onDone: () => void;
+  /**
+   * Terminal stream settle (idempotent — exactly one fire per transport).
+   * `completed` is true ONLY when the server delivered a `phase: "done"`
+   * chat:completion event. A transport that closes WITHOUT it (z.ai does
+   * this while a long tool execution runs with no stream data — the SSE
+   * response just ends) settles with completed:false: the turn is NOT
+   * finished, the server-side agent keeps running (R2 §6.5) and the
+   * web-parity response is to keep the streaming state and re-attach via
+   * /api/chat/continue — NOT to mark the message done.
+   */
+  onDone: (info: { completed: boolean }) => void;
   onError: (error: Error) => void;
   /**
    * R2 §6.3 + R1 §14.1: the server can demand an Aliyun CAPTCHA challenge
@@ -373,15 +383,20 @@ export async function streamChatCompletion(
   // second settle is a no-op).
   let finished = false;
   let cleanup: () => void = () => {}; // safe no-op until wired below
+  // Set when the server delivers `phase: "done"` — the ONLY real completion
+  // signal. A transport that ends without it settles completed:false (the
+  // long-task quiet close — see SSECallbacks.onDone).
+  let sawPhaseDone = false;
   // Published by the native-XHR fallback; null during the page-transport
   // phase, where aborts are handled by the engine transport's own listener
   // (settleSend ← onAbort).
   let activeXhr: XMLHttpRequest | null = null;
-  const finish = () => {
+  const finish = (viaPhaseDone = false) => {
+    if (viaPhaseDone) sawPhaseDone = true;
     if (finished) return;
     finished = true;
     cleanup?.();
-    callbacks.onDone();
+    callbacks.onDone({ completed: sawPhaseDone });
   };
   const fail = (err: unknown) => {
     if (finished) return;
@@ -431,13 +446,17 @@ export async function streamChatCompletion(
         const jsonStr = line.slice(5).trim();
         if (!jsonStr || jsonStr === '[DONE]') continue;
         try {
-          handleSSEEvent(JSON.parse(jsonStr) as SSEEvent, callbacks, finish);
+          handleSSEEvent(JSON.parse(jsonStr) as SSEEvent, callbacks, feedFinish);
         } catch {
           // Not JSON — skip (heartbeat / partial line)
         }
       }
     }
   };
+
+  // feed() must observe the phase:"done" flag BEFORE the (idempotent)
+  // finish fires — feedFinish is finish with the flag-raise folded in.
+  const feedFinish = (viaPhaseDone = false) => finish(viaPhaseDone);
 
   // ── Transport 1: page-context fetch (auth-parity) ──────────────────
   // The engine page (same document that minted the captcha token) issues
@@ -614,11 +633,13 @@ export async function streamChatContinue(
 
   let finished = false;
   let cleanup: () => void = () => {};
-  const finish = () => {
+  let sawPhaseDone = false;
+  const finish = (viaPhaseDone = false) => {
+    if (viaPhaseDone) sawPhaseDone = true;
     if (finished) return;
     finished = true;
     cleanup();
-    callbacks.onDone();
+    callbacks.onDone({ completed: sawPhaseDone });
   };
   const fail = (err: unknown) => {
     if (finished) return;
@@ -707,7 +728,7 @@ export async function streamChatContinue(
   xhr.send(JSON.stringify({ message_id: messageId }));
 }
 
-function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: () => void) {
+function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: (viaPhaseDone?: boolean) => void) {
   switch (event.type) {
     case 'status':
       callbacks.onStatus(event.data as MessageStatusHistory);
@@ -776,7 +797,10 @@ function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: () => 
         callbacks.onToken(data.delta_content, data.phase || 'answer');
       }
       if (data?.phase === 'done') {
-        finish();
+        // Real completion — raise the flag INSIDE finish so the settle
+        // carries completed:true even if a queued settle races (fix: the
+        // quiet-close detection must never fire after a real done).
+        finish(true);
       }
       break;
     }
