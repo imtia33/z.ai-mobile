@@ -35,7 +35,7 @@
  *     code blocks keep Shiki tokens via CodeBlock's own memo, the thinking
  *     panel keeps its open state across deltas.
  */
-import React, { memo, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Image,
   Linking,
@@ -69,6 +69,7 @@ import { SubagentChain } from './blocks/SubagentChain';
 import { TodoListCard } from './blocks/TodoListCard';
 import { GlmSegmentView } from './blocks/GlmBlockCards';
 import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
+import { useRowReady } from './rowReady';
 
 export interface ChatMessageBubbleProps {
   message: Message;
@@ -102,6 +103,13 @@ function openSource(url: string) {
 const USER_TEXT_MAX_LINES = 6;
 
 function UserMessageView({ message, tokens, styles }: { message: Message; tokens: ColorPalette; styles: Styles }) {
+  // Round 42: user rows have no deferred anatomy (plain RN Text + chips) —
+  // mounted = rendered. Report immediately so the reveal mask never waits
+  // on the heaviest-reading row class for a signal it will never send.
+  const reportRowReady = useRowReady();
+  useEffect(() => {
+    reportRowReady?.();
+  }, [reportRowReady]);
   const files = message.files ?? [];
   const images = files.filter(isImageFile);
   const otherFiles = files.filter((f) => !isImageFile(f));
@@ -225,21 +233,48 @@ function TextSegments({
   content,
   isStreaming,
   messageDone,
+  deferNonText = false,
+  heavyMounted = true,
+  onTextLayout,
 }: {
   content: string;
   isStreaming: boolean;
   messageDone: boolean;
+  /** Round 42 two-phase row: mount ONLY the md (text) segments in phase A;
+   *  reasoning/tool/mcp segments wait for the heavy phase. Streaming rows
+   *  and tool-only rows never defer (defaults keep them single-phase). */
+  deferNonText?: boolean;
+  heavyMounted?: boolean;
+  /** Fired by the FIRST md segment's layout — the row's "text is on
+   *  screen" signal (drives the reveal-mask lift + the heavy phase). */
+  onTextLayout?: () => void;
 }) {
   // Task 31 memoization: completed content parses once per string (bounded
   // module cache in lib/blocks) — FlatList remounts skip the scan entirely.
   const segments = useMemo(() => parseLegacySegments(content, messageDone), [content, messageDone]);
   if (!content) return null;
+  // The layout signal wraps only the FIRST md segment (one View, layout-
+  // neutral, kept permanently so the reconciliation shape never changes —
+  // remounting NativeMarkdown would re-parse the segment for nothing).
+  // Pure derivation (no render-phase mutation): index of the first md
+  // segment, or -1 when this instance never signals.
+  const firstMdIdx =
+    deferNonText && onTextLayout
+      ? segments.findIndex((s) => s.kind === 'md' && !!s.text)
+      : -1;
   return (
     <>
       {segments.map((seg, i) => {
         if (seg.kind === 'md' && seg.text) {
-          return <NativeMarkdown key={`md-${i}`} content={seg.text} streaming={isStreaming} />;
+          const md = <NativeMarkdown key={`md-${i}`} content={seg.text} streaming={isStreaming} />;
+          if (i === firstMdIdx) {
+            return <View key={`mdw-${i}`} onLayout={onTextLayout}>{md}</View>;
+          }
+          return md;
         }
+        // Round 42: phase A of a deferred row — heavy segments (thinking
+        // panels, tool tokens) stay unmounted until the text has laid out.
+        if (deferNonText && !heavyMounted) return null;
         if (seg.kind === 'reasoning' && seg.text) {
           return (
             <ThinkingPanel
@@ -276,11 +311,20 @@ function BlocksPipeline({
   isStreaming,
   messageDone,
   onAskSubmit,
+  deferNonText = false,
+  heavyMounted = true,
+  onTextLayout,
 }: {
   blocks: ContentBlock[];
   isStreaming: boolean;
   messageDone: boolean;
   onAskSubmit?: (text: string) => void;
+  /** Round 42 two-phase row — see TextSegments. Non-text groups (tool
+   *  accordions, todo cards, subagent chains) are the heaviest JS trees in
+   *  a history row; they mount one frame AFTER the answer text. */
+  deferNonText?: boolean;
+  heavyMounted?: boolean;
+  onTextLayout?: () => void;
 }) {
   const groups = useMemo(() => groupChainSegments(blocks), [blocks]);
   const lastGroup = groups.length - 1;
@@ -288,6 +332,9 @@ function BlocksPipeline({
   return (
     <>
       {groups.map((g, gi) => {
+        // Round 42: phase A of a deferred row — text groups only. The heavy
+        // JS trees (chain accordions, todo cards) mount in phase B.
+        if (deferNonText && !heavyMounted && g.kind !== 'text') return null;
         // Amplify: "intermediate chain segments get isStreaming=false — only
         // the LAST segment respects the global isStreaming flag." Keys use
         // the group ordinal (mid-block splits can yield two chains sharing
@@ -300,6 +347,9 @@ function BlocksPipeline({
               content={String(g.block.content ?? '')}
               isStreaming={active}
               messageDone={messageDone}
+              deferNonText={deferNonText}
+              heavyMounted={heavyMounted}
+              onTextLayout={onTextLayout}
             />
           );
         }
@@ -455,6 +505,53 @@ function AssistantMessageView({
   const hasStatuses = !!message.statusHistory && message.statusHistory.length > 0;
   const hasBlocks = hasRenderableBlocks(message);
   const messageDone = message.done === true;
+
+  // ── Round 42 two-phase hydration (user: "render the text content first,
+  // then the todo, tables, etc which makes up the most of the space
+  // consumption" + "keep the loader until text has rendered") ──
+  // A settled history row mounts its ANSWER TEXT alone (phase A), reports
+  // content-ready the moment that text is laid out (the reveal mask lifts
+  // onto real text, never onto tool cards with an empty body), and mounts
+  // the heavy JS trees (tool accordions, todo cards, thinking panels,
+  // status chips) one frame LATER (phase B). The latch freezes the
+  // decision at MOUNT: a row that was born streaming never restructures
+  // when it finishes (no unmount/remount churn at stream end), and
+  // FlatList remounts re-decide naturally (scroll-back rows defer again).
+  // The decision latches INSIDE the lazy initializer (mount-time only): the
+  // answer text must contain at least one renderable md segment (tool-only
+  // or thinking-only rows have nothing to show first — never defer), and
+  // computing that must NOT re-parse on every streaming flush (the settled
+  // row's parse hits the module cache; the streaming row never asks twice).
+  const [deferHeavy] = useState(() => {
+    if (isStreaming || message.done !== true) return false;
+    const raw = hasBlocks
+      ? (message.content_blocks ?? [])
+          .filter((b) => b.type === 'text' && typeof b.content === 'string')
+          .map((b) => String(b.content))
+          .join('\n\n')
+      : (message.content ?? '');
+    if (!raw.trim()) return false;
+    // Same parse + cache contract as TextSegments (messageDone=true here).
+    return parseLegacySegments(raw, true).some((s) => s.kind === 'md' && s.text.trim().length > 0);
+  });
+  const [heavyMounted, setHeavyMounted] = useState(!deferHeavy);
+  const textReadyRef = useRef(false);
+  const reportRowReady = useRowReady();
+  // The text wrapper's onLayout = the answer text is LAID OUT natively.
+  // Report first (the mask can lift onto the text), THEN build the heavy
+  // trees one frame later so the text frame paints before the JS work.
+  const handleTextLayout = useCallback(() => {
+    if (textReadyRef.current) return;
+    textReadyRef.current = true;
+    reportRowReady?.();
+    requestAnimationFrame(() => setHeavyMounted(true));
+  }, [reportRowReady]);
+  // Single-phase rows (user, streaming, tool-only, no-text) are ready at
+  // mount — nothing deferred, nothing worth waiting on.
+  useEffect(() => {
+    if (!deferHeavy) reportRowReady?.();
+  }, [deferHeavy, reportRowReady]);
+
   // Raw markdown of the whole message for the copy button (text blocks
   // joined — the answer markdown; thinking/tools are not part of it).
   const rawMarkdown = useMemo(() => {
@@ -484,25 +581,37 @@ function AssistantMessageView({
           isStreaming={isStreaming}
           messageDone={messageDone}
           onAskSubmit={onAskSubmit}
+          deferNonText={deferHeavy}
+          heavyMounted={heavyMounted}
+          onTextLayout={deferHeavy ? handleTextLayout : undefined}
         />
       ) : (
         <>
           {/* collapsible Thinking panel — reasoning content accumulated
               from phase:'thinking' deltas (live) or thinkingContent
-              (rehydrated messages without blocks) */}
-          {hasThinking && <ThinkingPanel content={message.thinkingContent} isStreaming={isStreaming} />}
+              (rehydrated messages without blocks) — Round 42: heavy, so it
+              waits for the text phase of a deferred row */}
+          {heavyMounted && hasThinking && <ThinkingPanel content={message.thinkingContent} isStreaming={isStreaming} />}
 
           {/* markdown body (+ legacy glm_block/details segments) */}
-          <TextSegments content={message.content} isStreaming={isStreaming} messageDone={messageDone} />
+          <TextSegments
+            content={message.content}
+            isStreaming={isStreaming}
+            messageDone={messageDone}
+            deferNonText={deferHeavy}
+            heavyMounted={heavyMounted}
+            onTextLayout={deferHeavy ? handleTextLayout : undefined}
+          />
         </>
       )}
 
-      {/* statusHistory → ToolInvocationGroup-style collapsible chips */}
-      {hasStatuses && <StatusHistoryGroup statuses={message.statusHistory!} isStreaming={isStreaming} />}
+      {/* statusHistory → ToolInvocationGroup-style collapsible chips —
+          Round 42: heavy, waits for the text phase of a deferred row */}
+      {heavyMounted && hasStatuses && <StatusHistoryGroup statuses={message.statusHistory!} isStreaming={isStreaming} />}
 
       {/* copy the whole message in raw markdown (Task 32) — hidden while
           streaming (nothing settled to copy yet) */}
-      {messageDone && <CopyRawButton raw={rawMarkdown} tokens={tokens} styles={styles} />}
+      {messageDone && heavyMounted && <CopyRawButton raw={rawMarkdown} tokens={tokens} styles={styles} />}
 
       {/* (error card removed — errors are toast-only per user directive) */}
 
