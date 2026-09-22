@@ -34,7 +34,7 @@ import {
   type LayoutChangeEvent,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import Reanimated, { FadeInDown, Easing } from 'react-native-reanimated';
+import Reanimated, { FadeInDown, Easing, cancelAnimation, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { Shimmer } from '@/components/chat/markdown/ThinkingPanel';
@@ -43,7 +43,6 @@ import { theme, resolveScheme, alpha } from '@/constants/tokens';
 import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatInputBar, type ChatInputBarRef } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
-import { ChatLoadingSkeleton } from '@/components/chat/ChatLoadingSkeleton';
 import { CaptchaModal } from '@/components/chat/CaptchaModal';
 import { CaptchaEngineView } from '@/components/chat/CaptchaEngineView';
 import {
@@ -96,6 +95,12 @@ const TOP_LOAD_THRESHOLD_PX = 120;
 /** Cooldown after any data swap before top-edge loading re-arms — guards
  *  against the mount-time y≈0 scroll events of a freshly swapped list. */
 const TOP_LOAD_GATE_MS = 900;
+/** Round 4 (RC1 fix): the top-edge loader fires ONLY within this window after
+ *  a genuine USER drag/momentum — the programmatic scrollToEnd settle (landing
+ *  latch, stick-to-bottom) and the iOS top bounce report y≈0 forever, and the
+ *  old unconditional gating let them page the ENTIRE history hands-free
+ *  (~5 rows per 900 ms → the 20 s all-render burst the user reported). */
+const USER_SCROLL_INTENT_MS = 2500;
 /** Round 36 (landing latch) tolerance: a scroll event within this distance
  *  of the bottom OBSERVES the landing (the web's `scrollHeight − scrollTop
  *  <= clientHeight + 50` analogue), and content within viewport + this is
@@ -128,6 +133,50 @@ function RowMountReporter({
 // element tree per stream flush (renderItem identity churn), and without
 // memo every mounted row re-ran this component's render on every flush.
 const RowMountReporterMemo = React.memo(RowMountReporter);
+
+/**
+ * ChatSpinner — round 4 (user: "remove the skeleton and implement a loader
+ * instead, like a spinning loader"): the chat-open / reveal surface is ONE
+ * centered rotating ring. Native-driven rotation (transform only, withRepeat)
+ * — zero JS-thread frames while the open burst renders behind it, and no
+ * fake conversation anatomy hinting at content that isn't loaded yet.
+ */
+function ChatSpinnerImpl() {
+  const colorScheme = useColorScheme();
+  const c = theme(resolveScheme(colorScheme));
+  const rotation = useSharedValue(0);
+  useEffect(() => {
+    rotation.value = withRepeat(withTiming(360, { duration: 900, easing: Easing.linear }), -1, false);
+    return () => {
+      cancelAnimation(rotation);
+    };
+  }, [rotation]);
+  const spin = useAnimatedStyle(() => ({ transform: [{ rotate: `${rotation.value}deg` }] }));
+  return (
+    <View
+      style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}
+      pointerEvents="auto"
+    >
+      <Reanimated.View
+        style={spin}
+        accessibilityRole="progressbar"
+        accessibilityLabel="Loading messages"
+      >
+        <View
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 17,
+            borderWidth: 3,
+            borderColor: alpha.chatAccent[20],
+            borderTopColor: c.chatAccent,
+          }}
+        />
+      </Reanimated.View>
+    </View>
+  );
+}
+const ChatSpinner = React.memo(ChatSpinnerImpl);
 
 /** Coalesced stream-flush interval (ms) — the render cadence for streamed
  *  markdown. 280ms ≈ 3.5 renders/s: well under perception lag, and 10-50×
@@ -378,6 +427,12 @@ export default function ChatScreen() {
   useEffect(() => () => {
     if (olderLoadTimerRef.current) clearTimeout(olderLoadTimerRef.current);
   }, []);
+  // Round 4 (RC1): intent gate + top-reached latch — see USER_SCROLL_INTENT_MS
+  // and the visibleMessages invariant. pagedToTop is STATE (not a ref): the
+  // invariant reads it during render (the hooks lint rule forbids ref reads
+  // there) and it changes exactly when the loader reaches the true top.
+  const lastUserScrollAtRef = useRef(0);
+  const [pagedToTop, setPagedToTop] = useState(false);
   const handleListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const distanceFromBottom = Math.max(
@@ -421,11 +476,22 @@ export default function ChatScreen() {
       contentOffset.y <= TOP_LOAD_THRESHOLD_PX &&
       !loadingOlderRef.current &&
       Date.now() > topLoadReadyAtRef.current &&
+      // RC1 (round 4): a REAL drag/momentum must be within reach — synthetic
+      // scroll events from the programmatic scrollToEnd settle (landing
+      // latch, stick-to-bottom) and the iOS top bounce otherwise page the
+      // whole history hands-free (~5 rows / 900 ms → the 20 s all-render).
+      Date.now() - lastUserScrollAtRef.current < USER_SCROLL_INTENT_MS &&
       windowStart > 0
     ) {
       loadingOlderRef.current = true;
       setLoadingOlder(true);
-      setWindowStart((s) => Math.max(0, s - PAGE_OLDER));
+      {
+        const next = Math.max(0, windowStart - PAGE_OLDER);
+        setWindowStart(next);
+        // Latch the legitimate read-to-top end state — the visibleMessages
+        // invariant allows the full array ONLY through this path.
+        if (next === 0) setPagedToTop(true);
+      }
       topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
       if (olderLoadTimerRef.current) clearTimeout(olderLoadTimerRef.current);
       olderLoadTimerRef.current = setTimeout(() => {
@@ -478,6 +544,7 @@ export default function ChatScreen() {
   // user mid-burst.
   const handleScrollBeginDrag = useCallback(() => {
     pendingLandRef.current = false;
+    lastUserScrollAtRef.current = Date.now(); // RC1: real user intent stamp
   }, []);
   const historyDrawerRef = useRef<ChatHistoryDrawerRef>(null);
   /** Stale-open sequence guard (Task 31): only the LATEST handleOpenChat
@@ -623,11 +690,23 @@ export default function ChatScreen() {
 
   /** Visible slice — demand render (round 3): the newest INITIAL_TAIL rows
    *  at open; the background grower extends toward the MESSAGE_WINDOW
-   *  boundary and the top-edge loader pages older history in on demand. */
-  const visibleMessages = useMemo(
-    () => (windowStart > 0 ? messages.slice(windowStart) : messages),
-    [messages, windowStart],
-  );
+   *  boundary and the top-edge loader pages older history in on demand.
+   *  Round 4 invariant (RC1 hard stop): a populated list may NEVER reach
+   *  the FlatList as the raw full array unless the reader paged their way
+   *  to the true top (pagedToTop state) — any populate path that lands here
+   *  with windowStart=0 and a long history is clamped to the tail and
+   *  names its call path in the log. */
+  const visibleMessages = useMemo(() => {
+    if (windowStart > 0) return messages.slice(windowStart);
+    if (messages.length > MESSAGE_WINDOW && !pagedToTop) {
+      console.warn(
+        '[chat] window invariant: full history hit the list with windowStart=0 — clamped to tail. Populated from:',
+        new Error().stack?.split('\n').slice(1, 4).join(' | '),
+      );
+      return messages.slice(messages.length - MESSAGE_WINDOW);
+    }
+    return messages;
+  }, [messages, windowStart, pagedToTop]);
 
   // ── Captcha challenge state (R1 §14 / R2 §6.3) ────────────────────────
   // When the stream demands FRONTEND_CAPTCHA_REQUIRED the turn is parked
@@ -1103,9 +1182,20 @@ export default function ChatScreen() {
     stopWindowGrower();
     parkedTargetRef.current = Math.max(0, listLen - MESSAGE_WINDOW);
     if (parkedTargetRef.current === 0) return; // short chat — nothing parked
+    const deadline = Date.now() + 3000; // RC2 grace for the transition commit
     const tick = () => {
       if (openSeqRef.current !== seq) return; // chat switched — stale fill dies
-      if (renderedStartRef.current <= parkedTargetRef.current) return; // filled
+      if (renderedStartRef.current <= parkedTargetRef.current) {
+        // RC2 (round 4): renderedStartRef syncs from windowStart via an
+        // effect — a first tick landing BEFORE the open transition commits
+        // reads 0 and must NOT kill the fill (silent parked-tail death).
+        // Reschedule until the deadline; a genuinely settled start (filled
+        // or paged-to-top) ends the loop either way.
+        if (renderedStartRef.current === 0 && Date.now() < deadline) {
+          growTimerRef.current = setTimeout(tick, 120);
+        }
+        return;
+      }
       if (pendingLandRef.current) {
         // Landing latch unsettled — hold the fill until the list has landed
         // at the bottom (a prepend during the landing fight is pure churn).
@@ -1146,6 +1236,7 @@ export default function ChatScreen() {
     setChatLoading(true);
     applyMessages(() => []);
     setWindowStart(0);
+    setPagedToTop(false); // a fresh open re-parks at the tail
     stopWindowGrower(); // a stale fill must never write into the next chat
     armListReveal(0); // clear any stale mask from a previous open
     // Task 39-3: attachments are a DRAFT for the current target chat — they
@@ -1187,15 +1278,27 @@ export default function ChatScreen() {
       // Server records: assistant answers live in content_blocks (content "").
       for (const k of Object.keys(map)) map[k] = normalizeServerMessage(map[k]);
       let list: Message[] = [];
-      // Leaf pointer — the web walks from chat.history.currentId (INNER
-      // history object, bundle Kr: `const is = Xa.history.currentId`), which
-      // is the only reliably-set pointer on v2 records (ChatData.currentId
-      // can be null there → our previous walk never started → 0 messages
-      // even with a successful batch). Fallbacks: outer currentId, last
-      // inline message, then the merged map's chain leaf (the entry no other
-      // entry references as parent) so a missing/foreign pointer still opens
-      // the newest branch.
+      // Leaf pick — web `_ne` PARITY (bundle: `_ne=(t,e)=>…` re-derives the
+      // newest end as the MAX-TIMESTAMP message, ties prefer the assistant
+      // turn). The record's currentId is only a FALLBACK here: a stale
+      // pointer (branch left by a regenerate / an aborted turn / an older
+      // build's write-back) started the parent-walk at an OLD leaf and the
+      // whole "newest" tail rendered OLDER messages (user report: "you said
+      // newest first but it is not"). Timestamps are the endpoint's own
+      // old/new ground truth — they win whenever present.
+      let tsLeafId: string | null = null;
+      let tsLeafTs = 0;
+      let tsLeafRole = '';
+      for (const [mid, m] of Object.entries(map)) {
+        const t = typeof m.timestamp === 'number' ? m.timestamp : 0;
+        if (t > tsLeafTs || (t > 0 && t === tsLeafTs && m.role === 'assistant' && tsLeafRole !== 'assistant')) {
+          tsLeafTs = t;
+          tsLeafId = mid;
+          tsLeafRole = m.role;
+        }
+      }
       let cur: string | null =
+        (tsLeafId && map[tsLeafId] ? tsLeafId : null) ??
         cd.history?.currentId ??
         cd.currentId ??
         cd.messages?.[cd.messages.length - 1]?.id ??
@@ -1208,7 +1311,10 @@ export default function ChatScreen() {
             .filter((p): p is string => typeof p === 'string' && idSet.has(p)),
         );
         const leaves = Object.keys(map).filter(mid => !referenced.has(mid));
-        if (!cur || !map[cur]) cur = leaves.at(-1) ?? cur;
+        if (!cur || !map[cur]) {
+          // Max-timestamp leaf first (web _ne parity); insertion order last.
+          cur = (tsLeafId && leaves.includes(tsLeafId) ? tsLeafId : null) ?? leaves.at(-1) ?? cur;
+        }
         console.log(
           `[chat] leaf fallback: pointer=${cd.currentId}/${cd.history?.currentId} → ${cur} (leaves: ${leaves.length})`,
         );
@@ -1231,13 +1337,26 @@ export default function ChatScreen() {
         chain.reverse();
         list = chain;
       } else {
-        list = (cd.messages ?? []).map(normalizeServerMessage);
+        // v1 inline arrays arrive in server JSON order — sort by the
+        // endpoint's own timestamps so oldest→newest is guaranteed.
+        list = (cd.messages ?? [])
+          .map(normalizeServerMessage)
+          .sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
       }
       // Ensure childrenIds chain links are bidirectional.
       list = list.map((m, i) => ({
         ...m,
         childrenIds: m.childrenIds?.length ? m.childrenIds : (i < list.length - 1 ? [list[i + 1].id] : []),
       }));
+      // Order verification (user: "verify and get the actual data of the
+      // endpoint results — know which are older and which are newest"): the
+      // endpoint's pointer fields, the leaf we picked and the first/last
+      // rendered timestamps — device-log proof of the old/new ground truth.
+      const headMsg = list[0];
+      const tailMsg = list[list.length - 1];
+      console.log(
+        `[chat] order check: pointer=${cd.history?.currentId}/${cd.currentId} leaf=${tsLeafId ?? 'n/a'}@${tsLeafTs || 'n/a'} | head=${headMsg?.id}@${headMsg?.timestamp ?? '?'} tail=${tailMsg?.id}@${tailMsg?.timestamp ?? '?'} n=${list.length}`,
+      );
       // Round 40 (R5 §10) — sub-agent history rehydration (user: "we know
       // what delegation to the subagent was but not what subagent did"):
       // agent chats fetch the /chats/subagents index and attach each sub
@@ -1347,6 +1466,7 @@ export default function ChatScreen() {
           const restoreWindowStart = Math.max(0, prevMessages.length - INITIAL_TAIL);
           applyMessages(() => prevMessages);
           setWindowStart(restoreWindowStart);
+          setPagedToTop(false); // the restore re-parks at the tail
           // Round 40: the restored list also mounts behind the mask.
           armListReveal(prevMessages.length - restoreWindowStart);
           // Round 36: the restore repopulates the list — re-arm the landing
@@ -1376,6 +1496,7 @@ export default function ChatScreen() {
     setChatTitle('New Chat');
     applyMessages(() => []);
     setWindowStart(0);
+    setPagedToTop(false);
     stopWindowGrower();
     armListReveal(0);
     setChatLoading(false);
@@ -1410,6 +1531,7 @@ export default function ChatScreen() {
     setChatTitle('New Chat');
     applyMessages(() => []);
     setWindowStart(0);
+    setPagedToTop(false);
     stopWindowGrower();
     armListReveal(0);
     setChatLoading(false);
@@ -1451,6 +1573,20 @@ export default function ChatScreen() {
       const history: Record<string, Message> = {};
       for (const m of msgs) history[m.id] = m;
       const last = msgs[msgs.length - 1];
+      // Write-back leaf = max-timestamp message of the map being written
+      // (web `_ne` parity). Normally the display tail; a stale display list
+      // must never cement a stale currentId server-side.
+      let writeLeafId = last.id;
+      let writeLeafTs = typeof last.timestamp === 'number' ? last.timestamp : 0;
+      let writeLeafRole = last.role;
+      for (const m of msgs) {
+        const t = typeof m.timestamp === 'number' ? m.timestamp : 0;
+        if (t > writeLeafTs || (t > 0 && t === writeLeafTs && m.role === 'assistant' && writeLeafRole !== 'assistant')) {
+          writeLeafTs = t;
+          writeLeafId = m.id;
+          writeLeafRole = m.role;
+        }
+      }
 
       // Title-clobber guard: persistTurn is a FULL-REPLACE write. When our
       // title is still the default, the server's background title generation
@@ -1479,8 +1615,8 @@ export default function ChatScreen() {
           models: [modelRef.current],
           messages: msgs,
           params: {},
-          currentId: last.id,
-          history: { currentId: last.id, messages: history },
+          currentId: writeLeafId,
+          history: { currentId: writeLeafId, messages: history },
           files: [],
         });
         console.log('[chat] turn persisted to server:', activeChatId);
@@ -1637,6 +1773,9 @@ export default function ChatScreen() {
             : m,
         ),
     );
+    // RC3 (round 4): a shrunken list must never keep windowStart pointing
+    // past it — messages.slice(windowStart) would blank the list.
+    setWindowStart(s => Math.min(s, Math.max(0, messagesRef.current.length - INITIAL_TAIL)));
     // Restore the unsent text AND its files into the composer (web: "restore
     // user input to chat box") and focus it so a retry is one tap away.
     inputBarRef.current?.setText(spec.text);
@@ -1688,6 +1827,8 @@ export default function ChatScreen() {
             : m,
         );
     });
+    // RC3 (round 4): window clamp after the shrink — see rollbackFailedTurn.
+    setWindowStart(s => Math.min(s, Math.max(0, messagesRef.current.length - INITIAL_TAIL)));
   }, [applyMessages]);
 
   /** Does the turn's assistant bubble already carry rendered content? A
@@ -1739,6 +1880,8 @@ export default function ChatScreen() {
             : m,
         );
     });
+    // RC3 (round 4): window clamp after the shrink — see rollbackFailedTurn.
+    setWindowStart(s => Math.min(s, Math.max(0, messagesRef.current.length - INITIAL_TAIL)));
     const detail = (serverMessage || '').trim();
     showToast({
       variant: 'warning',
@@ -2893,6 +3036,9 @@ export default function ChatScreen() {
             onScroll={handleListScroll}
             scrollEventThrottle={16}
             onScrollBeginDrag={handleScrollBeginDrag}
+            onMomentumScrollBegin={() => {
+              lastUserScrollAtRef.current = Date.now(); // RC1: intent stamp
+            }}
             onContentSizeChange={handleContentSize}
             onLayout={(e) => {
               // Round 36: remember the viewport height for the landing latch's
@@ -2946,14 +3092,11 @@ export default function ChatScreen() {
             updateCellsBatchingPeriod={16}
             windowSize={9}
           />
-          {/* Task 31 skeleton + Round 40 reveal mask — one surface, two jobs:
-              chatLoading = the history is being fetched; listRevealing = the
-              data is in but the mount burst is still running behind it. */}
-          {(chatLoading || listRevealing) && (
-            <View style={StyleSheet.absoluteFill} pointerEvents="auto">
-              <ChatLoadingSkeleton />
-            </View>
-          )}
+          {/* Round 4 (user: "remove the skeleton — spinning loader"): the
+              open/reveal surface is ONE centered spinner. chatLoading = the
+              history is being fetched; listRevealing = the mount burst is
+              still running behind it. */}
+          {(chatLoading || listRevealing) && <ChatSpinner />}
         </View>
       ) : (
         /* Premium empty-state hero (Apple-style): soft accent halo + greeting
