@@ -1310,11 +1310,16 @@ export default function ChatScreen() {
   // array — content arrives exclusively via POST /chats/{id}/messages/batch
   // keyed by Object.keys(history.messages). Batch-merge BEFORE the walk;
   // a failed batch degrades to stubs/inline instead of killing the open.
-  const handleOpenChat = useCallback(async (id: string) => {
-    // Re-selecting the CURRENT chat while its stream is live would detach the
-    // listener just to fetch + re-attach the same turn (skeleton flicker for
-    // nothing) — keep listening instead.
-    if (isStreaming && id === chatIdRef.current) return;
+  const handleOpenChat = useCallback(async (id: string, hint?: { title?: string; type?: string }) => {
+    // Re-selecting the CURRENT chat — streaming or not — is a no-op: the
+    // full conversation is already in memory, and chatIdRef is only set
+    // AFTER a successful open (never a half-loaded chat). The streaming
+    // case keeps the live listener attached; the idle case skips what used
+    // to be clear + skeleton + BOTH network calls for data we already
+    // hold. Returning to a chat after a mid-stream switch still takes the
+    // full open below (chatIdRef points at the OTHER chat then). The
+    // drawer has already closed itself by the time this runs.
+    if (id === chatIdRef.current) return;
     // Mid-stream switch (streaming must never block navigation): detach the
     // local listener — the turn keeps generating server-side (R2 §6.5) and
     // the auto-attach below re-links when the user returns to this chat.
@@ -1340,6 +1345,21 @@ export default function ChatScreen() {
     const prevAttachments = attachmentsRef.current;
     const sameChat = id === chatIdRef.current;
     if (!sameChat) setAttachments([]);
+    // Optimistic header paint (drawer rows already carry title/type): the
+    // header + composer mode render from the ROW while the two network
+    // round-trips below run; the fetched record then overwrites both with
+    // authoritative values. Captured for the failure restore in the catch.
+    const prevTitle = titleRef.current;
+    const prevAgentMode = isAgentModeRef.current;
+    if (!sameChat) {
+      if (hint?.title) {
+        titleRef.current = hint.title;
+        setChatTitle(hint.title);
+      }
+      if (hint?.type != null) {
+        setIsAgentMode(hint.type === 'general_agent' || hint.type === 'intern');
+      }
+    }
     // Round 35: a fresh open must land at the BOTTOM unopposed — the
     // prepend anchor rearms only after the landing is observed.
     setMcpArmed(false);
@@ -1537,6 +1557,14 @@ export default function ChatScreen() {
       console.warn('[chat] open chat failed:', e);
       if (seq === openSeqRef.current) {
         setChatLoading(false);
+        // Roll back the optimistic header paint — a failed open must leave
+        // the PREVIOUS chat's header/mode on screen (same contract as the
+        // messages/attachments restore below).
+        if (titleRef.current !== prevTitle) {
+          titleRef.current = prevTitle;
+          setChatTitle(prevTitle);
+        }
+        if (isAgentModeRef.current !== prevAgentMode) setIsAgentMode(prevAgentMode);
         // Restore the previous conversation — a failed open must not leave
         // the screen empty after the optimistic unrender.
         if (prevMessages.length > 0) {

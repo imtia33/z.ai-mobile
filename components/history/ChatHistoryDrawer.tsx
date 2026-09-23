@@ -81,7 +81,9 @@
  *   ref: ChatHistoryDrawerRef — { present; close; dismiss; refresh }
  *        parent holds `const historyRef = useRef<ChatHistoryDrawerRef>(null)`
  *        and calls historyRef.current?.present() from the header menu.
- *   onOpenChat(chatId: string) — called after the drawer closes on tap.
+ *   onOpenChat(chatId, hint?) — called after the drawer closes on tap.
+ *     hint = { title, type } from the tapped row so the parent can paint the
+ *     header + composer mode optimistically while the record fetch runs.
  *   onNewChat() — guarded new chat (parent owns the empty-chat guard).
  *   activeChatId?: string — highlights the open chat, like Amplify's
  *        urlId === item.urlId active state.
@@ -160,7 +162,7 @@ export interface ChatHistoryDrawerRef {
 export type HistoryMode = 'chat' | 'agent';
 
 interface ChatHistoryDrawerProps {
-  onOpenChat: (chatId: string) => void;
+  onOpenChat: (chatId: string, hint?: { title?: string; type?: string }) => void;
   onNewChat: () => void;
   activeChatId?: string;
   /** Conversation-mode filter (default 'chat'): 'agent' → type=agent chats. */
@@ -431,11 +433,14 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
 
     // ── Actions ──────────────────────────────────────────────────────────
     const handleOpen = useCallback(
-      (chatId: string) => {
+      (row: { id: string; title?: string; type?: string }) => {
         // Auto-close on selection (R11 §5 mobile behavior: the sidebar
         // collapses after a chat is selected).
         requestClose();
-        onOpenChat(chatId);
+        // Row hint (title/type) → parent paints the header optimistically
+        // while its record + batch fetches run (both ChatSummary and Chat
+        // rows carry these fields).
+        onOpenChat(row.id, { title: row.title, type: row.type });
       },
       [requestClose, onOpenChat],
     );
@@ -506,7 +511,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
             pinned={item.pinned}
             menuOpen={menuOpenKey === item.key}
             onMenuOpenChange={(open) => setMenuOpenKey(open ? item.key : null)}
-            onOpen={() => handleOpen(item.chat.id)}
+            onOpen={() => handleOpen(item.chat)}
             onTogglePin={() => handleTogglePin(item.chat.id, !item.pinned)}
             onDelete={() => handleDelete(item.chat.id)}
           />
