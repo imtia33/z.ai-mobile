@@ -353,20 +353,6 @@ export async function streamChatCompletion(
   const finalBody: ChatCompletionRequest = captchaVerifyParam
     ? { ...signedBody, captcha_verify_param: captchaVerifyParam }
     : signedBody;
-  if (captchaVerifyParam) {
-    const desc =
-      typeof captchaVerifyParam === 'string'
-        ? `string(${captchaVerifyParam.length}) ${captchaVerifyParam.slice(0, 100)}`
-        : `object keys=${Object.keys(captchaVerifyParam).join(',')}`;
-    console.log(`[chat-api] outgoing captcha_verify_param: ${desc}`);
-  }
-  // FIX B: one identity line per OUTGOING attempt (first send, token-less
-  // park retries, param-carrying §19.16 retries) so the device log can be
-  // correlated with the server-side turn state on INTERNAL_ERROR.
-  console.log(
-    `[chat-api] attempt: chat=${body.chat_id} user=${body.current_user_message_id ?? 'none'} ` +
-      `assistant=${body.id} param=${captchaVerifyParam ? 'present' : 'absent'}`,
-  );
 
   const sortedPayload = buildSortedPayload(ts, requestId, userId);
   const signature = computeXSignature(sortedPayload, prompt, ts);
@@ -509,7 +495,6 @@ export async function streamChatCompletion(
   if (cookieHeader) {
     try {
       xhr.setRequestHeader('Cookie', cookieHeader);
-      console.log(`[chat-api] cookie header attached (${cookieHeader.length} chars)`);
     } catch {}
   }
 
@@ -886,7 +871,6 @@ export async function stopTask(taskId: string, reason = 'user_stop'): Promise<bo
       auth: true,
       timeoutMs: 8000,
     });
-    console.log('[chat-api] server task stop requested:', taskId);
     return true;
   } catch (e) {
     console.warn('[chat-api] server task stop failed (continuing):', e instanceof Error ? e.message : e);

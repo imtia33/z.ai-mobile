@@ -433,6 +433,20 @@ export default function ChatScreen() {
   // content-size change, no isNearBottomRef consultation, until the grower
   // reaches its parked target (+ one final settle) or the reader drags.
   const burstStickRef = useRef(false);
+  // FOLLOW-ANCHOR stick-to-bottom (web ChatGPT semantics — user report:
+  // "stick to bottom while streaming is not present" / "open lands
+  // middleish"). Sticky follow flag that ONLY a genuine user upward scroll
+  // can clear — never reflow drift (Shiki reflows, rich-block WebView
+  // placeholder→height swaps, burst estimate-jumps). Armed by any scroll
+  // event observing distance ≤ threshold; cleared only when distance >
+  // threshold within the fresh user-intent window (real drags stamp
+  // lastUserScrollAtRef, programmatic scrollToEnd settles never do);
+  // consumed by handleContentSize which re-sticks on every content-size
+  // change while set. Bottom = the END of this non-inverted list (oldest
+  // top → newest bottom).
+  const followBottomRef = useRef(true);
+  // Follow-stick throttle timestamp (32ms — one scrollToEnd per frame max).
+  const lastFollowStickAtRef = useRef(0);
   const listViewportHRef = useRef(0);
   // Task 31 top-edge loading state (refs so the scroll handler stays stable).
   const loadingOlderRef = useRef(false);
@@ -466,6 +480,17 @@ export default function ChatScreen() {
       pendingLandRef.current = false;
     }
     isNearBottomRef.current = distanceFromBottom <= STICK_TO_BOTTOM_OFFSET_PX;
+    // FOLLOW-ANCHOR update (see ref declaration): observing the bottom arms
+    // the follower; only a GENUINE recent user drag beyond the threshold
+    // clears it. Reflow drift (no fresh intent stamp) leaves it untouched —
+    // the next content-size change re-sticks the reader.
+    if (distanceFromBottom <= STICK_TO_BOTTOM_OFFSET_PX) {
+      followBottomRef.current = true;
+    } else if (
+      Date.now() - lastUserScrollAtRef.current < USER_SCROLL_INTENT_MS
+    ) {
+      followBottomRef.current = false;
+    }
     // Round 35 (web parity): MCP — the prepend anchor — arms only AFTER the
     // initial anchor is OBSERVED. The web lands on the newest message with a
     // single scrollTop=scrollHeight on open (bundle `ee()`), and only its
@@ -564,9 +589,19 @@ export default function ChatScreen() {
       return;
     }
     // Task 30-a (post-landing): stick-to-bottom stays conditional — growth
-    // is followed only while the reader was already near the bottom.
-    if (isNearBottomRef.current) {
-      listRef.current?.scrollToEnd({ animated: false });
+    // is followed only while the reader wants to follow. FOLLOW-ANCHOR
+    // semantics replace the stateless isNearBottomRef consultation: the
+    // flag survives transient drift samples, so late height swaps (Shiki
+    // reflow, rich-block WebView placeholder→height, collapsible panels)
+    // can no longer strand the open "middleish" — the reader is re-stuck
+    // until they genuinely drag away. 32ms throttle keeps fast stream
+    // flushes from stacking scrollToEnd calls on the same frame.
+    if (followBottomRef.current) {
+      const now = Date.now();
+      if (now - lastFollowStickAtRef.current >= 32) {
+        lastFollowStickAtRef.current = now;
+        listRef.current?.scrollToEnd({ animated: false });
+      }
     }
   }, []);
   // Round 36/41: a real finger drag cancels the landing AND the burst stick
@@ -951,22 +986,18 @@ export default function ChatScreen() {
         void (async () => {
           const tasks = await fetchRunningTasks();
           if (tasks === null) {
-            console.log('[chat] tasks/running unavailable — leaving the turn un-done for the poller');
             return;
           }
           const chat = chatIdRef.current;
           const running = tasks.some(t => t.chat_id && t.chat_id === chat);
           if (running) {
-            console.log('[chat] server task still running — leaving the turn un-done for the poller to re-attach');
             return;
           }
-          console.log('[chat] no running task for this chat — settling zombie turn locally:', attachId);
           applyMessages(prev => prev.map(m => (m.id === attachId ? { ...m, done: true } : m)));
         })();
         return;
       }
       const delay = Math.min(ATTACH_RETRY_BASE_MS * attempt, ATTACH_RETRY_MAX_MS);
-      console.log(`[chat] stream closed without phase:done — re-attaching in ${delay}ms (attempt ${attempt}/${MAX_ATTACH_RETRIES})`);
       quietCloseTimerRef.current = setTimeout(() => {
         quietCloseTimerRef.current = null;
         // Stand down if a newer stream/turn took over while we waited.
@@ -1053,7 +1084,6 @@ export default function ChatScreen() {
           historyDrawerRef.current?.refresh();
         },
         onNotification: (type, content) => {
-          console.log('[chat] attach notification:', type, content);
         },
         onDone: ({ completed }) => {
           disarmStreamWatchdog();
@@ -1159,7 +1189,6 @@ export default function ChatScreen() {
           !stoppedTurnIdsRef.current.has(last.id) &&
           activeAttachIdRef.current !== last.id
         ) {
-          console.log('[chat] tasks/running: server turn active with no listener — re-attaching:', last.id);
           attachTriedRef.current.delete(last.id);
           void attachLiveStream(last.id);
         }
@@ -1380,15 +1409,7 @@ export default function ChatScreen() {
           // Max-timestamp leaf first (web _ne parity); insertion order last.
           cur = (tsLeafId && leaves.includes(tsLeafId) ? tsLeafId : null) ?? leaves.at(-1) ?? cur;
         }
-        console.log(
-          `[chat] leaf fallback: pointer=${cd.currentId}/${cd.history?.currentId} → ${cur} (leaves: ${leaves.length})`,
-        );
       }
-      // One-shot record-shape diagnostic (device triage if a chat still opens
-      // empty): pointer fields + stub/inline/batch counts + storage version.
-      console.log(
-        `[chat] record shape: v=${chat.message_version} currentId=${cd.currentId} history.currentId=${cd.history?.currentId} inline=${cd.messages?.length ?? 0} stubs=${stubIds.length} batched=${batched} merged=${Object.keys(map).length}`,
-      );
       if (cur && map[cur]) {
         // Task 29-c (open-freeze): the walk visits leaf(newest) → root(oldest);
         // building with unshift re-shifted the whole array per message (O(n²)
@@ -1413,15 +1434,6 @@ export default function ChatScreen() {
         ...m,
         childrenIds: m.childrenIds?.length ? m.childrenIds : (i < list.length - 1 ? [list[i + 1].id] : []),
       }));
-      // Order verification (user: "verify and get the actual data of the
-      // endpoint results — know which are older and which are newest"): the
-      // endpoint's pointer fields, the leaf we picked and the first/last
-      // rendered timestamps — device-log proof of the old/new ground truth.
-      const headMsg = list[0];
-      const tailMsg = list[list.length - 1];
-      console.log(
-        `[chat] order check: pointer=${cd.history?.currentId}/${cd.currentId} leaf=${tsLeafId ?? 'n/a'}@${tsLeafTs || 'n/a'} | head=${headMsg?.id}@${headMsg?.timestamp ?? '?'} tail=${tailMsg?.id}@${tailMsg?.timestamp ?? '?'} n=${list.length}`,
-      );
       // Round 40 (R5 §10) — sub-agent history rehydration (user: "we know
       // what delegation to the subagent was but not what subagent did"):
       // agent chats fetch the /chats/subagents index and attach each sub
@@ -1430,8 +1442,7 @@ export default function ChatScreen() {
       if (chat.type === 'general_agent' || chat.type === 'intern') {
         try {
           const subRecords = await fetchChatSubagents(chat.id);
-          const attached = decorateWithSubagentRecords(list, subRecords);
-          if (attached > 0) console.log('[chat] subagent records attached:', attached);
+          decorateWithSubagentRecords(list, subRecords);
         } catch (e) {
           console.warn('[chat] subagents index fetch failed (non-fatal):', e);
         }
@@ -1488,7 +1499,10 @@ export default function ChatScreen() {
         // Round 36: empty → populated — arm the landing latch so the fresh
         // FlatList mount lands on the newest message even when a burst
         // estimate-jump flips isNearBottomRef before the tail cells render.
-        if (list.length > 0) pendingLandRef.current = true;
+        if (list.length > 0) {
+          pendingLandRef.current = true;
+          followBottomRef.current = true; // fresh open always wants the bottom
+        }
         setChatLoading(false);
         topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
       });
@@ -1496,7 +1510,6 @@ export default function ChatScreen() {
       // the transition (a paced timer, not state), guarded by the open seq.
       startWindowGrower(seq, list.length);
       const emptyAssistant = list.filter(m => m.role === 'assistant' && !(m.content ?? '').trim()).length;
-      console.log('[chat] opened chat:', chat.id, 'messages:', list.length, `(batched: ${batched}, type: ${chat.type}, emptyAssistant: ${emptyAssistant})`);
 
       // ── Auto-attach (R2 §6.5/§7, user directive): a turn started from the
       // web — or from HERE before a mid-stream switch — keeps generating
@@ -1513,7 +1526,6 @@ export default function ChatScreen() {
         !attachTriedRef.current.has(lastAssistant.id) &&
         !stoppedTurnIdsRef.current.has(lastAssistant.id)
       ) {
-        console.log('[chat] unfinished assistant turn — attaching to live stream:', lastAssistant.id);
         void attachLiveStream(lastAssistant.id);
       }
       // Server-truth probe on open (R5 §2 web parity): catches the race the
@@ -1537,6 +1549,7 @@ export default function ChatScreen() {
           // Round 36: the restore repopulates the list — re-arm the landing
           // latch for the remounting FlatList.
           pendingLandRef.current = true;
+          followBottomRef.current = true;
           // Round 41: the restore must match the open path — refill the
           // parked window (the old restore left everything between the tail
           // and the window boundary unmounted until a manual top page) and
@@ -1591,7 +1604,6 @@ export default function ChatScreen() {
     }
     if (sessionEpochRef.current === sessionEpoch) return;
     sessionEpochRef.current = sessionEpoch;
-    console.log('[chat] sessionEpoch changed — resetting chat screen for the new identity');
     detachStream(); // abort + block-pipeline/attach-retry hygiene in one call
     openSeqRef.current += 1; // invalidate any in-flight chat open
     chatIdRef.current = null;
@@ -1689,7 +1701,6 @@ export default function ChatScreen() {
           history: { currentId: writeLeafId, messages: history },
           files: [],
         });
-        console.log('[chat] turn persisted to server:', activeChatId);
       } catch (e) {
         // Non-fatal: turn stays on-device for this session; next turn retries.
         // FIX 4 (diagnostics only — the request itself is unchanged): api.request
@@ -1719,13 +1730,6 @@ export default function ChatScreen() {
         // do NOT change endpoints (Task 12 constraint).
         if (status === 401 && !updateChatProbeDoneRef.current) {
           updateChatProbeDoneRef.current = true;
-          void fetchChat(activeChatId)
-            .then(() => console.log('[chat] updateChat 401 probe: GET /api/v1/chats/{id} → 200'))
-            .catch(pe =>
-              console.log(
-                `[chat] updateChat 401 probe: GET /api/v1/chats/{id} → ${String((pe as { status?: unknown } | null)?.status ?? 'err')}`,
-              ),
-            );
         }
         showErrorToast(e, 'Could not save chat history');
       }
@@ -1801,10 +1805,6 @@ export default function ChatScreen() {
       }
       return m;
     }));
-    console.log(
-      `[chat-api] turn ids regenerated for verified retry (prior attempt was token-less): ` +
-        `user ${spec.userMsgId}→${newUserMsgId} assistant ${spec.assistantId}→${newAssistantId}`,
-    );
     // The deferred assistant bubble rides the spec — remap its ids in
     // lockstep so the retried attempt mounts it under the NEW id.
     return {
@@ -1967,7 +1967,6 @@ export default function ChatScreen() {
       if (chatIdRef.current !== spec.activeChatId) return;
       if (stoppedTurnIdsRef.current.has(spec.assistantId)) return;
       if (abortControllerRef.current !== null) return;
-      console.log(`[chat] model busy — resending turn after 7 s wait (attempt ${attempt})`);
       void (async () => {
         try {
           // FIX A parity: never token-less — mint a fresh param for the
@@ -1978,7 +1977,6 @@ export default function ChatScreen() {
           if (stoppedTurnIdsRef.current.has(spec.assistantId)) return;
           if (abortControllerRef.current !== null) return;
           if (!token) {
-            console.log('[chat] busy retry has no captcha token — parking turn for silent solve');
             setIsStreaming(false);
             parkTurnForCaptchaRef.current?.(spec);
             return;
@@ -2020,7 +2018,6 @@ export default function ChatScreen() {
         const chat = await fetchChat(targetChatId);
         const t = (chat.title || '').trim();
         if (t && t !== 'New Chat' && t !== titleRef.current) {
-          console.log('[chat] title synced from server record:', t);
           titleRef.current = t;
           setChatTitle(t);
           historyDrawerRef.current?.refresh();
@@ -2086,7 +2083,6 @@ export default function ChatScreen() {
     void requestCaptchaToken(1500).then((token) => {
       if (token) {
         if (captchaTurnRef.current) {
-          console.log('[chat] parked turn — fresh cached token drained, retrying immediately');
           retryParkedTurnRef.current?.(token);
         }
         // Token with nothing parked: drop it (single-use hygiene, FIX 4 —
@@ -2098,10 +2094,8 @@ export default function ChatScreen() {
       // (ii) Background engine mint — NOT awaited for UI. On a token, retry
       // the still-parked turn (handleCaptchaSolved's captchaTurnRef null-check
       // makes a token that races the recovery modal a no-op).
-      console.log('[chat] parked turn — no cached token, driving background engine mint');
       void requestCaptchaToken(30_000).then((bgToken) => {
         if (bgToken && captchaTurnRef.current) {
-          console.log('[chat] background mint delivered — retrying parked turn');
           retryParkedTurnRef.current?.(bgToken);
         }
       });
@@ -2114,7 +2108,6 @@ export default function ChatScreen() {
     captchaFallbackTimerRef.current = setTimeout(() => {
       captchaFallbackTimerRef.current = null;
       if (!captchaTurnRef.current) return; // solved / retried meanwhile
-      console.log('[chat] captcha fallback — turn still parked after 25s, opening recovery modal');
       setModalActive(true);
       setCaptchaVisible(true);
       // Task 20 FIX 5: drop a stale blank fullscreen engine page behind the
@@ -2308,7 +2301,6 @@ export default function ChatScreen() {
           historyDrawerRef.current?.refresh();
         },
         onNotification: (type, content) => {
-          console.log('[chat] notification:', type, content);
         },
         onDone: ({ completed }) => {
           disarmStreamWatchdog();
@@ -2348,7 +2340,6 @@ export default function ChatScreen() {
           attachTriedRef.current.delete(spec.assistantId);
           activeAttachIdRef.current = spec.assistantId;
           clearQuietCloseTimer();
-          console.log('[chat] stream closed without phase:done — re-attaching to the running server turn');
           quietCloseTimerRef.current = setTimeout(() => {
             quietCloseTimerRef.current = null;
             // Stand down if a newer stream/turn took over while we waited.
@@ -2370,7 +2361,6 @@ export default function ChatScreen() {
           // when the retry (handleCaptchaSolved) re-issues the SAME spec /
           // chat_id, and the trailing onDone (stream end) cannot
           // double-handle the bubble.
-          console.log('[chat-api] aborting previous stream before captcha retry');
           controller.abort();
           setIsStreaming(false);
           flushStreamWriteNow();
@@ -2407,7 +2397,6 @@ export default function ChatScreen() {
           flushStreamWriteNow();
           const busyClass = classifyBusyRetry(kind, code, message);
           if (busyClass === 'busy' && !turnHasAssistantContent(spec.assistantId)) {
-            console.log('[chat-api] model-busy failure — scheduling 7 s auto-resend (turn stays ongoing)');
             // Keep isStreaming TRUE: the message is still ours to answer —
             // the send-guard must keep blocking sends into this chat and
             // the pause button must stay (100%-detection invariant).
@@ -2419,7 +2408,6 @@ export default function ChatScreen() {
           // Terminal (quota / 1-hour / unknown-limit): stop any pending
           // resend and roll the turn back to the pre-send state.
           if (busyClass === 'terminal') {
-            console.log('[chat-api] 1-hour-wait class failure — stopping the busy retry mechanism');
             showToast({
               variant: 'warning',
               label: 'Retry stopped — usage limit',
@@ -2430,7 +2418,6 @@ export default function ChatScreen() {
           setIsStreaming(false);
           clearBusyRetry();
           rollbackFailedTurn(spec, kind, message);
-          console.log('[chat-api] aborting stream after limit rollback');
           controller.abort();
         },
         // Errors are toast-only (user directive): the toast carries the
@@ -2449,7 +2436,6 @@ export default function ChatScreen() {
           // busy (no partial answer yet; a mid-stream failure with content
           // keeps the partial as the outcome).
           if (classifyBusyRetry(null, '', error.message) === 'busy' && !turnHasAssistantContent(spec.assistantId)) {
-            console.log('[chat] busy-class stream error — scheduling 7 s auto-resend (turn stays ongoing)');
             abortControllerRef.current = null;
             scheduleBusyRetry(spec, error.message);
             return;
@@ -2504,7 +2490,6 @@ export default function ChatScreen() {
     captchaTurnRef.current = null;
     if (!spec) return;
 
-    console.log('[chat] captcha solved — retrying turn with verify token');
     // Clear any error state from the challenged attempt; the same assistant
     // bubble keeps collecting the retried stream's tokens.
     applyMessages(prev => prev.map(m =>
@@ -2532,7 +2517,6 @@ export default function ChatScreen() {
     const spec = captchaTurnRef.current;
     captchaTurnRef.current = null;
     if (!spec) return;
-    console.log('[chat] captcha dismissed — failing parked turn');
     // Toast-only errors (user directive): no error bubble in the chat.
     showToast({
       variant: 'warning',
@@ -2551,7 +2535,6 @@ export default function ChatScreen() {
   useEffect(() => {
     setSilentTokenHandler((captchaVerifyParam) => {
       if (!captchaTurnRef.current) return; // nobody parked — token stays cached
-      console.log('[chat] silent captcha token arrived — retrying parked turn (no UI)');
       void handleCaptchaSolved(captchaVerifyParam);
     });
     return () => setSilentTokenHandler(null);
@@ -2568,7 +2551,6 @@ export default function ChatScreen() {
    * with a fullscreen takeover; engine.ts still latches challengeMode on
    * the event, and FIX 2 clears that latch on the next solve. */
   const handleChallengeVisible = useCallback(() => {
-    console.log('[chat] challenge visible — surfacing engine fullscreen');
     if (captchaTurnRef.current || isMintPending()) {
       setCaptchaFullscreen(true);
     }
@@ -2582,7 +2564,6 @@ export default function ChatScreen() {
    *  — the turn goes out without it, web-parity behavior). */
   const handleSend = useCallback(async (text: string, composerAttachments: ComposerAttachment[] = []) => {
     if (chatLoadingRef.current) {
-      console.log('[chat] send ignored — chat is loading');
       return;
     }
 
@@ -2613,14 +2594,8 @@ export default function ChatScreen() {
         // before it could finish). Settle it locally — partial content
         // stays, the bubble unblocks — and let THIS send proceed. The chat
         // must never be held hostage by a turn nobody can listen to.
-        console.log('[chat] zombie turn settled locally (attach failed + no running task):', lastAssistant!.id);
         applyMessages(prev => prev.map(m => (m.id === lastAssistant!.id ? { ...m, done: true } : m)));
       } else {
-        console.log('[chat] send blocked — a message is ongoing in this chat:', {
-          streaming: isStreamingRef.current,
-          unfinished: unfinishedTurn ? lastAssistant?.id : null,
-          serverRunning,
-        });
         showToast({
           variant: 'warning',
           label: 'Still generating',
@@ -2642,10 +2617,6 @@ export default function ChatScreen() {
     // R6 §2b/§4a: FileItem wire objects (url = /api/v1/files/{id}, name
     // URI-encoded, full server FileResponse under `file`).
     const turnFiles: MessageFile[] = uploadedChips.map(a => toMessageFile(a.uploadedFile!));
-    console.log(
-      `[chat] send: ${text.substring(0, 50)}` +
-        (turnFiles.length > 0 ? ` (+${turnFiles.length} file${turnFiles.length > 1 ? 's' : ''})` : ''),
-    );
 
     // Model is stamped per turn; once messages exist it is locked in the UI
     // (user directive — matches z.ai web behavior).
@@ -2706,7 +2677,10 @@ export default function ChatScreen() {
       // bubble on the FIRST sign of stream life instead (spec.assistantMsg).
       return [...withBacklink, userMsg];
     });
-    if (firstSend) pendingLandRef.current = true;
+    if (firstSend) {
+      pendingLandRef.current = true;
+      followBottomRef.current = true; // a fresh send re-engages the follower
+    }
     setIsStreaming(true);
 
     try {
@@ -2728,7 +2702,6 @@ export default function ChatScreen() {
       let activeSessionId = sessionId;
 
       if (!activeChatId) {
-        console.log('[chat] creating new chat...');
         // R3 §7.9 create-payload parity: agent-mode chats MUST be filed as
         // type 'general_agent' (with the scene flags) — the list endpoint's
         // type=agent filter matches on this, so WITHOUT it agent-mode chats
@@ -2751,7 +2724,6 @@ export default function ChatScreen() {
         chatIdRef.current = activeChatId;
         setChatId(activeChatId);
         setSessionId(activeSessionId);
-        console.log('[chat] chat created:', activeChatId);
       }
 
       // Stream the completion (features per R2 §2; agent scene per R5 §7.1).
@@ -2799,7 +2771,6 @@ export default function ChatScreen() {
         // FRONTEND_CAPTCHA_REQUIRED demand: the turn parks (toast only —
         // no modal), the hidden engine auto-solves (TRACELESS), and the
         // verified retry carries the param. 25s stall → recovery modal.
-        console.log('[chat-api] no captcha token after wait — parking turn and requesting solve before send');
         // The mint timeout is this turn's first captcha demand — count it
         // toward the >3 retry cap so a broken mint cannot loop forever.
         captchaAttemptsRef.current = 1;
@@ -2808,7 +2779,6 @@ export default function ChatScreen() {
         return;
       }
 
-      console.log('[chat] pre-fetched captcha token — attaching (BN parity)');
       const controller = new AbortController();
       abortControllerRef.current = controller;
       captchaAttemptsRef.current = 0;
@@ -3014,7 +2984,6 @@ export default function ChatScreen() {
             ),
           );
           settleBatchUpload(false);
-          console.log('[chat] file uploaded:', chip.name, '→', uploaded.id);
         } catch (e) {
           console.warn('[chat] file upload failed:', chip.name, e);
           setAttachments(prev =>

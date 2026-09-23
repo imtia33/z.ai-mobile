@@ -18,10 +18,8 @@ export default function Index() {
     if (isLoading) return;
 
     if (user) {
-      console.log('[index] authenticated → redirect to /(chat)');
       router.replace('/(chat)');
     } else {
-      console.log('[index] not authenticated → redirect to /(auth)/login');
       router.replace('/(auth)/login');
     }
   }, [user, isLoading, router]);

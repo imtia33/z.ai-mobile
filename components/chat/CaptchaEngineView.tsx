@@ -159,11 +159,10 @@ export function CaptchaEngineView({ fullscreen = false, onChallengeVisible }: Ca
           /chat\.z\.ai|alicdn|aliyuncs|aliyun\.com|aliapp|z-cdn/i.test(req.url)
         }
         onRenderProcessGone={() => {
-          console.log('[captcha-engine][crash] render process gone — restarting');
           markEngineRestarted();
           setEpoch((e) => e + 1);
         }}
-        onError={(e) => console.log('[captcha-engine][error]', e.nativeEvent.description?.slice(0, 160))}
+        onError={() => {}} // log-free build (user directive)
         style={
           fullscreen
             ? // Fill the overlay — the off-screen -4000px offset is DISABLED

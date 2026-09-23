@@ -26,7 +26,6 @@ function redactUrl(url: string): string {
 // Debug logger — sends messages to RN that show in the Expo log
 function debugLog(msg: string, data?: unknown) {
   if (!__DEV__) return; // review 4-g: no auth logging in release builds
-  console.log(`[AuthWebView] ${msg}`, data ?? '');
 }
 
 export interface AuthBottomSheetRef extends BottomSheetMethods {}

@@ -104,79 +104,12 @@ export function buildBridgeJS(sessionToken: string | null): string {
     st.textContent = '#__next, #root { display: none !important; }';
     (document.head || document.documentElement).appendChild(st);
   } catch(e){}
-  var forwarded = 0, netCount = 0;
-  var MAX_FORWARDS = 60, MAX_NET = 40;
+  /* LOG-FREE BRIDGE (user directive): the page no longer forwards console
+   * output, network traffic or mint params to Metro — the logs carried
+   * captcha tokens (verify bodies, success params) and cost bridge traffic
+   * on every mint. Functional events (bridge_ready, captcha_*, cookies,
+   * device_id, fe_version) are untouched. */
   function post(m){ try { window.ReactNativeWebView.postMessage(JSON.stringify(m)); } catch(e){} }
-  function text(a){
-    if (a instanceof Error) return a.message || String(a);
-    if (typeof a === 'object' && a !== null) { try { return JSON.stringify(a).slice(0, 300); } catch(e){ return String(a); } }
-    return String(a);
-  }
-  function emit(level, args){
-    if (forwarded >= MAX_FORWARDS) return;
-    forwarded += 1;
-    try {
-      var s = Array.prototype.map.call(args, text).join(' ');
-      post({ type:'log', level: level, text: s.slice(0, 500) });
-    } catch(e){}
-  }
-  ['log','info','warn','error'].forEach(function(k){
-    var orig = console[k] ? console[k].bind(console) : function(){};
-    console[k] = function(){ emit(k, arguments); try { orig.apply(null, arguments); } catch(e){} };
-  });
-  window.addEventListener('error', function(e){
-    if (e && e.target && e.target.tagName && /script|link|img/i.test(e.target.tagName)) {
-      post({ type:'log', level:'res', text:'resource failed: ' + String(e.target.src || e.target.href || '').slice(0, 180) });
-      return;
-    }
-    post({ type:'log', level:'pageerror', text: String((e && e.message) || e).slice(0,500) });
-  }, true);
-  window.addEventListener('unhandledrejection', function(e){
-    var r = e && e.reason; emit('unhandled', [ (r && r.message) || r ]);
-  });
-  function captchaUrl(u){ return /captcha|aliyun|alicdn|aliapp/i.test(String(u || '')); }
-  try {
-    var of = window.fetch;
-    if (of) {
-      window.fetch = function(input, init){
-        var url = (input && input.url) || String(input || '');
-        var p = of.apply(this, arguments);
-        if (captchaUrl(url) && netCount < MAX_NET) {
-          netCount += 1;
-          p.then(function(res){ post({ type:'log', level:'net', text:'fetch ' + res.status + ' ' + String(url).slice(0, 160) }); })
-           .catch(function(err){ post({ type:'log', level:'net', text:'fetch ERR ' + String((err && err.message) || err).slice(0, 100) + ' ' + String(url).slice(0, 160) }); });
-        }
-        return p;
-      };
-    }
-  } catch(e){}
-  try {
-    var oOpen = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function(method, url){
-      try { this.__rnUrl = String(url || ''); } catch(e){}
-      return oOpen.apply(this, arguments);
-    };
-    var oSend = XMLHttpRequest.prototype.send;
-    XMLHttpRequest.prototype.send = function(){
-      var self = this;
-      try {
-        if (captchaUrl(self.__rnUrl) && netCount < MAX_NET) {
-          netCount += 1;
-          self.addEventListener('load', function(){
-            post({ type:'log', level:'net', text:'xhr ' + self.status + ' ' + String(self.__rnUrl).slice(0, 160) });
-            /* The -verify roundtrip verdict is THE ground truth for why the
-             * server later rejects a param — capture its response body. */
-            if (/-verify|captcha-open/i.test(String(self.__rnUrl))) {
-              try { post({ type:'log', level:'net', text:'verify body ' + String(self.responseText || '').slice(0, 360) }); } catch(e2){}
-            }
-          });
-          self.addEventListener('error', function(){ post({ type:'log', level:'net', text:'xhr ERR ' + String(self.__rnUrl).slice(0, 160) }); });
-        }
-      } catch(e){}
-      return oSend.apply(this, arguments);
-    };
-  } catch(e){}
-  post({ type:'log', level:'bridge', text:'bridge installed @ ' + String(location.href).slice(0,120) });
   /* Structured readiness signal (decoupled from the captcha SDK): once RN
    * sees this, the page can take page-context completion requests
    * (window.__rnSendChat) even if AliyunCaptcha.js never boots. */
@@ -228,7 +161,7 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
   return `
 (function(){
   function post(m){ try { window.ReactNativeWebView.postMessage(JSON.stringify(m)); } catch(e){} }
-  if (window.__rnCaptchaBooted) { post({ type:'log', level:'boot', text:'bootstrap re-run — already booted, skipping' }); return; }
+  if (window.__rnCaptchaBooted) { return; }
   window.__rnCaptchaBooted = true;
   var AUTO_SHOW = ${autoShow};
   var RN_TOKEN = ${tokenJson};
@@ -316,19 +249,14 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
       s.id = 'rn-captcha-sdk';
       s.src = SDK_URL;
       s.onerror = function(){
-        post({ type:'log', level:'net', text:'AliyunCaptcha.js load error — will re-inject' });
         try { if (s.parentNode) s.parentNode.removeChild(s); } catch(e1){}
       };
       (document.head || document.body).appendChild(s);
     } else if (tries > 0 && tries % 12 === 0) {
       /* No onerror, no execution for ~6s — stalled load. Re-inject. */
-      post({ type:'log', level:'net', text:'AliyunCaptcha.js stalled — re-injecting' });
       try { if (tag.parentNode) tag.parentNode.removeChild(tag); } catch(e2){}
     }
     if (tries >= 40) { post({ type:'captcha_error', message:'initAliyunCaptcha still missing after script injection (20s)' }); return; }
-    if (tries > 0 && tries % 10 === 0) {
-      post({ type:'log', level:'boot', text:'waiting for AliyunCaptcha.js… ' + (tries * 0.5).toFixed(1) + 's' });
-    }
     setTimeout(function(){ ensureSDK(cb, tries + 1); }, 500);
   }
 
@@ -355,7 +283,7 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
   function triggerClick(){
     try {
       var b = document.getElementById('rn-captcha-trigger');
-      if (b) { b.click(); post({ type:'log', level:'boot', text:'trigger clicked (web-parity open)' }); return true; }
+      if (b) { b.click(); return true; }
       post({ type:'captcha_error', message:'trigger button missing' });
     } catch(e){ post({ type:'captcha_error', message:'trigger click failed: ' + String((e && e.message) || e) }); }
     return false;
@@ -552,13 +480,8 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
            * it in the body UNCHANGED; the working auth captcha also forwards
            * it raw. Never String() it: if the SDK delivers an object,
            * String() would send "[object Object]" and the server verify
-           * would always fail. Shape is logged so Metro shows the truth. */
-          try {
-            var desc = typeof captchaVerifyParam === 'string'
-              ? 'string(' + captchaVerifyParam.length + ') ' + captchaVerifyParam.slice(0, 140)
-              : typeof captchaVerifyParam + ' ' + JSON.stringify(captchaVerifyParam).slice(0, 140);
-            post({ type:'log', level:'boot', text:'success param: ' + desc });
-          } catch(e1){}
+           * would always fail. (Param values are NOT logged — token
+           * hygiene.) */
           if (captchaVerifyParam == null || captchaVerifyParam === '') {
             settleMint(); /* F5: mint attempt concluded (error) — stop the probes */
             post({ type:'captcha_error', message:'captcha success fired without a verify param' });
@@ -589,7 +512,6 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
   }
 
   window.__rnCaptchaRequestToken = function(){
-    post({ type:'log', level:'engine', text:'token mint requested — re-init + trigger click' });
     if (window.initAliyunCaptcha) { startChallenge(); return; }
     /* Task 20 FIX 1: requestCaptchaToken now kicks on pageBridgeReady, so a
      * kick can arrive while AliyunCaptcha.js is still loading (up to 20s on a
@@ -600,7 +522,6 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
   };
   window.__rnCaptchaProbe = function(){ probePopup(); };
 
-  post({ type:'log', level:'boot', text:'bootstrap on ' + String(location.href).slice(0,120) + ' (autoShow=' + AUTO_SHOW + ')' });
   hideSiteUI();
   if (AUTO_SHOW) {
     /* Visible-challenge flow (CaptchaModal webview): open the popup right
@@ -623,7 +544,6 @@ export function buildBootstrapJS(opts: BootstrapOptions): string {
      * trigger here: the idle page stays popup-free until __rnCaptchaRequestToken. */
     ensureSDK(function(){
       ensureElements();
-      post({ type:'log', level:'engine', text:'engine idle — tokens mint on request' });
       post({ type:'captcha_ready' });
     }, 0);
   }

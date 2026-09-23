@@ -34,7 +34,6 @@ import { clearJar } from './cookie-jar';
 import { extractUserIdFromToken } from './signature';
 
 function log(...args: unknown[]) {
-  console.log('[session]', ...args);
 }
 
 type SessionContextValue = {

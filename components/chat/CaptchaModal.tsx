@@ -118,7 +118,6 @@ const CaptchaSession = React.memo(function CaptchaSession({
       }
       switch (msg.type) {
         case 'log':
-          console.log(`[captcha-web][${msg.level}] ${msg.text}`);
           return;
         case 'bridge_ready':
           // Bridge + send transport installed — nothing to do in the modal
@@ -138,21 +137,9 @@ const CaptchaSession = React.memo(function CaptchaSession({
           if (settledRef.current || !msg.captchaVerifyParam) return;
           settledRef.current = true;
           clearWatchdog();
-          try {
-            const p = msg.captchaVerifyParam as string | Record<string, unknown>;
-            const desc =
-              typeof p === 'string'
-                ? `string(${p.length}) ${p.slice(0, 120)}`
-                : `object keys=[${Object.keys(p).join(',')}]`;
-            console.log(`[captcha-web] solved — verify param: ${desc}`);
-          } catch {}
           onEvent(msg);
           return;
         case 'popup_state':
-          console.log(
-            `[captcha-web][popup] panelFound=${msg.panelFound} visible=${msg.popupVisible}` +
-              (msg.detail ? ` — ${msg.detail}` : ''),
-          );
           onEvent(msg);
           return;
         case 'captcha_error':
@@ -184,18 +171,13 @@ const CaptchaSession = React.memo(function CaptchaSession({
       onMessage={handleMessage}
       onLoadEnd={handleLoadEnd}
       onShouldStartLoadWithRequest={(req) => {
-        const ok = /chat\.z\.ai|alicdn|aliyuncs|aliyun\.com|aliapp|z-cdn/i.test(req.url);
-        if (!ok) console.log('[captcha-web][nav] blocked external navigation:', req.url.slice(0, 120));
-        return ok;
+        // Allow only z.ai/aliyun origins — everything else is blocked.
+        return /chat\.z\.ai|alicdn|aliyuncs|aliyun\.com|aliapp|z-cdn/i.test(req.url);
       }}
-      onHttpError={(e) => console.log('[captcha-web][http]', e.nativeEvent.statusCode, e.nativeEvent.url.slice(0, 120))}
       onRenderProcessGone={(e) => {
-        console.log('[captcha-web][crash] render process gone:', e.nativeEvent.didCrash);
         onEvent({ type: 'captcha_error', message: 'Page process was killed — press Retry.' });
       }}
-      onError={(e) => {
-        console.log('[captcha-web][error]', e.nativeEvent.description?.slice(0, 200));
-      }}
+      onError={() => {}} // log-free build (user directive)
       style={{ flex: 1, backgroundColor: '#ffffff' }} // leaf: WebView page parity (chat.z.ai renders white)
       {...(Platform.OS === 'android' ? { androidLayerType: 'hardware' as const } : {})}
     />

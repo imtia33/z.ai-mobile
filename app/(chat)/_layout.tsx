@@ -1,5 +1,4 @@
 import { Tabs } from 'expo-router';
-import { Platform } from 'react-native';
 
 /**
  * Chat + Workspace as tabs — but NO tab bar (user directive).
@@ -18,7 +17,13 @@ export default function ChatLayout() {
         // Hide the tab bar entirely — navigation is via buttons, not tabs
         tabBarStyle: { display: 'none' },
         // Android back gesture still works within the tabs
-        freezeOnBlur: Platform.OS === 'ios',
+        // FREEZE ON ALL PLATFORMS (perf round — user: "push it more towards
+        // performance"): the blurred tab (chat vs workspace) freezes its
+        // React tree — no re-renders, no timers, no WebView message pumping —
+        // so the workbench preview and the chat list never fight for the JS
+        // thread. The old Android exemption kept three web environments live
+        // simultaneously (chat + engine + preview) during agent runs.
+        freezeOnBlur: true,
       }}
     >
       <Tabs.Screen name="index" />

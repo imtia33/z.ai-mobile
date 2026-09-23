@@ -203,7 +203,6 @@ function kickPage() {
   try {
     kickHandler?.();
   } catch (e) {
-    console.log('[captcha-engine] kick failed:', e);
   }
 }
 
@@ -250,7 +249,6 @@ export function ensureEngineActive(): void {
   }
   if (!engineWanted) {
     engineWanted = true;
-    console.log('[captcha-engine] engine UP (on demand) — mounting minimal captcha page');
     engineActivityListener?.(true);
   }
 }
@@ -276,7 +274,6 @@ function scheduleEngineIdleTeardown(delayMs = ENGINE_IDLE_TEARDOWN_MS): void {
     // hygiene as markEngineRestarted: never drain across page generations).
     cachedToken = null;
     cachedAt = 0;
-    console.log(`[captcha-engine] engine DOWN (idle ${Math.round(delayMs / 1000)}s) — WebView unmounted`);
     engineActivityListener?.(false);
   }, delayMs);
 }
@@ -327,18 +324,15 @@ export function handleEngineEvent(raw: string): void {
   }
   switch (msg.type) {
     case 'log':
-      console.log(`[captcha-engine][${msg.level ?? 'log'}] ${msg.text ?? ''}`);
       return;
     case 'bridge_ready':
       if (!pageBridgeReady) {
-        console.log('[captcha-engine] page bridge ready — page-context sends available');
       }
       pageBridgeReady = true;
       return;
     case 'captcha_ready':
       if (!engineReady) {
         engineReady = true;
-        console.log('[captcha-engine] ready — silent token mints available');
       }
       // The bridge installs before content load — captcha_ready implies it.
       pageBridgeReady = true;
@@ -369,7 +363,6 @@ export function handleEngineEvent(raw: string): void {
           // waiter and consumed by its (native) send. Do NOT also cache a
           // delivered token — caching it invited replaying a spent param
           // (Aliyun F008).
-          console.log('[captcha-engine] token minted — delivered to pending waiter');
           resolvePending(msg.captchaVerifyParam);
           // The cache is now empty; while the engine stays up (idle window)
           // re-mint in the background so the next send is instant.
@@ -380,11 +373,9 @@ export function handleEngineEvent(raw: string): void {
           // zero UI (T4-stall class).
           cachedToken = msg.captchaVerifyParam;
           cachedAt = Date.now();
-          console.log('[captcha-engine] token minted (cached for next send)');
           // LATE AUTO-PASS (silent-solve UX, Task 16): nobody is waiting —
           // the caller's mint timeout already resolved null and parked the
           // turn (T4 stall: token landed but nobody retried).
-          console.log('[captcha-engine] late token with no waiter — silent retry path');
           try {
             silentTokenHandler?.(msg.captchaVerifyParam);
           } catch {}
@@ -395,7 +386,6 @@ export function handleEngineEvent(raw: string): void {
       scheduleEngineIdleTeardown();
       return;
     case 'captcha_error':
-      console.log('[captcha-engine][error]', msg.message ?? '');
       if (pending) {
         resolvePending(null);
         // A wedged page (no popup after trigger) can't mint — fresh page next
@@ -417,16 +407,11 @@ export function handleEngineEvent(raw: string): void {
       scheduleEngineIdleTeardown();
       return;
     case 'popup_state':
-      console.log(
-        `[captcha-engine][popup] panelFound=${msg.panelFound} visible=${msg.popupVisible}` +
-          (msg.detail ? ` — ${msg.detail}` : ''),
-      );
       if (msg.panelFound && msg.popupVisible && !challengeMode) {
         // The risk engine answered the mint with a real slider. Nobody can
         // solve it inside the hidden engine — stop stalling sends.
         challengeMode = true;
         challengeSince = Date.now();
-        console.log('[captcha-engine] slider demanded — challenge mode on (retry in 5 min)');
       }
       return;
     case 'challenge_visible':
@@ -435,7 +420,6 @@ export function handleEngineEvent(raw: string): void {
       // terminal signal as the popup_state panelFound path: challenge mode
       // on — AND the chat screen surfaces THIS webview fullscreen so the
       // user solves it in-place (no second mint context).
-      console.log('[captcha-engine] challenge visible — surfacing engine fullscreen');
       if (!challengeMode) {
         challengeMode = true;
         challengeSince = Date.now();
@@ -456,7 +440,6 @@ export function handleEngineEvent(raw: string): void {
       // so native fallback requests present the WebView session's identity.
       if (msg.value) {
         setWebviewDeviceId(msg.value);
-        console.log('[captcha-engine] device id adopted from page (R1 §15.3)');
       }
       return;
     case 'send_debug':
@@ -476,7 +459,6 @@ export function handleEngineEvent(raw: string): void {
       // server's version gate (426-class responses).
       if (msg.version && msg.version !== zaiFeVersion) {
         zaiFeVersion = msg.version;
-        console.log('[captcha-engine] X-FE-Version scraped from live page:', zaiFeVersion);
       }
       return;
   }
@@ -553,7 +535,6 @@ export function requestCaptchaToken(timeoutMs?: number): Promise<string | null> 
     }
     // FRESH-TOKEN GUARD: single-use param older than 60s — discard and
     // re-mint instead of replaying a stale token the server would reject.
-    console.log(`[captcha-engine] cached token stale (${Math.round(ageMs / 1000)}s) — discarding, re-minting`);
     cachedToken = null;
     cachedAt = 0;
   }
@@ -564,7 +545,6 @@ export function requestCaptchaToken(timeoutMs?: number): Promise<string | null> 
   }
   if (challengeMode) {
     challengeMode = false;
-    console.log('[captcha-engine] challenge retry window elapsed — attempting mint');
   }
   // 2a. On-demand mint. LAZY LIFECYCLE: boot the engine if it is down; a
   // cold boot eats into the mint budget, so cold starts get a longer default
