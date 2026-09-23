@@ -53,7 +53,7 @@ export const FileBreadcrumb = memo(({ path, onSegmentPress }: FileBreadcrumbProp
                 <Text style={styles.segmentText}>{segment}</Text>
               </Pressable>
             )}
-            {!isLast && <CodiconGlyph name="chevron-right" size={28} color={t.muted} style={styles.chevron} />}
+            {!isLast && <CodiconGlyph name="chevron-right" size={18} color={t.muted} style={styles.chevron} />}
           </View>
         );
       })}
@@ -70,10 +70,11 @@ const createStyles = (t: ReturnType<typeof theme>) =>
     lastSegment: { flexDirection: 'row', alignItems: 'center', flexShrink: 1 },
     // text colors ride inline — t.muted (segment) / t.foreground (last segment)
     // 2026-09-23: bumped with the tree's mobile legibility scale (was 12 / 12.5),
-    // then 2× with the tree scale (was 13 / 13.5 — user: "make them 2 times the
-    // current size"). The Seti glyph rides SetiGlyph's defaults (2× tree scale).
-    segmentText: { fontSize: 26, color: t.muted },
+    // then 2× with the tree scale (was 13 / 13.5), now the markdown-matched
+    // scale (user: "same size as the markdown text font") — 26/27 × 18/28.
+    // The Seti glyph rides SetiGlyph's defaults (markdown-matched tree scale).
+    segmentText: { fontSize: 17, color: t.muted },
     // SetiGlyph carries the trailing gap (VS Code .file-icon::before)
-    lastText: { fontSize: 27, fontWeight: '700', color: t.foreground },
+    lastText: { fontSize: 18, fontWeight: '700', color: t.foreground },
     chevron: { marginHorizontal: 4 },
   });

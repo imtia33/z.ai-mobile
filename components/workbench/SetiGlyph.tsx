@@ -50,10 +50,11 @@ interface SetiGlyphProps {
  *
  *  The glyph FONT SIZE derives from the `height` prop, not a global constant:
  *  fontSize = (height / ROW_HEIGHT) × SETI_ICON_FONT_SIZE × SETI_SIZE_RATIO.
- *  At the default height the ratio is 1 → the tree renders the full 2× scale
- *  (user: "make them 2 times the current size"); consumers that pin a smaller
- *  height (AgentOutput artifact cards) shrink the glyph proportionally and
- *  keep their pre-2× rendering pixel-identical. */
+ *  At the default height the ratio is 1 → the tree renders the full
+ *  markdown-matched scale (2026-09-23, user: "same size as the markdown text
+ *  font"; previously the 2× scale); consumers that pin a smaller height
+ *  (AgentOutput artifact cards) shrink the glyph proportionally and keep
+ *  their rendering pixel-identical. */
 export const SetiGlyph = memo(({ def, boxSize = ICON_BOX, height = ROW_HEIGHT }: SetiGlyphProps) => {
   const glyphFontSize = (height / ROW_HEIGHT) * SETI_ICON_FONT_SIZE * SETI_SIZE_RATIO;
   return (

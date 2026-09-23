@@ -5,13 +5,13 @@
  * SPEC SOURCE: microsoft/vscode @ 45dd7fa (sparse clone; every number cited in
  * explorer-theme.ts). The behavior below is VS Code's default configuration:
  *
- *  · Rows 52px (2× mobile scale, user 2026-09-23 — VS Code exact: 22, first
- *    bump: 26), flex, center
+ *  · Rows 34px (markdown-matched scale, user 2026-09-23 — VS Code exact: 22,
+ *    first bump: 26, 2×: 52), flex, center
  *    (ExplorerDelegate.ITEM_HEIGHT, explorerViewer.ts:80).
  *    NOTE: intentionally NOT the 44px RULES.md touch target — this screen is a
  *    deliberate VS Code replica (user directive overrides house rule).
- *  · Indent 16px/level (VS Code exact: 8 — 2× scale); row at depth d (0-based)
- *    starts at 16×(d+1)
+ *  · Indent 10px/level (VS Code exact: 8 — markdown-matched scale); row at
+ *    depth d (0-based) starts at 10×(d+1)
  *    (workbench.tree.indent, listService.ts:1417; abstractTree.ts:345,440).
  *  · Seti theme (VS Code's default) has file icons but NO folder icons → the
  *    workbench adds `align-icons-and-twisties`: FILE rows have NO twistie slot
@@ -21,12 +21,13 @@
  *    -90° when collapsed, translateX(3px), 6px gap to the label
  *    (tree.css:45-68, codicons.ts:26).
  *  · Seti glyph font-size = 150% × label (VS Code: 19.5px = 150% × 13px,
- *    fileIconThemeData.ts:412) — scaled with the 2× tree scale (see
- *    explorer-theme.ts),
+ *    fileIconThemeData.ts:412) — scaled with the markdown-matched tree scale
+ *    (see explorer-theme.ts),
  *    glyph color from the theme and UNAFFECTED by selection (the selection
  *    recolors text + .codicon only — listWidget.ts:928-953 vs
  *    fileIconThemeData.ts:430-448; dark_vs.json:35 recolors the twistie).
- *  · Labels 2× scale (VS Code exact: 13px), NORMAL weight for files AND
+ *  · Labels at the markdown answer-body size (18px — user: "same size as the
+ *    markdown text font"; VS Code exact: 13px), NORMAL weight for files AND
  *    folders (the explorer never
  *    passes bold — explorerViewer.ts:1013-1020), single line, ellipsis.
  *  · collapseByDefault: true — folders start CLOSED (explorerView.ts:552-562).
@@ -299,8 +300,8 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
         >
           {/* .monaco-tl-indent — 1px guides at x = 2×indent + k×indent, one
               per ancestor level (abstractTree.ts:546; none for root children).
-              Derived from INDENT_PER_LEVEL (NOT hardcoded) so the 2× tree
-              scale keeps guide ↔ content alignment: guide k sits exactly at
+              Derived from INDENT_PER_LEVEL (NOT hardcoded) so the tree scale
+              keeps guide ↔ content alignment: guide k sits exactly at
               depth k+1's indentSize. ALWAYS rendered ('always' mode); full
               stroke when this level's ancestor folder is an active rail (open
               folder / selected file's parent), 40% stroke otherwise
@@ -417,7 +418,7 @@ const createStyles = (p: ReturnType<typeof explorerPalette>) =>
     row: {
       flexDirection: 'row',
       alignItems: 'center',
-      height: ROW_HEIGHT, // 2× mobile-scaled explorer row (VS Code exact: 22; first bump: 26)
+      height: ROW_HEIGHT, // markdown-matched explorer row (VS Code exact: 22; bump: 26; 2×: 52)
       // NO overflow:'hidden' here — the Seti glyph's font box is as tall as the
       // row and must be allowed to draw edge-to-edge (clipping it was the
       // "icon getting cut off" bug; labelWrap clips the LABEL instead).
@@ -438,7 +439,7 @@ const createStyles = (p: ReturnType<typeof explorerPalette>) =>
       height: ROW_HEIGHT,
       alignItems: 'center',
       justifyContent: 'center',
-      marginRight: 12, // twistie padding-right 6 (tree.css:50) × 2 — rides the tree scale
+      marginRight: 8, // twistie padding-right 6 (tree.css:50) — markdown-matched scale
       transform: [{ translateX: TWISTIE_TRANSLATE_X }],
     },
     // collapsed = rotate(-90deg) (tree.css:66-68 — collapsed rotates the
@@ -464,7 +465,7 @@ const createStyles = (p: ReturnType<typeof explorerPalette>) =>
       lineHeight: LABEL_LINE_HEIGHT,
       color: p.rowForeground,
       opacity: 0.5,
-      marginHorizontal: 4, // iconlabel.css:56-59 (2px × 2 — rides the tree scale)
+      marginHorizontal: 3, // iconlabel.css:56-59 (2px — markdown-matched scale)
       includeFontPadding: false,
     },
     emptyText: {

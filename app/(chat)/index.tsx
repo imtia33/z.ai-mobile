@@ -74,6 +74,7 @@ import {
   type PickedAsset,
 } from '@/lib/files';
 import type { Message, MessageFile, Model } from '@/lib/types';
+import { buildSceneExtra } from '@/lib/scene-cfg';
 
 // Task 31 (incremental chat loading): the full server history lands in
 // `messages`, but the list renders only the LAST WINDOW at first — older
@@ -2259,6 +2260,14 @@ export default function ChatScreen() {
       });
     };
 
+    // ConfigSheet scene sub-options → upstream `extra.scene_option` (web
+    // Ke()/Ft(): Tn.scene_option = {scene, options}; item ids are
+    // SERVER-GENERATED and resolved from /api/v1/scene-cfg/ by label —
+    // lib/scene-cfg.ts). Resolved BEFORE the watchdog arms so its own
+    // network latency can never eat the stream's silence budget. Chat mode
+    // and unresolvable picks send NO extra — the exact pre-serialization body.
+    const sceneExtra = spec.agentMode ? await buildSceneExtra(spec.cfg) : null;
+
     try {
       // Liveness watchdog (100%-detection invariant): any byte — token,
       // status, heartbeat — resets it; silence past the thresholds aborts
@@ -2282,6 +2291,9 @@ export default function ChatScreen() {
         // serializes the uploaded files as-is into the body; empty files is
         // OMITTED (web: `files: undefined` is dropped).
         ...(spec.files.length > 0 ? { files: spec.files } : {}),
+        // Scene sub-option picks (write → ai-writing logics/styles/formats,
+        // analysis → data-insight modes) — web body field order: after files.
+        ...(sceneExtra ? { extra: sceneExtra } : {}),
         features: {
           image_generation: false,
           web_search: false,

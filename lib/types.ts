@@ -177,6 +177,37 @@ export interface ChatCompletionFeatures {
   vlm_website_mode?: boolean;
 }
 
+// ─── Top-level completions `extra` object (bundle Ke()/Ft()) ─────────────
+//
+// The web call site spreads a caller-provided object into Tn and conditionally
+// adds (index-BjHUnlhR.js, send flow):
+//  · Tn.ppt = {template_id, template_type?}  — ppt_composer/ppt_agent flags
+//  · Tn.long_term_task = true                — scheduled runs
+//  · Tn.scene_option = {scene, options}      — scene sub-option picks
+//    (options entries: {option_id, item_id, on_finish}, built from the
+//    scene-options store `Object.values(s(yn)).map(...)`)
+//  · Tn.interrupt_resume                     — AskUserQuestion resume
+// Item ids are SERVER-GENERATED (scene-cfg) — resolved by label at send time
+// in lib/scene-cfg.ts (live capture 2026-09-23).
+export interface SceneOptionEntry {
+  option_id: string;
+  item_id: string;
+  on_finish: string | null;
+}
+
+export interface SceneOption {
+  /** scene-cfg scene id: 'ai-writing' (write), 'data-insight' (analysis). */
+  scene: string;
+  options: SceneOptionEntry[];
+}
+
+export interface ChatCompletionExtra {
+  scene_option?: SceneOption;
+  ppt?: { template_id?: string; template_type?: number };
+  long_term_task?: boolean;
+  interrupt_resume?: Record<string, unknown>;
+}
+
 export interface ChatCompletionRequest {
   stream: true;
   model: string;
@@ -200,8 +231,12 @@ export interface ChatCompletionRequest {
     top_k?: number;
     [key: string]: unknown; // R2 §2: settings.params passthrough
   };
-  // R2 §2: `extra: <string[]>` — MCP server names + "advanced-search" flag.
-  extra?: string[];
+  // Top-level `extra` OBJECT (bundle index-BjHUnlhR.js Ke()/Ft(): the web
+  // call site builds Tn = {...extra} and Ft() destructures it back —
+  // `extra: xr` in the body). R2 §2's `extra: <string[]>` reading was the
+  // v1/MCP shape; the v2 completions body carries the object below. The app
+  // previously sent neither; scene picks now ride it (lib/scene-cfg.ts).
+  extra?: ChatCompletionExtra;
   // R2 §2: uploaded file refs (id, type, name, …) — same MessageFile shape
   // as ChatData.files (R3 §2.2 enforces []MessageFile server-side).
   files?: MessageFile[];
