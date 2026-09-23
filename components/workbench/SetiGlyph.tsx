@@ -43,17 +43,27 @@ interface SetiGlyphProps {
 }
 
 /** Seti file icon: box + trailing gap, glyph at 150% of the label base, theme
- *  color. The Text carries an explicit lineHeight = row height — a 25px glyph
- *  font inside a 26px line box centers like VS Code's `line-height: inherit`
+ *  color. The Text carries an explicit lineHeight = row height — the glyph
+ *  font inside that line box centers like VS Code's `line-height: inherit`
  *  and can NOT be clipped by the row (user: "icon container … getting cut
- *  off"); the box width is the roomier mobile ICON_BOX. */
-export const SetiGlyph = memo(({ def, boxSize = ICON_BOX, height = ROW_HEIGHT }: SetiGlyphProps) => (
-  <View style={[styles.box, { width: boxSize, height, marginRight: ICON_GAP }]}>
-    <Text style={[styles.setiText, { color: def.color, lineHeight: height }]}>
-      {String.fromCodePoint(def.cp)}
-    </Text>
-  </View>
-));
+ *  off"); the box width is the roomier mobile ICON_BOX.
+ *
+ *  The glyph FONT SIZE derives from the `height` prop, not a global constant:
+ *  fontSize = (height / ROW_HEIGHT) × SETI_ICON_FONT_SIZE × SETI_SIZE_RATIO.
+ *  At the default height the ratio is 1 → the tree renders the full 2× scale
+ *  (user: "make them 2 times the current size"); consumers that pin a smaller
+ *  height (AgentOutput artifact cards) shrink the glyph proportionally and
+ *  keep their pre-2× rendering pixel-identical. */
+export const SetiGlyph = memo(({ def, boxSize = ICON_BOX, height = ROW_HEIGHT }: SetiGlyphProps) => {
+  const glyphFontSize = (height / ROW_HEIGHT) * SETI_ICON_FONT_SIZE * SETI_SIZE_RATIO;
+  return (
+    <View style={[styles.box, { width: boxSize, height, marginRight: ICON_GAP }]}>
+      <Text style={[styles.setiText, { color: def.color, lineHeight: height, fontSize: glyphFontSize }]}>
+        {String.fromCodePoint(def.cp)}
+      </Text>
+    </View>
+  );
+});
 SetiGlyph.displayName = 'SetiGlyph';
 
 interface CodiconGlyphProps {
@@ -91,7 +101,8 @@ const styles = StyleSheet.create({
   },
   setiText: {
     fontFamily: SETI_FONT_FAMILY,
-    fontSize: SETI_ICON_FONT_SIZE * SETI_SIZE_RATIO,
+    // fontSize is injected per-instance — derived from the `height` prop so
+    // the glyph scales with the row it lives in (see SetiGlyph docblock).
     includeFontPadding: false,
     // lineHeight is injected per-instance (= row height) so the font's tall
     // line box can never exceed the visible row and get clipped.

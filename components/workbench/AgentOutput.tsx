@@ -137,8 +137,12 @@ export const AgentOutput = memo(({ files, onOpenWorkspaceFile }: AgentOutputProp
             style={({ pressed }) => [styles.card, pressed && { opacity: 0.7 }]}
           >
             {/* VS Code file representation — Seti glyph in its 16px box with
-                the theme's own fontColor (unaffected by app palette). */}
-            <SetiGlyph def={def} />
+                the theme's own fontColor (unaffected by app palette).
+                boxSize/height are PINNED to the pre-2× tree scale (20/26):
+                these are artifact-card icons, not the file tree, so the 2×
+                tree request (2026-09-23) doesn't inflate them; the height-
+                derived glyph font keeps the rendering pixel-identical. */}
+            <SetiGlyph def={def} boxSize={20} height={26} />
             <View style={styles.cardText}>
               <Text style={styles.cardName} numberOfLines={1}>
                 {name}

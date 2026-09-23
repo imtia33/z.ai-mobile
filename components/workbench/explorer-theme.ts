@@ -23,28 +23,39 @@
  * inside a 22px row. Every constant below therefore carries the EXACT VS Code
  * value in a comment next to the shipped mobile value — colors stay exact,
  * sizes are the sanctioned mobile bump.
+ *
+ * 2× TREE SCALE (2026-09-23, user: "the workspace file tree fonts and icon —
+ * make them 2 times the current size"): every tree geometry constant below was
+ * DOUBLED from the first mobile bump (row 26→52, label 14→28, icon box 20→40,
+ * twistie 18→36, indent 8→16, gaps 6→12, translate 3→6). Proportions are
+ * identical to VS Code — the whole tree is uniformly scaled, so every derived
+ * value (Seti glyph 150% × label, bottom pad = row) doubles with it.
+ * Non-tree consumers that share SetiGlyph pin their own boxSize/height
+ * (AgentOutput artifact cards) or ride the tree scale (FileBreadcrumb).
  */
 
 /** Light vs dark side of a VS Code theme pair. */
 export type VsScheme = 'dark' | 'light';
 
-/** Row geometry — VS Code explorer anatomy, mobile-scaled (user 2026-09-23).
- *  VS Code exact: 22 (explorerViewer.ts:80 height & line-height). */
-export const ROW_HEIGHT = 26;
-export const INDENT_PER_LEVEL = 8; // workbench.tree.indent default (listService.ts:1417) — exact
-export const LABEL_FONT_SIZE = 14; // VS Code exact: 13 (workbench shell, style.css:48-55)
-export const LABEL_LINE_HEIGHT = 26; // VS Code exact: 22 (explorerviewlet.css:17-21) = ROW_HEIGHT
+/** Row geometry — VS Code explorer anatomy, mobile-scaled then 2× (user
+ *  2026-09-23: "make them 2 times the current size").
+ *  VS Code exact: 22 (explorerViewer.ts:80 height & line-height); first mobile
+ *  bump: 26. */
+export const ROW_HEIGHT = 52;
+export const INDENT_PER_LEVEL = 16; // workbench.tree.indent default 8 (listService.ts:1417) × 2
+export const LABEL_FONT_SIZE = 28; // VS Code exact: 13 (workbench shell, style.css:48-55); bump 14 × 2
+export const LABEL_LINE_HEIGHT = 52; // VS Code exact: 22 (explorerviewlet.css:17-21) = ROW_HEIGHT
 /** Seti icon font-size: 150% of the label base (fileIconThemeData.ts:412). */
-export const SETI_ICON_FONT_SIZE = LABEL_FONT_SIZE * 1.5; // 21 (VS Code: 19.5)
+export const SETI_ICON_FONT_SIZE = LABEL_FONT_SIZE * 1.5; // 42 (VS Code: 19.5; first bump: 21)
 /** .file-icon::before box: padding-right 6 (iconlabel.css:14-32). Width is the
  *  mobile bump — VS Code exact: 16; the glyph is centered with an explicit
  *  line-height so nothing clips (user: "icon container … getting cut off"). */
-export const ICON_BOX = 20;
-export const ICON_GAP = 6; // exact
+export const ICON_BOX = 40; // VS Code exact: 16; first bump: 20 × 2
+export const ICON_GAP = 12; // exact 6 × 2
 /** Twistie: chevron slot, visually shifted +3px (tree.css:45-55).
- *  VS Code exact: 16 — scaled with the row. */
-export const TWISTIE_WIDTH = 18;
-export const TWISTIE_TRANSLATE_X = 3; // exact
+ *  VS Code exact: 16 — scaled with the row (first bump: 18 × 2). */
+export const TWISTIE_WIDTH = 36;
+export const TWISTIE_TRANSLATE_X = 6; // exact 3 × 2
 /** Tree bottom padding: one extra blank row (explorerView.ts:575). */
 export const TREE_BOTTOM_PADDING = ROW_HEIGHT;
 /** codicon twistie glyph — codicon.treeItemExpanded ≡ \uEAB4 (chevron-down shape;

@@ -5,11 +5,13 @@
  * SPEC SOURCE: microsoft/vscode @ 45dd7fa (sparse clone; every number cited in
  * explorer-theme.ts). The behavior below is VS Code's default configuration:
  *
- *  · Rows 26px (mobile scale — VS Code exact: 22), flex, center
+ *  · Rows 52px (2× mobile scale, user 2026-09-23 — VS Code exact: 22, first
+ *    bump: 26), flex, center
  *    (ExplorerDelegate.ITEM_HEIGHT, explorerViewer.ts:80).
  *    NOTE: intentionally NOT the 44px RULES.md touch target — this screen is a
  *    deliberate VS Code replica (user directive overrides house rule).
- *  · Indent 8px/level; row at depth d (0-based) starts at 8×(d+1)
+ *  · Indent 16px/level (VS Code exact: 8 — 2× scale); row at depth d (0-based)
+ *    starts at 16×(d+1)
  *    (workbench.tree.indent, listService.ts:1417; abstractTree.ts:345,440).
  *  · Seti theme (VS Code's default) has file icons but NO folder icons → the
  *    workbench adds `align-icons-and-twisties`: FILE rows have NO twistie slot
@@ -18,11 +20,14 @@
  *  · Twistie = codicon treeItemExpanded (\uEAB4 "chevron-down"), 16px, rotated
  *    -90° when collapsed, translateX(3px), 6px gap to the label
  *    (tree.css:45-68, codicons.ts:26).
- *  · Seti glyph font-size 19.5px (150% × 13px, fileIconThemeData.ts:412),
+ *  · Seti glyph font-size = 150% × label (VS Code: 19.5px = 150% × 13px,
+ *    fileIconThemeData.ts:412) — scaled with the 2× tree scale (see
+ *    explorer-theme.ts),
  *    glyph color from the theme and UNAFFECTED by selection (the selection
  *    recolors text + .codicon only — listWidget.ts:928-953 vs
  *    fileIconThemeData.ts:430-448; dark_vs.json:35 recolors the twistie).
- *  · Labels 13px, NORMAL weight for files AND folders (the explorer never
+ *  · Labels 2× scale (VS Code exact: 13px), NORMAL weight for files AND
+ *    folders (the explorer never
  *    passes bold — explorerViewer.ts:1013-1020), single line, ellipsis.
  *  · collapseByDefault: true — folders start CLOSED (explorerView.ts:552-562).
  *  · compactFolders: true — single-child folder chains compress to one "a/b/c"
@@ -56,6 +61,7 @@ import { FlatList, Pressable, StyleSheet, Text, View, useColorScheme } from 'rea
 import { CodiconGlyph, SetiGlyph } from './SetiGlyph';
 import { resolveSetiIcon, type IconScheme } from './seti-icons';
 import {
+  INDENT_PER_LEVEL,
   ROW_HEIGHT,
   TREE_BOTTOM_PADDING,
   TWISTIE_TRANSLATE_X,
@@ -291,11 +297,14 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
             isSelected && styles.rowSelectedOutline,
           ]}
         >
-          {/* .monaco-tl-indent — 1px guides at x = 16 + 8k, one per ancestor
-              level (abstractTree.ts:546; none for root children). ALWAYS
-              rendered ('always' mode); full stroke when this level's ancestor
-              folder is an active rail (open folder / selected file's parent),
-              40% stroke otherwise (tree.css:28-34 + theme tokens). */}
+          {/* .monaco-tl-indent — 1px guides at x = 2×indent + k×indent, one
+              per ancestor level (abstractTree.ts:546; none for root children).
+              Derived from INDENT_PER_LEVEL (NOT hardcoded) so the 2× tree
+              scale keeps guide ↔ content alignment: guide k sits exactly at
+              depth k+1's indentSize. ALWAYS rendered ('always' mode); full
+              stroke when this level's ancestor folder is an active rail (open
+              folder / selected file's parent), 40% stroke otherwise
+              (tree.css:28-34 + theme tokens). */}
           {depth >= 1 &&
             Array.from({ length: depth }, (_, k) => {
               const pathSegs = item.fullPath.split('/');
@@ -304,7 +313,11 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
               return (
                 <View
                   key={`guide-${k}`}
-                  style={[styles.indentGuide, { left: 16 + k * 8 }, !railActive && styles.indentGuideInactive]}
+                  style={[
+                    styles.indentGuide,
+                    { left: INDENT_PER_LEVEL * 2 + k * INDENT_PER_LEVEL },
+                    !railActive && styles.indentGuideInactive,
+                  ]}
                 />
               );
             })}
@@ -404,7 +417,7 @@ const createStyles = (p: ReturnType<typeof explorerPalette>) =>
     row: {
       flexDirection: 'row',
       alignItems: 'center',
-      height: ROW_HEIGHT, // mobile-scaled explorer row (VS Code exact: 22)
+      height: ROW_HEIGHT, // 2× mobile-scaled explorer row (VS Code exact: 22; first bump: 26)
       // NO overflow:'hidden' here — the Seti glyph's font box is as tall as the
       // row and must be allowed to draw edge-to-edge (clipping it was the
       // "icon getting cut off" bug; labelWrap clips the LABEL instead).
@@ -425,7 +438,7 @@ const createStyles = (p: ReturnType<typeof explorerPalette>) =>
       height: ROW_HEIGHT,
       alignItems: 'center',
       justifyContent: 'center',
-      marginRight: 6, // twistie padding-right (tree.css:50)
+      marginRight: 12, // twistie padding-right 6 (tree.css:50) × 2 — rides the tree scale
       transform: [{ translateX: TWISTIE_TRANSLATE_X }],
     },
     // collapsed = rotate(-90deg) (tree.css:66-68 — collapsed rotates the
@@ -451,7 +464,7 @@ const createStyles = (p: ReturnType<typeof explorerPalette>) =>
       lineHeight: LABEL_LINE_HEIGHT,
       color: p.rowForeground,
       opacity: 0.5,
-      marginHorizontal: 2, // iconlabel.css:56-59
+      marginHorizontal: 4, // iconlabel.css:56-59 (2px × 2 — rides the tree scale)
       includeFontPadding: false,
     },
     emptyText: {
