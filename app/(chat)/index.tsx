@@ -77,42 +77,58 @@ import {
 import type { Message, MessageFile, Model } from '@/lib/types';
 import { buildSceneExtra } from '@/lib/scene-cfg';
 
-// Task 31 (incremental chat loading): the full server history lands in
-// `messages`, but the list renders only the LAST WINDOW at first — older
-// messages prepend when the reader reaches the top edge. Round 3 (demand
-// render — user: "still rendering ALL complete messages, 10-15 s of render
-// time"): the open swap mounts only the newest INITIAL_TAIL rows in its ONE
-// blocking commit; the rest of MESSAGE_WINDOW fills paced in the background
-// while the reader sits at the bottom, and anything older pages in at the
-// top edge (PAGE_OLDER per hit) — never a start-render of the full history.
+// Task 31 (incremental chat loading) → Round 43 (inverted demand render):
+// the full server history lands in `messages`, but the FlatList is INVERTED
+// (newest at data index 0 = visual bottom). Three properties of that layout
+// replace six rounds of patches (grower, landing latch, burst stick, MCP
+// arming, top-edge loader, open-transition racing):
+//   1. RN's VirtualizedList ALWAYS force-mounts the initial region
+//      [0, initialNumToRender-1] (the "scroll-to-top" optimization, retained
+//      permanently — confirmed in @react-native/virtualized-lists source).
+//      Inverted, index 0 IS the newest row → initialNumToRender={INITIAL_TAIL}
+//      mounts EXACTLY the newest 2-3 rows in the one open commit.
+//   2. A freshly mounted inverted list starts at contentOffset 0 = the newest
+//      end → the open lands at the absolute chat end by construction (no
+//      scrollToEnd, no landing latch). Data swaps [] → windowed tail reset
+//      the offset to 0 for free.
+//   3. Paging older rows = END-APPENDING them (older rows sit at the data
+//      END = visual top). End-appends never move content below the newest
+//      anchor, so the reader's position is structurally undisturbed — no
+//      prepend-anchor math. onEndReached fires near the visual top AND on
+//      content-size changes when the window doesn't fill the viewport (short
+//      chats auto-fill), paged PAGE_OLDER rows per hit behind a cooldown.
+// Stick-to-bottom while streaming = "stay at offset ≈ 0": natively handled by
+// maintainVisibleContentPosition (minIndexForVisible: 1 keeps scrolled-up
+// readers anchored as new rows arrive at index 0; autoscrollToTopThreshold
+// snaps near-bottom readers to the newest end — Android support is native
+// since RN 0.71) + the JS follow-anchor fallback in handleContentSize.
 const MESSAGE_WINDOW = 10;
-/** Round 42: the RC1 backstop fires at most ONCE per app session — before the
- *  auto-window effect existed, a fresh chat that grew past the window in a
- *  live session re-fired it on every stream-chunk render (warn spam). */
-let windowClampWarned = false;
 /** Rows the open swap mounts in its single commit (the open latency budget).
  *  The user accepts as few as one message on screen — speed wins. */
 const INITIAL_TAIL = 3;
-/** Rows added per scroll-up top-edge hit — small pages, never a big burst. */
+/** Rows appended per onEndReached hit — small pages, never a big burst. */
 const PAGE_OLDER = 5;
-/** Background fill pace: one row per tick while the reader is at the bottom. */
-const GROW_PACE_MS = 200;
-/** Scroll distance from the top edge that triggers prepending older msgs. */
-const TOP_LOAD_THRESHOLD_PX = 120;
-/** Cooldown after any data swap before top-edge loading re-arms — guards
- *  against the mount-time y≈0 scroll events of a freshly swapped list. */
-const TOP_LOAD_GATE_MS = 900;
-/** Round 4 (RC1 fix): the top-edge loader fires ONLY within this window after
- *  a genuine USER drag/momentum — the programmatic scrollToEnd settle (landing
- *  latch, stick-to-bottom) and the iOS top bounce report y≈0 forever, and the
- *  old unconditional gating let them page the ENTIRE history hands-free
- *  (~5 rows per 900 ms → the 20 s all-render burst the user reported). */
+/** Cooldown between older-page hits (incl. the short-chat auto-fill cadence
+ *  and the post-swap mount burst). */
+const PAGE_GATE_MS = 350;
+/** Follow-stick "at the newest end" tolerance. Inverted lists measure
+ *  contentOffset.y FROM the newest end — 0 is the absolute end. */
+const STICK_TO_BOTTOM_OFFSET_PX = 120;
+/** RC1: only a genuine USER drag/momentum within this window clears the
+ *  follow-anchor — reflow drift (Shiki re-layouts, WebView height swaps) and
+ *  programmatic settles never do (they don't stamp intent). */
 const USER_SCROLL_INTENT_MS = 2500;
-/** Round 36 (landing latch) tolerance: a scroll event within this distance
- *  of the bottom OBSERVES the landing (the web's `scrollHeight − scrollTop
- *  <= clientHeight + 50` analogue), and content within viewport + this is
- *  considered fitting — nothing to scroll, landing trivially satisfied. */
+/** Reveal-mask tolerance: mounted content within viewport − this counts as
+ *  "filling the screen" — nothing left to hide behind the spinner. */
 const LAND_BOTTOM_EPS_PX = 80;
+/** Native anchor config (hoisted: a stable object identity keeps the prop
+ *  from re-diffing on every render). minIndexForVisible: 1 — row 0 (the
+ *  newest, growing while streamed) is exempt from pinning; rows ≥1 stay
+ *  anchored when new rows arrive at index 0. */
+const MCP_CONFIG = {
+  minIndexForVisible: 1,
+  autoscrollToTopThreshold: STICK_TO_BOTTOM_OFFSET_PX,
+};
 
 /**
  * RowMountReporter — module-level (component definitions inside render would
@@ -303,17 +319,15 @@ export default function ChatScreen() {
     isStreamingRef.current = next;
     setIsStreamingState(next);
   }, []);
-  // Task 31: windowed rendering + chat-switch loading surface. Round 3
-  // (demand render): windowStart is the FIRST RENDERED index — the open
-  // swap parks the fetch behind the newest INITIAL_TAIL rows, the grower
-  // walks it down to the MESSAGE_WINDOW boundary, the top-edge loader
-  // pages it further down on demand.
+  // Task 31: windowed rendering + chat-switch loading surface. Round 43
+  // (inverted demand render): windowStart is the FIRST RENDERED index of the
+  // oldest→newest `messages` array. The open swap parks the fetch behind the
+  // newest INITIAL_TAIL rows; older rows page in on demand at the visual top
+  // (PAGE_OLDER per onEndReached hit). Kept IN LOCKSTEP with `messages` by
+  // the single writer applyMessages (same commit — see its comment) and by
+  // the urgent-batched open swap — a full list can never render with a stale
+  // windowStart=0 again (that race was the "[chat] window backstop" warn).
   const [windowStart, setWindowStart] = useState(0);
-  // Round 35: the prepend anchor (maintainVisibleContentPosition) stays
-  // UNMOUNTED until the initial land-at-bottom is observed — see the
-  // arm block in handleListScroll. The web does the same: land first
-  // (scrollTop=scrollHeight once on open), anchor only in load-older.
-  const [mcpArmed, setMcpArmed] = useState(false);
   const [chatLoading, setChatLoading] = useState(false);
   // Round 40 (user: "messages appear one after another like streaming —
   // render all then load"): a freshly swapped history mounts its rows in
@@ -442,157 +456,76 @@ export default function ChatScreen() {
   // Task 30-a (thought-expand scroll jump): the old onContentSizeChange
   // called scrollToEnd UNCONDITIONALLY, so expanding a collapsible block
   // anywhere in history (thought panel, tool run) teleported the reader to
-  // the latest message. Stick-to-bottom is now conditional — the list only
-  // follows growth while the reader was already at (or within ~120px of)
-  // the bottom; scrolled-up readers keep their position.
-  // Round 36 (landing latch): that conditioning also STRANDED short chats —
-  // during the open burst contentSize is an ESTIMATE (briefly smaller than
-  // the viewport, then jumping up and down) and one early scroll event can
-  // observe distanceFromBottom > 120 BEFORE the tail cells render, flipping
-  // isNearBottomRef false; every later onContentSizeChange then refuses to
-  // scroll and the reader is left near the TOP of a ≤-one-window chat.
-  // pendingLandRef is armed on every empty → populated swap and scrolls on
-  // EVERY content-size change until the bottom is OBSERVED (≤80px) or the
-  // content provably fits the viewport; afterwards Task 30-a is untouched.
-  const isNearBottomRef = useRef(true);
-  const STICK_TO_BOTTOM_OFFSET_PX = 120;
-  // Round 36: pendingLand = landing in progress (armed per populated mount);
-  // listViewportH = the FlatList's own height (onLayout) for the
-  // content-fits completion rule.
-  const pendingLandRef = useRef(false);
-  // Round 41 (user: "when rendered I am at second newest message area"): the
-  // open burst is LONGER than the landing — after the 3-row tail lands, the
-  // background grower keeps PREPENDING rows above the reader for up to
-  // (window − tail) ticks. Each prepend adds height at the TOP of this
-  // non-inverted list (oldest top → newest bottom), which shifts the reader
-  // OFF the absolute bottom by exactly that row's height, and the
-  // post-landing conditional stick (isNearBottomRef ≤ 120px) loses that race
-  // whenever a scroll event observes the post-prepend distance first — the
-  // reader is stranded one message above the newest one. burstStick keeps
-  // the landing contract alive for the WHOLE burst: scrollToEnd on EVERY
-  // content-size change, no isNearBottomRef consultation, until the grower
-  // reaches its parked target (+ one final settle) or the reader drags.
-  const burstStickRef = useRef(false);
+  // the latest message. Stick-to-bottom stays conditional — the list only
+  // follows growth while the reader wants to follow.
+  //
+  // Round 43 (inverted): the whole landing/burst latch machinery is GONE.
+  // In the inverted list contentOffset.y is measured FROM the newest end —
+  // 0 is the absolute bottom — and a fresh mount starts at 0, so "land at
+  // the newest end" is the list's default state, not a scroll we must win.
+  // The streaming row is data[0] at the content anchor: its growth extends
+  // content ABOVE the offset-0 viewport, so an at-bottom reader follows the
+  // stream without ANY scroll call. What remains below is the follow-anchor
+  // flag (re-arm on observed-bottom, clear only on genuine user intent) and
+  // the JS fallback re-stick — belt-and-suspenders on top of the NATIVE
+  // anchor (maintainVisibleContentPosition + autoscrollToTopThreshold).
   // FOLLOW-ANCHOR stick-to-bottom (web ChatGPT semantics — user report:
-  // "stick to bottom while streaming is not present" / "open lands
-  // middleish"). Sticky follow flag that ONLY a genuine user upward scroll
-  // can clear — never reflow drift (Shiki reflows, rich-block WebView
-  // placeholder→height swaps, burst estimate-jumps). Armed by any scroll
-  // event observing distance ≤ threshold; cleared only when distance >
-  // threshold within the fresh user-intent window (real drags stamp
-  // lastUserScrollAtRef, programmatic scrollToEnd settles never do);
-  // consumed by handleContentSize which re-sticks on every content-size
-  // change while set. Bottom = the END of this non-inverted list (oldest
-  // top → newest bottom).
+  // "stick to bottom while streaming is not present"). Sticky follow flag
+  // that ONLY a genuine user upward scroll can clear — never reflow drift
+  // (Shiki reflows, rich-block WebView placeholder→height swaps). Armed by
+  // any scroll event observing offset ≤ threshold; cleared only when offset
+  // grows past the threshold within the fresh user-intent window (real drags
+  // stamp lastUserScrollAtRef, programmatic settles never do); consumed by
+  // handleContentSize which re-sticks on every content-size change while set.
   const followBottomRef = useRef(true);
-  // Follow-stick throttle timestamp (32ms — one scrollToEnd per frame max).
+  // Follow-stick throttle timestamp (32ms — one scrollToOffset per frame max).
   const lastFollowStickAtRef = useRef(0);
   const listViewportHRef = useRef(0);
-  // Task 31 top-edge loading state (refs so the scroll handler stays stable).
+  // Task 31 older-page loading state (refs so the handlers stay stable).
   const loadingOlderRef = useRef(false);
   const topLoadReadyAtRef = useRef(0);
   const olderLoadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
     if (olderLoadTimerRef.current) clearTimeout(olderLoadTimerRef.current);
   }, []);
-  // Round 4 (RC1): intent gate + top-reached latch — see USER_SCROLL_INTENT_MS
-  // and the visibleMessages invariant. pagedToTop is STATE (not a ref): the
-  // invariant reads it during render (the hooks lint rule forbids ref reads
-  // there) and it changes exactly when the loader reaches the true top.
+  // RC1: intent stamp — see USER_SCROLL_INTENT_MS. pagedToTop is STATE (not a
+  // ref) because the visibleMessages invariant reads it during render (the
+  // hooks lint rule forbids ref reads there); pagedToTopRef mirrors it for
+  // applyMessages' synchronous auto-window rule (single-writer contract).
   const lastUserScrollAtRef = useRef(0);
   const [pagedToTop, setPagedToTop] = useState(false);
+  const pagedToTopRef = useRef(false);
+  const setPagedToTopSync = useCallback((v: boolean) => {
+    pagedToTopRef.current = v;
+    setPagedToTop(v);
+  }, []);
   const handleListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
     // Viewport-gate signal for rich-content WebView spawn (lib/viewport-signal):
     // gated blocks self-measure on these ticks and spawn only when scrolled
     // near the viewport — opening an old chat must not WebView its off-screen
     // rows (user directive). O(subscribers), no state, never throws.
     notifyListScroll();
-    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-    const distanceFromBottom = Math.max(
-      0,
-      contentSize.height - layoutMeasurement.height - contentOffset.y,
-    );
-    // Round 36: a scroll event that OBSERVES the bottom completes the
-    // landing latch (web analogue: scrollHeight − scrollTop <= clientHeight
-    // + 50). Runs before the isNearBottomRef update so the latch closes on
-    // the exact event that first proves the landing.
-    if (pendingLandRef.current && distanceFromBottom <= LAND_BOTTOM_EPS_PX) {
-      pendingLandRef.current = false;
-    }
-    isNearBottomRef.current = distanceFromBottom <= STICK_TO_BOTTOM_OFFSET_PX;
-    // FOLLOW-ANCHOR update (see ref declaration): observing the bottom arms
-    // the follower; only a GENUINE recent user drag beyond the threshold
-    // clears it. Reflow drift (no fresh intent stamp) leaves it untouched —
-    // the next content-size change re-sticks the reader.
-    if (distanceFromBottom <= STICK_TO_BOTTOM_OFFSET_PX) {
+    // Inverted: contentOffset.y is measured FROM the newest end — 0 is the
+    // absolute bottom. FOLLOW-ANCHOR update: observing the bottom arms the
+    // follower; only a GENUINE recent user drag beyond the threshold clears
+    // it. Reflow drift (no fresh intent stamp) leaves it untouched — the next
+    // content-size change re-sticks the reader.
+    const offset = e.nativeEvent.contentOffset.y;
+    if (offset <= STICK_TO_BOTTOM_OFFSET_PX) {
       followBottomRef.current = true;
     } else if (
       Date.now() - lastUserScrollAtRef.current < USER_SCROLL_INTENT_MS
     ) {
       followBottomRef.current = false;
     }
-    // Round 35 (web parity): MCP — the prepend anchor — arms only AFTER the
-    // initial anchor is OBSERVED. The web lands on the newest message with a
-    // single scrollTop=scrollHeight on open (bundle `ee()`), and only its
-    // load-older path re-anchors (scrollTop += heightDelta). With MCP mounted
-    // from the first frame, VirtualizedList pins the first visible (oldest)
-    // cell and counters every scrollToEnd — the user-reported "opens at the
-    // oldest messages, paginating toward the new ones" bug. Arming requires
-    // (a) the reader OBSERVED at the bottom and (b) the post-swap cooldown
-    // expired, so the mount burst can never re-anchor mid-flight.
-    if (
-      !mcpArmed &&
-      windowStart > 0 &&
-      Date.now() > topLoadReadyAtRef.current &&
-      // Round 41: never mid-burst — MCP pins the first visible (oldest) cell
-      // and counters the burst's unconditional scrollToEnd settle (the
-      // Round 35 "opens at the oldest message" fight). It rearms from the
-      // settle's own post-burst scroll events.
-      !burstStickRef.current &&
-      distanceFromBottom <= STICK_TO_BOTTOM_OFFSET_PX
-    ) {
-      setMcpArmed(true);
-    }
-    // Reached the top edge with older messages still parked? Prepend the
-    // next DEMAND PAGE (PAGE_OLDER — small on purpose: a 10-row prepend of
-    // heavy messages is the same burst class the open path just got rid
-    // of). maintainVisibleContentPosition on the FlatList keeps the reader
-    // anchored to the same message (no jump). Gated by the cooldown so
-    // mount-time y≈0 events of a freshly swapped list cannot fire it.
-    // (windowStart flows in via closure — deps below; a ref mirror trips
-    // react-hooks/immutability once the value feeds a hook dep.)
-    if (
-      contentOffset.y <= TOP_LOAD_THRESHOLD_PX &&
-      !loadingOlderRef.current &&
-      Date.now() > topLoadReadyAtRef.current &&
-      // RC1 (round 4): a REAL drag/momentum must be within reach — synthetic
-      // scroll events from the programmatic scrollToEnd settle (landing
-      // latch, stick-to-bottom) and the iOS top bounce otherwise page the
-      // whole history hands-free (~5 rows / 900 ms → the 20 s all-render).
-      Date.now() - lastUserScrollAtRef.current < USER_SCROLL_INTENT_MS &&
-      windowStart > 0
-    ) {
-      loadingOlderRef.current = true;
-      setLoadingOlder(true);
-      {
-        const next = Math.max(0, windowStart - PAGE_OLDER);
-        setWindowStart(next);
-        // Latch the legitimate read-to-top end state — the visibleMessages
-        // invariant allows the full array ONLY through this path.
-        if (next === 0) setPagedToTop(true);
-      }
-      topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
-      if (olderLoadTimerRef.current) clearTimeout(olderLoadTimerRef.current);
-      olderLoadTimerRef.current = setTimeout(() => {
-        olderLoadTimerRef.current = null;
-        loadingOlderRef.current = false;
-        setLoadingOlder(false);
-      }, 600);
-    }
-  }, [windowStart, mcpArmed]);
+    // Older-history paging lives in handleEndReached (onEndReached) — not
+    // here: synthetic y≈0 events and iOS bounce can't fabricate it, and the
+    // handler stays windowStart-independent (stable identity, no per-page
+    // churn of the FlatList's scroll handler prop).
+  }, []);
   const handleContentSize = useCallback((_contentW: number, contentH: number) => {
     // Round 40: the reveal mask also lifts when the mounted content provably
-    // fills the viewport — later batch rows land ABOVE the (bottom-anchored)
+    // fills the viewport — later batch rows land beyond the (newest-anchored)
     // viewport, invisible, so the mask has nothing left to hide.
     if (
       listRevealingRef.current &&
@@ -606,52 +539,26 @@ export default function ChatScreen() {
       }
       setListRevealing(false);
     }
-    // Round 36 (landing latch) + Round 41 (burst stick): while either is
-    // live, scroll to the end on EVERY content-size change — the burst
-    // contentSize is an estimate that jumps up and down, a single missed
-    // scrollToEnd strands the open near the top, and (the Round 41 bug) a
-    // prepend above a bottom-anchored reader shifts them OFF the bottom by
-    // exactly one row height, which the conditional stick below loses the
-    // race for. isNearBottomRef is deliberately IGNORED here (an early
-    // estimate-jump may already have flipped it false before the tail
-    // cells rendered). The landing latch completes when a scroll event
-    // observes the bottom, or right here when the content provably fits
-    // the viewport; the burst stick ends only via the grower's final
-    // settle or a genuine reader drag.
-    if (pendingLandRef.current || burstStickRef.current) {
-      listRef.current?.scrollToEnd({ animated: false });
-      if (
-        !burstStickRef.current &&
-        contentH <= listViewportHRef.current + LAND_BOTTOM_EPS_PX
-      ) {
-        pendingLandRef.current = false;
-      }
-      return;
-    }
-    // Task 30-a (post-landing): stick-to-bottom stays conditional — growth
-    // is followed only while the reader wants to follow. FOLLOW-ANCHOR
-    // semantics replace the stateless isNearBottomRef consultation: the
-    // flag survives transient drift samples, so late height swaps (Shiki
-    // reflow, rich-block WebView placeholder→height, collapsible panels)
-    // can no longer strand the open "middleish" — the reader is re-stuck
-    // until they genuinely drag away. 32ms throttle keeps fast stream
-    // flushes from stacking scrollToEnd calls on the same frame.
+    // Follow-anchor stick (inverted): while the reader wants the newest end,
+    // every content-size change re-asserts offset 0. This is the JS fallback
+    // for the native maintainVisibleContentPosition autoscroll — it covers
+    // height growth of the streaming row (data[0]) while the reader sits
+    // within the threshold but not exactly at 0, and any platform quirk in
+    // the native anchor. 32ms throttle keeps fast stream flushes from
+    // stacking scrollToOffset calls on the same frame.
     if (followBottomRef.current) {
       const now = Date.now();
       if (now - lastFollowStickAtRef.current >= 32) {
         lastFollowStickAtRef.current = now;
-        listRef.current?.scrollToEnd({ animated: false });
+        listRef.current?.scrollToOffset({ offset: 0, animated: false });
       }
     }
   }, []);
-  // Round 36/41: a real finger drag cancels the landing AND the burst stick
-  // — the reader took over. Programmatic scrollToEnd never fires
-  // onScrollBeginDrag, so only genuine touches reach this; the landing
-  // never fights an impatient user mid-burst.
+  // RC1: a real finger drag stamps user intent — the follower stands down
+  // for a genuine upward scroll (see handleListScroll). Programmatic
+  // scrollToOffset never fires onScrollBeginDrag.
   const handleScrollBeginDrag = useCallback(() => {
-    pendingLandRef.current = false;
-    burstStickRef.current = false;
-    lastUserScrollAtRef.current = Date.now(); // RC1: real user intent stamp
+    lastUserScrollAtRef.current = Date.now();
   }, []);
   const historyDrawerRef = useRef<ChatHistoryDrawerRef>(null);
   /** Stale-open sequence guard (Task 31): only the LATEST handleOpenChat
@@ -795,42 +702,45 @@ export default function ChatScreen() {
   }, []);
   useEffect(() => { applyModelPreference('chat'); }, [applyModelPreference]);
 
-  /** Visible slice — demand render (round 3): the newest INITIAL_TAIL rows
-   *  at open; the background grower extends toward the MESSAGE_WINDOW
-   *  boundary and the top-edge loader pages older history in on demand.
-   *  Round 42: in-session growth past the window auto-opens it (effect
-   *  below) — the tail clamp here is a backstop that fires once per session. */
+  /** Visible slice — inverted demand render (Round 43): the newest
+   *  INITIAL_TAIL rows at open (they are data[0..2] of the inverted list —
+   *  exactly RN's forced initial render region), older rows END-APPENDED on
+   *  demand via onEndReached. `messages` stays oldest→newest (persistence,
+   *  stream writes, parent-walk order unchanged); only this derivation
+   *  reverses. Backstop: a pure canary — windowing is atomic with every
+   *  messages write now (applyMessages) and the open swap is urgent-batched,
+   *  so windowStart can no longer lag a full-list render. If it ever fires,
+   *  a populate path bypassed open/restore/pages/handleEndReached. */
   const visibleMessages = useMemo(() => {
-    if (windowStart > 0) return messages.slice(windowStart);
-    if (messages.length > MESSAGE_WINDOW && !pagedToTop) {
-      // Backstop only — the Round 42 auto-window effect (below) opens the
-      // window for in-session growth, so reaching here after it has run
-      // means a populate path outside open/restore/pages/new-chat. Once.
-      if (!windowClampWarned) {
-        windowClampWarned = true;
-        console.warn(
-          '[chat] window backstop: unwindowed full history reached the list (windowStart=0) — clamped to the newest tail. In-session growth is auto-windowed; repeated clamps would mean a populate path bypassing open/restore/pages.',
-        );
-      }
-      return messages.slice(messages.length - MESSAGE_WINDOW);
+    const n = messages.length;
+    // RC3: a stale windowStart must never point past the list (blank rows).
+    let start = Math.min(windowStart, Math.max(0, n - INITIAL_TAIL));
+    if (start === 0 && n > MESSAGE_WINDOW && !pagedToTop) {
+      // Clamp only — the warn-once canary lives in the effect below (the
+      // React purity rules forbid module-flag writes / console side effects
+      // during render; the memo stays a pure derivation).
+      start = n - MESSAGE_WINDOW;
     }
-    return messages;
+    // slice() copies before reverse() — `messages` is never mutated.
+    return messages.slice(start).reverse();
   }, [messages, windowStart, pagedToTop]);
 
-  // Round 42 (window invariant root cause): only open/restore/top-pages moved
-  // windowStart — a FRESH chat (windowStart=0, ≤10 messages) that kept
-  // growing in the same session never opened its window, so the RC1 clamp
-  // covered the list on every render (the user's repeated warns during live
-  // streaming) and windowStart stayed 0, disarming top-edge pagination for
-  // that chat. Slide the window to the MESSAGE_WINDOW tail once the
-  // in-session history outgrows it. Cannot fight the open grower: it only
-  // runs right after an open (windowStart = len - INITIAL_TAIL > 0 there, or
-  // the list was ≤ INITIAL_TAIL where the grower parks nothing).
+  // Round 43 canary: windowing is atomic with every messages write
+  // (applyMessages) and the open swap is urgent-batched, so the backstop
+  // state below is a CONTRACT VIOLATION signal — it means a populate path
+  // bypassed open/restore/pages/handleEndReached. Warn ONCE per session
+  // (Round 42: repeated warns during live streaming were spam; the flag is
+  // a ref, written in an effect — never during render).
+  const backstopWarnedRef = useRef(false);
+  const backstopActive = windowStart === 0 && messages.length > MESSAGE_WINDOW && !pagedToTop;
   useEffect(() => {
-    if (windowStart === 0 && !pagedToTop && messages.length > MESSAGE_WINDOW) {
-      setWindowStart(messages.length - MESSAGE_WINDOW);
+    if (backstopActive && !backstopWarnedRef.current) {
+      backstopWarnedRef.current = true;
+      console.warn(
+        '[chat] window backstop: unwindowed full history reached the list (windowStart=0) — clamped to the newest tail. Windowing is atomic with every messages write (applyMessages); this firing means a populate path bypassed open/restore/pages and needs a fix.',
+      );
     }
-  }, [messages, windowStart, pagedToTop]);
+  }, [backstopActive]);
 
   // ── Captcha challenge state (R1 §14 / R2 §6.3) ────────────────────────
   // When the stream demands FRONTEND_CAPTCHA_REQUIRED the turn is parked
@@ -892,10 +802,31 @@ export default function ChatScreen() {
   useEffect(() => () => setModalActive(false), []);
 
   // Single writer for messages — keeps messagesRef in sync synchronously.
+  // Round 43 (the window-backstop root-cause fix): this writer ALSO moves
+  // windowStart, queued in the SAME state commit as the messages write —
+  // the window can never lag the list again. Two rules, in priority order:
+  //   1. AUTO-WINDOW (was the Round 42 effect): an unwindowed, un-paged
+  //      session that grew past MESSAGE_WINDOW opens the window in the
+  //      same commit that grew it (fresh chats streaming past 10 rows —
+  //      the old effect fired one render LATE, which is exactly when the
+  //      render-time backstop memo saw the full list and warned).
+  //   2. CLAMP (was the scattered RC3 lines in rollback/discard/retry):
+  //      a shrunken list must never keep windowStart pointing past it —
+  //      messages.slice(windowStart) would blank the rows.
+  // Explicit setWindowStart calls that follow an applyMessages in the same
+  // synchronous block (the open swap, the restore) queue AFTER this
+  // functional update and therefore win — the open's INITIAL_TAIL park
+  // overrides the auto-window value, as intended.
   const applyMessages = useCallback((fn: (prev: Message[]) => Message[]) => {
     const next = fn(messagesRef.current);
     messagesRef.current = next;
     setMessages(next);
+    setWindowStart(prevStart => {
+      if (prevStart === 0 && !pagedToTopRef.current && next.length > MESSAGE_WINDOW) {
+        return next.length - MESSAGE_WINDOW;
+      }
+      return Math.min(prevStart, Math.max(0, next.length - INITIAL_TAIL));
+    });
   }, []);
 
   // ── Coalesced stream flush (user: "load the message when we have rendered
@@ -1273,94 +1204,40 @@ export default function ChatScreen() {
   // land in messagesRef (via applyMessages) BEFORE any persistTurn so the
   // next full-replace write contains the server history (4-e F2/F3 guard).
   //
-  // ── Demand-render background fill (render-performance round 3) ──────────
-  // The open swap mounts only the newest INITIAL_TAIL rows (the one blocking
-  // commit the open latency budget pays for); the rest of the MESSAGE_WINDOW
-  // fills ONE ROW PER TICK afterwards, paced, while the reader sits at the
-  // bottom. A reader who scrolled up to browse history stops the fill — from
-  // there the top-edge loader pages on demand (PAGE_OLDER per hit).
-  const growTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const parkedTargetRef = useRef(0);
-  const renderedStartRef = useRef(0);
-  useEffect(() => {
-    renderedStartRef.current = windowStart;
-  }, [windowStart]);
-  const stopWindowGrower = useCallback(() => {
-    if (growTimerRef.current) {
-      clearTimeout(growTimerRef.current);
-      growTimerRef.current = null;
+  // ── Demand-render paging (Round 43, inverted) ────────────────────────────
+  // The open swap mounts only the newest INITIAL_TAIL rows (data[0..2] of
+  // the inverted list — RN's forced initial render region). There is NO
+  // timer-driven fill: the timed grower (one prepend per GROW_PACE_MS toward
+  // MESSAGE_WINDOW) was removed — it was fighting the same batch renderer it
+  // fed, its prepends shifted the bottom-anchored reader off the newest end,
+  // and virtualization already mounts what the viewport needs. Older rows
+  // page in ONLY on demand:
+  //   • the reader scrolls toward the visual top (data end) → onEndReached;
+  //   • the mounted window doesn't fill the viewport → onEndReached fires
+  //     from the content-size change (VirtualizedList calls it whenever the
+  //     last cell is rendered and the end is within the threshold — short
+  //     chats auto-fill their screen without any timer).
+  const handleEndReached = useCallback(() => {
+    if (windowStart <= 0) return; // nothing older is parked / already paged
+    if (loadingOlderRef.current) return; // a page is already landing
+    if (Date.now() < topLoadReadyAtRef.current) return; // swap/mount cooldown
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    {
+      const next = Math.max(0, windowStart - PAGE_OLDER);
+      setWindowStart(next);
+      // Latch the legitimate read-to-top end state — the visibleMessages
+      // invariant allows the full array ONLY through this path.
+      if (next === 0) setPagedToTopSync(true);
     }
-    // Round 41: every reset path (chat switch, new chat, session epoch,
-    // unmount — and the re-arm inside startWindowGrower) also ends the burst
-    // stick — it must never outlive the fill it belongs to.
-    burstStickRef.current = false;
-  }, []);
-  useEffect(() => () => stopWindowGrower(), [stopWindowGrower]);
-  /** Fill the rest of the MESSAGE_WINDOW behind the mounted tail — one row
-   *  per GROW_PACE_MS, only while the reader is still parked at the bottom
-   *  and the landing latch has settled. seq = the open that armed it; a
-   *  newer open invalidates a running fill instantly. */
-  const startWindowGrower = useCallback((seq: number, listLen: number) => {
-    stopWindowGrower();
-    parkedTargetRef.current = Math.max(0, listLen - MESSAGE_WINDOW);
-    // Round 41: the old `target === 0` early-return killed the fill for every
-    // chat with INITIAL_TAIL < listLen ≤ MESSAGE_WINDOW — a 5-message chat
-    // opened showing rows 3-5 and silently DROPPED rows 1-2 (they only came
-    // back via a manual top-edge page — another "where am I" confusion).
-    // The park bound is MESSAGE_WINDOW, not the early return: park nothing
-    // only when the open commit already mounted everything.
-    if (listLen <= INITIAL_TAIL) return; // open commit mounted everything
-    // Round 41: hold the reader GLUED to the absolute bottom (the newest end
-    // of this non-inverted list) for the whole fill — see burstStickRef.
-    burstStickRef.current = true;
-    const committedStart = listLen - INITIAL_TAIL; // the swap's windowStart
-    let sawCommitted = false; // flips once the pre-swap 0 is replaced
-    const deadline = Date.now() + 3000; // RC2 grace for the transition commit
-    const tick = () => {
-      if (openSeqRef.current !== seq) return; // chat switched — stale fill dies
-      const start = renderedStartRef.current;
-      if (!sawCommitted) {
-        if (start === committedStart) {
-          // RC2 (round 4): renderedStartRef syncs from windowStart via an
-          // effect — a first tick landing BEFORE the open transition commits
-          // reads the pre-swap reset (0) and must NOT drive the fill.
-          sawCommitted = true;
-        } else if (Date.now() < deadline) {
-          growTimerRef.current = setTimeout(tick, 120);
-          return;
-        } else {
-          sawCommitted = true; // deadline: treat the swap as committed
-        }
-      }
-      if (start <= parkedTargetRef.current) {
-        // Round 41: fill complete — one LAST unconditional settle after the
-        // final prepend's content-size change (and any late tail-cell
-        // growth), THEN hand control back to the conditional stick. Skipped
-        // when the reader already took over (drag cleared the stick).
-        growTimerRef.current = setTimeout(() => {
-          growTimerRef.current = null;
-          if (openSeqRef.current !== seq || !burstStickRef.current) return;
-          listRef.current?.scrollToEnd({ animated: false });
-          burstStickRef.current = false;
-        }, 400);
-        return;
-      }
-      if (pendingLandRef.current) {
-        // Landing latch unsettled — hold the fill until the list has landed
-        // at the bottom (a prepend during the landing fight is pure churn).
-        growTimerRef.current = setTimeout(tick, 120);
-        return;
-      }
-      // Round 41: while the burst stick pins the reader, a transient
-      // post-prepend distance spike must not kill the fill.
-      if (!burstStickRef.current && !isNearBottomRef.current) return; // user is reading — demand only
-      // Functional guard: a top-edge page may already have pushed windowStart
-      // BELOW the parked target — never write it back up (rows would vanish).
-      setWindowStart(s => (s > parkedTargetRef.current ? Math.max(parkedTargetRef.current, s - 1) : s));
-      growTimerRef.current = setTimeout(tick, GROW_PACE_MS);
-    };
-    growTimerRef.current = setTimeout(tick, GROW_PACE_MS);
-  }, [stopWindowGrower]);
+    topLoadReadyAtRef.current = Date.now() + PAGE_GATE_MS;
+    if (olderLoadTimerRef.current) clearTimeout(olderLoadTimerRef.current);
+    olderLoadTimerRef.current = setTimeout(() => {
+      olderLoadTimerRef.current = null;
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }, 250);
+  }, [windowStart, setPagedToTopSync]);
 
   // v2 STORAGE (web Kr → Hr → hse parity, worklog Task 24): GET returns only
   // ID-STUBS in chat.history.messages (no content) and an empty messages
@@ -1390,10 +1267,9 @@ export default function ChatScreen() {
     // swapped-in history no longer competes with the old rows' teardown).
     const prevMessages = messagesRef.current;
     setChatLoading(true);
-    applyMessages(() => []);
+    applyMessages(() => []); // the atomic clamp inside resets windowStart to 0
     setWindowStart(0);
-    setPagedToTop(false); // a fresh open re-parks at the tail
-    stopWindowGrower(); // a stale fill must never write into the next chat
+    setPagedToTopSync(false); // a fresh open re-parks at the tail
     armListReveal(0); // clear any stale mask from a previous open
     // Task 39-3: attachments are a DRAFT for the current target chat — they
     // reset when a DIFFERENT chat is opened (web clears on chat switch); the
@@ -1417,10 +1293,10 @@ export default function ChatScreen() {
         setIsAgentMode(hint.type === 'general_agent' || hint.type === 'intern');
       }
     }
-    // Round 35: a fresh open must land at the BOTTOM unopposed — the
-    // prepend anchor rearms only after the landing is observed.
-    setMcpArmed(false);
-    topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
+    // Round 43: onEndReached paging cooldown — the freshly swapped window
+    // must not page older rows from its mount-time content events until the
+    // open burst settles (short chats auto-fill right after it).
+    topLoadReadyAtRef.current = Date.now() + PAGE_GATE_MS;
     // Task 29-c (open-freeze): kick the Shiki engine + grammar loads NOW so
     // that CPU work overlaps the two network round-trips below (fetchChat +
     // batch) instead of firing from the first CodeBlock effect right after
@@ -1548,44 +1424,43 @@ export default function ChatScreen() {
       const catalogName = modelCatalogRef.current?.find(m => m.id.toLowerCase() === modelId.toLowerCase())?.name;
       setSelectedModelName(catalogName ?? lastAssistant?.modelName ?? modelId);
       if (!modelCatalogRef.current) void ensureModelCatalog();
-      // Task 29-c (open-freeze): the history swap renders the whole list in
-      // one commit — mark it non-urgent so React keeps taps/typing responsive
-      // through the burst render instead of blocking on it. messagesRef is
-      // still written SYNCHRONOUSLY inside applyMessages (persistTurn contract
-      // intact) and the final committed list is identical — only render
-      // priority changes.
-      // Task 31: the swap renders ONLY the newest window (MESSAGE_WINDOW);
-      // startTransition keeps taps/typing responsive through the burst.
-      // Render-performance round 3 (user: "10-15 s of render time — render
-      // paginate, demand render, not on-start render"): the prewarm loop is
-      // GONE — it parsed assistant messages into the JS parseCache, which
-      // the native StreamdownText path NEVER reads (pure JS-thread stall on
-      // the open critical path). The swap now parks the fetch behind the
-      // INITIAL_TAIL tail: only that slice mounts in the ONE open commit
-      // (the open latency budget), the rest of the MESSAGE_WINDOW fills
-      // paced in the background (startWindowGrower), and anything older
-      // pages in on demand at the top edge (PAGE_OLDER per hit).
-      React.startTransition(() => {
-        applyMessages(() => list);
-        const nextWindowStart = Math.max(0, list.length - INITIAL_TAIL);
-        setWindowStart(nextWindowStart);
-        // Round 40: the swapped history mounts BEHIND the skeleton — the
-        // mask lifts when every TAIL row has mounted (or the content fills
-        // the viewport / safety timeout). Tail-sized, so it lifts fast.
-        armListReveal(list.length - nextWindowStart);
-        // Round 36: empty → populated — arm the landing latch so the fresh
-        // FlatList mount lands on the newest message even when a burst
-        // estimate-jump flips isNearBottomRef before the tail cells render.
-        if (list.length > 0) {
-          pendingLandRef.current = true;
-          followBottomRef.current = true; // fresh open always wants the bottom
-        }
-        setChatLoading(false);
-        topLoadReadyAtRef.current = Date.now() + TOP_LOAD_GATE_MS;
-      });
-      // Background fill for the rest of the parked window — armed OUTSIDE
-      // the transition (a paced timer, not state), guarded by the open seq.
-      startWindowGrower(seq, list.length);
+      // Task 29-c (open-freeze) → Round 43 (THE RACE FIX): the open swap is
+      // NO LONGER wrapped in React.startTransition. The transition was the
+      // root cause of the "[chat] window backstop" warn: applyMessages wrote
+      // messagesRef.current = full list SYNCHRONOUSLY, but setMessages /
+      // setWindowStart landed at TRANSITION priority — so the first URGENT
+      // applyMessages that followed in the same synchronous block (the
+      // auto-attach's done:false patch, stream flush timers, the running-task
+      // probe) re-enqueued the FULL list at urgent priority, and React's
+      // urgent render skipped the pending windowStart transition → the full
+      // list rendered with windowStart=0 → backstop clamp → the 10-row
+      // forced mount (initialNumToRender was MESSAGE_WINDOW) → grower
+      // prepend fights → "not at the absolute end". The first commit is now
+      // only the INITIAL_TAIL rows (inverted forced region), small enough
+      // that batching it URGENTLY with windowStart and the attach patch is
+      // both atomic AND fast — taps stay responsive, the window can never
+      // lag the list.
+      //
+      // Task 31: the swap renders ONLY the newest INITIAL_TAIL rows (the
+      // inverted data's head — RN's forced initial render region); anything
+      // older pages in on demand via handleEndReached (PAGE_OLDER per hit).
+      // The prewarm loop stays GONE (JS parseCache the native path never
+      // reads — pure critical-path stall).
+      applyMessages(() => list);
+      const nextWindowStart = Math.max(0, list.length - INITIAL_TAIL);
+      setWindowStart(nextWindowStart); // queued after the writer's — wins, as intended
+      // Round 40: the swapped history mounts BEHIND the spinner — the mask
+      // lifts when every TAIL row has mounted (or the content fills the
+      // viewport / safety timeout). Tail-sized, so it lifts fast.
+      armListReveal(list.length - nextWindowStart);
+      // Inverted list: the fresh populated mount STARTS at offset 0 — the
+      // newest end. No landing latch, no scrollToEnd: the open lands at the
+      // absolute chat end by construction.
+      if (list.length > 0) {
+        followBottomRef.current = true; // fresh open always wants the bottom
+      }
+      setChatLoading(false);
+      topLoadReadyAtRef.current = Date.now() + PAGE_GATE_MS;
       const emptyAssistant = list.filter(m => m.role === 'assistant' && !(m.content ?? '').trim()).length;
 
       // ── Auto-attach (R2 §6.5/§7, user directive): a turn started from the
@@ -1628,18 +1503,12 @@ export default function ChatScreen() {
           const restoreWindowStart = Math.max(0, prevMessages.length - INITIAL_TAIL);
           applyMessages(() => prevMessages);
           setWindowStart(restoreWindowStart);
-          setPagedToTop(false); // the restore re-parks at the tail
+          setPagedToTopSync(false); // the restore re-parks at the tail
           // Round 40: the restored list also mounts behind the mask.
           armListReveal(prevMessages.length - restoreWindowStart);
-          // Round 36: the restore repopulates the list — re-arm the landing
-          // latch for the remounting FlatList.
-          pendingLandRef.current = true;
+          // Inverted: the repopulated mount starts at offset 0 (the newest
+          // end) — the restore lands at the absolute bottom by construction.
           followBottomRef.current = true;
-          // Round 41: the restore must match the open path — refill the
-          // parked window (the old restore left everything between the tail
-          // and the window boundary unmounted until a manual top page) and
-          // hold the absolute bottom while it does (burst stick).
-          startWindowGrower(seq, prevMessages.length);
         }
         // Task 39-3: and its draft attachments (cleared only for a
         // different-chat open above).
@@ -1647,7 +1516,7 @@ export default function ChatScreen() {
       }
       showErrorToast(e, 'Could not open chat');
     }
-  }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream, armListReveal, probeRunningTasks, startWindowGrower, stopWindowGrower]);
+  }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream, armListReveal, probeRunningTasks, setPagedToTopSync]);
 
   // Amplify ProjectSidebar empty-chat guard: reset in place, never push a
   // second empty chat; no-op when the current chat is already empty.
@@ -1664,8 +1533,7 @@ export default function ChatScreen() {
     setChatTitle('New Chat');
     applyMessages(() => []);
     setWindowStart(0);
-    setPagedToTop(false);
-    stopWindowGrower();
+    setPagedToTopSync(false);
     armListReveal(0);
     setChatLoading(false);
     // Task 39-3: a new chat = a new draft — attachments do not carry over
@@ -1673,7 +1541,7 @@ export default function ChatScreen() {
     setAttachments([]);
     // Fresh chat — restore the mode's remembered model (lib/model-prefs).
     void applyModelPreference(isAgentMode ? 'agent' : 'chat');
-  }, [detachStream, applyMessages, isAgentMode, applyModelPreference, armListReveal, stopWindowGrower]);
+  }, [detachStream, applyMessages, isAgentMode, applyModelPreference, armListReveal, setPagedToTopSync]);
 
   // Task 39-3 (39-2 wiring): sessionEpoch bumps on boot/signIn/signOut/
   // switchAccount. The FIRST epoch after mount is the baseline — any LATER
@@ -1698,11 +1566,9 @@ export default function ChatScreen() {
     setChatTitle('New Chat');
     applyMessages(() => []);
     setWindowStart(0);
-    setPagedToTop(false);
-    stopWindowGrower();
+    setPagedToTopSync(false);
     armListReveal(0);
     setChatLoading(false);
-    setMcpArmed(false);
     setIsStreaming(false);
     setAttachments([]);
     // 100%-detection hygiene: nothing carries across identities — the old
@@ -1719,7 +1585,7 @@ export default function ChatScreen() {
     setCaptchaVisible(false);
     setCaptchaFullscreen(false);
     historyDrawerRef.current?.close();
-  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback, clearBusyRetry, armListReveal, setIsStreaming, stopWindowGrower]);
+  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback, clearBusyRetry, armListReveal, setIsStreaming, setPagedToTopSync]);
 
   // Post-stream persistence (review 3-f P0): the z.ai server chat MUST be
   // updated after every turn. Timestamps use unix SECONDS per R3 §2.6.
@@ -1928,9 +1794,8 @@ export default function ChatScreen() {
             : m,
         ),
     );
-    // RC3 (round 4): a shrunken list must never keep windowStart pointing
-    // past it — messages.slice(windowStart) would blank the list.
-    setWindowStart(s => Math.min(s, Math.max(0, messagesRef.current.length - INITIAL_TAIL)));
+    // RC3 clamp is now atomic inside applyMessages (the single writer) — a
+    // shrunken list can never keep a stale windowStart past its end.
     // Restore the unsent text AND its files into the composer (web: "restore
     // user input to chat box") and focus it so a retry is one tap away.
     inputBarRef.current?.setText(spec.text);
@@ -1982,8 +1847,7 @@ export default function ChatScreen() {
             : m,
         );
     });
-    // RC3 (round 4): window clamp after the shrink — see rollbackFailedTurn.
-    setWindowStart(s => Math.min(s, Math.max(0, messagesRef.current.length - INITIAL_TAIL)));
+    // RC3 clamp after the shrink — atomic inside applyMessages now.
   }, [applyMessages]);
 
   /** Does the turn's assistant bubble already carry rendered content? A
@@ -2035,8 +1899,7 @@ export default function ChatScreen() {
             : m,
         );
     });
-    // RC3 (round 4): window clamp after the shrink — see rollbackFailedTurn.
-    setWindowStart(s => Math.min(s, Math.max(0, messagesRef.current.length - INITIAL_TAIL)));
+    // RC3 clamp after the shrink — atomic inside applyMessages now.
     const detail = (serverMessage || '').trim();
     showToast({
       variant: 'warning',
@@ -2777,8 +2640,10 @@ export default function ChatScreen() {
     };
 
     // Round 36: a FIRST send on a fresh chat mounts the FlatList (0 →
-    // populated) — arm the landing latch so the new turn is guaranteed on
-    // screen. Later sends keep the Task 30-a conditional stick-to-bottom.
+    // populated) — the inverted mount starts at offset 0 (the newest end),
+    // so the new turn is on screen by construction; the follower only needs
+    // to be armed for the stream flush growth. Later sends keep the same
+    // conditional follow-anchor stick.
     const firstSend = messagesRef.current.length === 0;
     applyMessages(prev => {
       // Back-link the previous leaf's childrenIds to this new user message.
@@ -2798,7 +2663,6 @@ export default function ChatScreen() {
       return [...withBacklink, userMsg];
     });
     if (firstSend) {
-      pendingLandRef.current = true;
       followBottomRef.current = true; // a fresh send re-engages the follower
     }
     setIsStreaming(true);
@@ -3176,13 +3040,17 @@ export default function ChatScreen() {
         }
       />
 
-      {/* Message list — plain FlatList. The old HeroUI ScrollShadow +
-          SVG-gradient shim rendered an OPAQUE dark band over the scrolled
-          content (user report: "black part when I scroll") — removed.
-          Round 40: the list mounts UNDER the loading skeleton (absolute
+      {/* Message list — inverted FlatList (Round 43). The old HeroUI
+          ScrollShadow + SVG-gradient shim rendered an OPAQUE dark band over
+          the scrolled content (user report: "black part when I scroll") —
+          removed. Round 40: the list mounts UNDER the spinner (absolute
           overlay) so a freshly swapped history can finish its mount burst
-          invisibly — the user sees the chat appear complete, never one
-          message at a time ("render all then load"). */}
+          invisibly. Round 43: INVERTED — newest at data index 0 = visual
+          bottom (RN un-flips each cell automatically), which makes the open
+          land at the absolute chat end, makes RN's forced initial region
+          mount the newest rows, turns load-older into end-appends that
+          never disturb the reader, and turns stick-to-bottom into "stay at
+          offset 0" (native MCP autoscroll + the JS follower). */}
       {chatLoading || messages.length > 0 || listRevealing ? (
         <View style={{ flex: 1 }}>
           <FlatList
@@ -3190,6 +3058,7 @@ export default function ChatScreen() {
             data={visibleMessages}
             keyExtractor={(item) => item.id}
             renderItem={renderMessage}
+            inverted
             style={{ flex: 1 }}
             contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 16 }}
             onScroll={handleListScroll}
@@ -3200,33 +3069,32 @@ export default function ChatScreen() {
             }}
             onContentSizeChange={handleContentSize}
             onLayout={(e) => {
-              // Round 36: remember the viewport height for the landing latch's
-              // content-fits rule; the initial jump-to-bottom is kept.
+              // Round 36: remember the viewport height for the reveal mask's
+              // content-fits rule. No scroll-to-bottom call: an inverted
+              // list's initial position IS offset 0 — the newest end.
               listViewportHRef.current = e.nativeEvent.layout.height;
-              listRef.current?.scrollToEnd({ animated: false });
             }}
+            onEndReached={handleEndReached}
+            onEndReachedThreshold={0.6}
             keyboardShouldPersistTaps="handled"
-            // Task 31: keep the reader anchored when older messages prepend at
-            // the top edge (RN 0.86 VirtualizedList tracks the first visible
-            // item key and scrolls by the inserted height — no jump).
-            // Task 32: MCP was disabled at windowStart===0 (nothing prepends).
-            // Round 35 (web parity — the ACTUAL fix for "I am at the first
-            // message when loaded"): MCP is also UNMOUNTED until the initial
-            // land-at-bottom is observed (mcpArmed). Mounted from the first
-            // frame, it pins the first visible (oldest) cell and counters
-            // every scrollToEnd during the burst — exactly the reported
-            // oldest-first behavior on any chat longer than one window.
-            // Round 36: the land itself is now a LATCH (pendingLandRef) — an
-            // unopposed scrollToEnd on EVERY content-size change of a freshly
-            // populated mount, running until the bottom is OBSERVED (≤80px)
-            // or the content fits the viewport; onScrollBeginDrag cancels it
-            // (user takeover). The mcpArmed anchor (and the Task 30-a
-            // conditional stick) only engage afterwards — the web's order:
-            // land on newest first, anchor only in load-older.
-            maintainVisibleContentPosition={
-              windowStart > 0 && mcpArmed ? { minIndexForVisible: 0 } : undefined
-            }
-            ListHeaderComponent={
+            // Round 43: the native chat anchor, ALWAYS on (the mcpArmed
+            // gating died with the non-inverted prepend design). On an
+            // inverted list this is the standard chat pattern (the
+            // stream-chat / GetStream flat-list-mvcp recipe, native on iOS
+            // AND Android since RN 0.71):
+            //   • minIndexForVisible: 1 — new rows arriving at index 0
+            //     (newest) must not move a scrolled-up reader: the first
+            //     visible row with index >= 1 stays pinned while the new
+            //     row slots in below the fold.
+            //   • autoscrollToTopThreshold — "top" is offset 0 = the visual
+            //     BOTTOM (newest): a reader within this distance of the
+            //     newest end is auto-scrolled to it whenever content
+            //     changes — the NATIVE stick-to-bottom.
+            maintainVisibleContentPosition={MCP_CONFIG}
+            // Inverted: the ListFooter renders AFTER the last (oldest) item
+            // = the VISUAL TOP — exactly where the older-page shimmer
+            // belongs (ListHeader would sit at the visual bottom).
+            ListFooterComponent={
               loadingOlder ? (
                 <View style={{ paddingVertical: 10, alignItems: 'center' }}>
                   <Shimmer duration={1}>
@@ -3235,21 +3103,22 @@ export default function ChatScreen() {
                 </View>
               ) : null
             }
-            // Render-performance round 3 (demand render): the open swap's
-            // data IS the newest INITIAL_TAIL rows — that tiny slice is the
-            // whole one-commit burst (sub-second even for heavy agent
-            // messages; the 10-row window burst was the 10-15 s open). The
-            // background grower extends the data one paced row at a time
-            // toward MESSAGE_WINDOW; top-edge hits page older history in
-            // (PAGE_OLDER). Round 2's constant stays correct — it covers
-            // the tail slice at mount time while windowSize={9} windows
-            // everything else (round 2 fixed the length-tracking leak that
-            // kept every row mounted forever: the 4-5x-vs-web lag + the
-            // ~1.2GB close spike).
-            initialNumToRender={MESSAGE_WINDOW}
-            maxToRenderPerBatch={16}
-            updateCellsBatchingPeriod={16}
-            windowSize={9}
+            // Round 43 (the demand-render core — user: "render newest 2-3
+            // first, then paginate"): VirtualizedList ALWAYS force-mounts
+            // the initial region [0, initialNumToRender-1] synchronously in
+            // the first commit (and retains it — the "scroll-to-top"
+            // optimization, confirmed in the 0.86 source). Inverted, index 0
+            // IS the newest row: 3 = the newest 2-3 messages mount at open,
+            // exactly the requirement. The old initialNumToRender=
+            // MESSAGE_WINDOW mounted the 10 OLDEST rows of every slice in
+            // one blocking burst — the open jank + full-tail mount. Batches
+            // pace at PAGE_OLDER rows per 50ms as the render window fills;
+            // windowSize={5} keeps ~2 viewports of mounted rows per side
+            // (memory: the 1.2GB close spike was windowSize 9 + retention).
+            initialNumToRender={INITIAL_TAIL}
+            maxToRenderPerBatch={PAGE_OLDER}
+            updateCellsBatchingPeriod={50}
+            windowSize={5}
           />
           {/* Round 4 (user: "remove the skeleton — spinning loader"): the
               open/reveal surface is ONE centered spinner. chatLoading = the
