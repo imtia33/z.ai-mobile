@@ -1,41 +1,106 @@
 /**
- * FileTree.tsx — RN port of Amplify `app/components/workbench/FileTree.tsx`.
+ * FileTree.tsx — VS Code Explorer file tree, recreated 1:1 (user: "recreate
+ * exact file tree exactly as VS Code … 100% accuracy, no improvise").
  *
- * Amplify anatomy kept:
- *   · folders-first tree with collapsible folders (i-ph:caret-right/down → chevron-right/down)
- *   · depth indentation: 6 + depth * NODE_PADDING_LEFT (NODE_PADDING_LEFT = 8)
- *   · per-node icon via getFileTypeIconClass() (file-icon-map.ts port)
- *   · DEFAULT_HIDDEN_FILES filter: node_modules, .next, .astro
- *   · selected file row highlighted
- * Data source differs (PORT CHARTER): Amplify reads the in-browser WebContainer FileMap;
- * here the tree is built from R8 `POST /workspaces/files/ls-tree` string[] (server-side
- * sandbox is authoritative). Read-only — no create/rename/delete (no z.ai write API).
+ * SPEC SOURCE: microsoft/vscode @ 45dd7fa (sparse clone; every number cited in
+ * explorer-theme.ts). The behavior below is VS Code's default configuration:
+ *
+ *  · Rows 22px, flex, center (ExplorerDelegate.ITEM_HEIGHT, explorerViewer.ts:80).
+ *    NOTE: intentionally NOT the 44px RULES.md touch target — this screen is a
+ *    deliberate VS Code replica (user directive overrides house rule).
+ *  · Indent 8px/level; row at depth d (0-based) starts at 8×(d+1)
+ *    (workbench.tree.indent, listService.ts:1417; abstractTree.ts:345,440).
+ *  · Seti theme (VS Code's default) has file icons but NO folder icons → the
+ *    workbench adds `align-icons-and-twisties`: FILE rows have NO twistie slot
+ *    and their Seti icon starts exactly at indentSize; FOLDER rows keep the
+ *    chevron (views.css:8-16, explorerView.ts:1088-1099).
+ *  · Twistie = codicon treeItemExpanded (\uEAB4 "chevron-down"), 16px, rotated
+ *    -90° when collapsed, translateX(3px), 6px gap to the label
+ *    (tree.css:45-68, codicons.ts:26).
+ *  · Seti glyph font-size 19.5px (150% × 13px, fileIconThemeData.ts:412),
+ *    glyph color from the theme and UNAFFECTED by selection (the selection
+ *    recolors text + .codicon only — listWidget.ts:928-953 vs
+ *    fileIconThemeData.ts:430-448; dark_vs.json:35 recolors the twistie).
+ *  · Labels 13px, NORMAL weight for files AND folders (the explorer never
+ *    passes bold — explorerViewer.ts:1013-1020), single line, ellipsis.
+ *  · collapseByDefault: true — folders start CLOSED (explorerView.ts:552-562).
+ *  · compactFolders: true — single-child folder chains compress to one "a/b/c"
+ *    row (files.contribution.ts:577-581); tapping a middle segment splits the
+ *    compression there (explorerViewer compression reveal), tapping the last
+ *    segment toggles expansion.
+ *  · explorer.sortOrder 'default': folders before files, case-insensitive
+ *    name order with a case-sensitive tiebreak (files.contribution.ts:520-545).
+ *  · Bottom padding = one extra 22px row (explorerView.ts:575).
+ *  · Selection = activeSelection (a tap focuses the tree): bg #04395E dark /
+ *    #E8E8E8 light, text #FFFFFF/#000000, 1px inset focusAndSelectionOutline
+ *    (listWidget.ts:980-1007; dark_modern/light_modern + fallbacks).
+ *  · Pressed = hover analog: list.hoverBackground; indent guides
+ *    (renderIndentGuides 'onHover', listService.ts:1424-1429) render at the
+ *    40% inactive stroke while a row is pressed, with the pressed/selected
+ *    row's ancestor guides at the full stroke (abstractTree.ts:3047-3048).
+ *  · Tapping a folder row toggles expansion and NEVER opens (explorerView.ts:
+ *    599-612); tapping a file opens it (:613-620).
+ *
+ * Data source (PORT CHARTER): R8 `POST /workspaces/files/ls-tree` string[] —
+ * the server sandbox is authoritative; read-only.
  */
 
-import React, { memo, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
-import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-import { getFileTypeIconClass, getFileTypeIconColor } from './file-icon-map';
-import { resolveScheme, theme, type ColorPalette } from '@/constants/tokens';
+import { CodiconGlyph, SetiGlyph } from './SetiGlyph';
+import { resolveSetiIcon, type IconScheme } from './seti-icons';
+import {
+  ROW_HEIGHT,
+  TREE_BOTTOM_PADDING,
+  TWISTIE_TRANSLATE_X,
+  TWISTIE_WIDTH,
+  explorerPalette,
+  indentSizeForDepth,
+  LABEL_FONT_SIZE,
+  LABEL_LINE_HEIGHT,
+} from './explorer-theme';
+import { resolveScheme } from '@/constants/tokens';
 
-export const NODE_PADDING_LEFT = 8;
 const DEFAULT_HIDDEN_FILES = [/\/node_modules\//, /^node_modules\//, /\/\.next/, /^\.next/, /\/\.astro/];
 
 export interface TreeNode {
   kind: 'folder' | 'file';
+  /** Display name — joined "a/b/c" for compressed folder chains. */
   name: string;
+  /** Full path of the LAST segment (the row's own node). */
   fullPath: string;
+  /** 0-based depth (VS Code depth = depth + 1). */
   depth: number;
+  /** Compressed chain segments (files: exactly one). */
+  segments: { name: string; fullPath: string }[];
   children: TreeNode[];
+  /** Sort key — the FIRST segment name (VS Code sorts the pre-compression nodes). */
+  sortName: string;
 }
 
 function isHidden(path: string): boolean {
   return DEFAULT_HIDDEN_FILES.some((re) => re.test(`/${path}`) || re.test(path));
 }
 
-/** Build a folder/file tree from R8 ls-tree paths (folders sorted first, alpha). */
-export function buildFileTree(paths: string[]): TreeNode[] {
-  const root: TreeNode = { kind: 'folder', name: '/', fullPath: '', depth: -1, children: [] };
+/** VS Code compareFileNamesDefault: case-insensitive, case-sensitive tiebreak. */
+function compareNames(a: string, b: string): number {
+  const la = a.toLowerCase();
+  const lb = b.toLowerCase();
+  if (la !== lb) return la < lb ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/** Raw (uncompressed) tree — folders sorted first, VS Code name order. */
+function buildRawTree(paths: string[]): TreeNode[] {
+  const root: TreeNode = {
+    kind: 'folder',
+    name: '/',
+    fullPath: '',
+    depth: -1,
+    segments: [],
+    children: [],
+    sortName: '',
+  };
 
   for (const filePath of paths) {
     if (isHidden(filePath)) continue;
@@ -51,7 +116,9 @@ export function buildFileTree(paths: string[]): TreeNode[] {
           name: seg,
           fullPath: childPath,
           depth: i,
+          segments: [{ name: seg, fullPath: childPath }],
           children: [],
+          sortName: seg,
         };
         node.children.push(child);
       }
@@ -61,8 +128,8 @@ export function buildFileTree(paths: string[]): TreeNode[] {
 
   const sortChildren = (node: TreeNode): void => {
     node.children.sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
-      return a.name.localeCompare(b.name);
+      if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1; // sortOrder 'default'
+      return compareNames(a.sortName, b.sortName);
     });
     node.children.forEach(sortChildren);
   };
@@ -71,13 +138,43 @@ export function buildFileTree(paths: string[]): TreeNode[] {
   return root.children;
 }
 
-/** DFS flatten honoring expanded folders (Amplify's collapsed-folder logic). */
-export function flattenVisible(tree: TreeNode[], expanded: Set<string>, openDirs: boolean): TreeNode[] {
+/** explorer.compactFolders (default true): merge single-child folder chains
+ * into one row. `noCompress` paths stay standalone (middle-segment taps and
+ * autoReveal split the chain there — VS Code compression reveal). */
+function compressChains(nodes: TreeNode[], noCompress: Set<string>): TreeNode[] {
+  const walk = (list: TreeNode[]): TreeNode[] =>
+    list.map((node) => {
+      if (node.kind !== 'folder') return node;
+      // compress bottom-up so long chains collapse in one pass
+      node.children = walk(node.children);
+      if (noCompress.has(node.fullPath)) return node;
+      let merged = node;
+      while (
+        merged.children.length === 1 &&
+        merged.children[0].kind === 'folder' &&
+        !noCompress.has(merged.children[0].fullPath)
+      ) {
+        const only = merged.children[0];
+        merged = {
+          ...only,
+          depth: merged.depth,
+          name: `${merged.name}/${only.name}`,
+          segments: [...merged.segments, ...only.segments],
+          sortName: merged.sortName, // first segment keeps the sort position
+        };
+      }
+      return merged;
+    });
+  return walk(nodes);
+}
+
+/** DFS flatten honoring expanded folders (collapsed by default). */
+export function flattenVisible(tree: TreeNode[], expanded: Set<string>): TreeNode[] {
   const out: TreeNode[] = [];
   const walk = (nodes: TreeNode[]): void => {
     nodes.forEach((node) => {
       out.push(node);
-      if (node.kind === 'folder' && (expanded.has(node.fullPath) || openDirs)) walk(node.children);
+      if (node.kind === 'folder' && expanded.has(node.fullPath)) walk(node.children);
     });
   };
   walk(tree);
@@ -88,72 +185,188 @@ interface FileTreeProps {
   paths: string[]; // R8 ls-tree output
   selectedFile?: string;
   onFileSelect?: (filePath: string) => void;
-  /** Pre-expanded folders (e.g. the folder of the selected file). */
+  /** Ancestor paths to reveal (explorer.autoReveal): decompress + expand. */
   initialExpanded?: string[];
 }
 
 export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpanded = [] }: FileTreeProps) => {
-  const scheme = resolveScheme(useColorScheme());
-  const t = theme(scheme);
-  const styles = useMemo(() => createStyles(t), [t]);
-  const tree = useMemo(() => buildFileTree(paths), [paths]);
-  const [expanded, setExpanded] = useState<Set<string>>(() => {
-    const init = new Set<string>(initialExpanded);
-    // Default-open top-level folders (Amplify expand folders at depth < 1)
-    tree.forEach((n) => {
-      if (n.kind === 'folder') init.add(n.fullPath);
+  const scheme = resolveScheme(useColorScheme()) as IconScheme;
+  const p = explorerPalette(scheme);
+  const styles = useMemo(() => createStyles(p), [p]);
+
+  /** explorer.autoReveal: the selected file's ancestor folders decompress and
+   * expand; they stay user-collapsible afterwards. */
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(initialExpanded));
+  const [noCompress, setNoCompress] = useState<Set<string>>(() => new Set(initialExpanded));
+
+  useEffect(() => {
+    if (!selectedFile) return;
+    const segs = selectedFile.split('/').filter(Boolean);
+    const ancestors: string[] = segs
+      .slice(0, -1)
+      .map((_, i) => segs.slice(0, i + 1).join('/'));
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      ancestors.forEach((a) => next.add(a));
+      return next;
     });
-    return init;
-  });
+    setNoCompress((prev) => {
+      const next = new Set(prev);
+      ancestors.forEach((a) => next.add(a));
+      return next;
+    });
+  }, [selectedFile]);
 
-  const nodes = useMemo(() => flattenVisible(tree, expanded, false), [tree, expanded]);
+  const tree = useMemo(() => compressChains(buildRawTree(paths), noCompress), [paths, noCompress]);
+  const nodes = useMemo(() => flattenVisible(tree, expanded), [tree, expanded]);
 
-  const toggleFolder = (fullPath: string): void => {
+  /** Toggle the row's own node (last segment) — folder rows never open. */
+  const toggleFolder = useCallback((fullPath: string): void => {
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(fullPath)) next.delete(fullPath);
       else next.add(fullPath);
       return next;
     });
-  };
+  }, []);
 
-  const renderNode = ({ item }: { item: TreeNode }) => {
-    if (item.kind === 'folder') {
-      const isOpen = expanded.has(item.fullPath);
+  /** Middle compressed-segment tap — split the chain at that folder
+   * (VS Code compression reveal: the tapped folder becomes its own row). */
+  const splitCompression = useCallback((fullPath: string): void => {
+    setNoCompress((prev) => {
+      if (prev.has(fullPath)) return prev;
+      const next = new Set(prev);
+      next.add(fullPath);
+      return next;
+    });
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      next.add(fullPath);
+      return next;
+    });
+  }, []);
+
+  /** renderIndentGuides 'onHover' touch analog: any pressed row ≙ the list is
+   * hovered → ALL rows show their guides at the inactive stroke; the pressed
+   * or selected row's own ancestor guides render at full stroke. */
+  const [guidesHover, setGuidesHover] = useState(false);
+
+  const renderNode = useCallback(
+    ({ item }: { item: TreeNode }) => {
+      const depth = item.depth;
+      const indentSize = indentSizeForDepth(depth + 1); // VS Code depth = depth+1
+      const isSelected = item.kind === 'file' && selectedFile === item.fullPath;
+      const rowBg = isSelected ? p.activeSelectionBackground : undefined;
+      const labelColor = isSelected ? p.activeSelectionForeground : p.rowForeground;
+      // twistie recolors on selection (list.activeSelectionIconForeground);
+      // Seti file glyphs keep their theme color.
+      const twistieColor = isSelected ? p.activeSelectionIconForeground : p.rowForeground;
+      const guidesActive = guidesHover || isSelected;
+
       return (
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={`Folder ${item.name}`}
-          onPress={() => toggleFolder(item.fullPath)}
-          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+          accessibilityLabel={`${item.kind === 'folder' ? 'Folder' : 'File'} ${item.name}`}
+          onPress={() => {
+            if (item.kind === 'folder') toggleFolder(item.fullPath);
+            else onFileSelect?.(item.fullPath);
+          }}
+          onPressIn={() => setGuidesHover(true)}
+          onPressOut={() => setGuidesHover(false)}
+          style={({ pressed }) => [
+            styles.row,
+            rowBg !== undefined && { backgroundColor: rowBg },
+            !isSelected && pressed && { backgroundColor: p.hoverBackground },
+            isSelected && styles.rowSelectedOutline,
+          ]}
         >
-          <View style={{ paddingLeft: 6 + item.depth * NODE_PADDING_LEFT }} />
-          <Icon name={isOpen ? 'chevron-down' : 'chevron-right'} size={16} color={t.muted} />
-          <Icon name="folder" size={18} color={t.warning} style={styles.iconGap} />
-          <Text style={[styles.name, styles.folderName]} numberOfLines={1}>
-            {item.name}
-          </Text>
+          {/* .monaco-tl-indent — 1px guides at x = 16 + 8k, one per ancestor
+              level ≥ 2 (abstractTree.ts:546; hidden for depth < 2). */}
+          {guidesActive &&
+            depth >= 1 &&
+            Array.from({ length: depth }, (_, k) => (
+              <View
+                key={`guide-${k}`}
+                style={[
+                  styles.indentGuide,
+                  { left: 16 + k * 8 },
+                  guidesHover && styles.indentGuideInactive,
+                ]}
+              />
+            ))}
+
+          {item.kind === 'folder' ? (
+            <>
+              {/* Folder twistie: paddingLeft = indentSize, 16px chevron rotated
+                  -90° when collapsed, translateX(3px), 6px gap (tree.css:45-68). */}
+              <View
+                style={[
+                  styles.twistie,
+                  { width: indentSize + TWISTIE_WIDTH, paddingLeft: indentSize },
+                ]}
+              >
+                <CodiconGlyph
+                  name="chevron-down"
+                  size={16}
+                  color={twistieColor}
+                  style={expanded.has(item.fullPath) ? undefined : styles.twistieCollapsed}
+                />
+              </View>
+              {/* Compressed chains render "a/b/c" with .5-opacity separators
+                  (iconlabel.css:56-59); middle segments split the compression. */}
+              <View style={styles.labelWrap}>
+                {item.segments.map((seg, i) => {
+                  const isLast = i === item.segments.length - 1;
+                  return (
+                    <React.Fragment key={seg.fullPath}>
+                      {i > 0 && <Text style={styles.compressionSeparator}>/</Text>}
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Folder ${seg.name}`}
+                        hitSlop={4}
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          // last segment = the row's own node → toggle;
+                          // middle segment = compression reveal → split ONLY
+                          // (the post-split folder keeps VS Code's collapsed
+                          // default until the user expands it)
+                          if (isLast) toggleFolder(item.fullPath);
+                          else splitCompression(seg.fullPath);
+                        }}
+                        android_ripple={{ color: 'transparent' }}
+                      >
+                        {({ pressed }) => (
+                          <Text
+                            numberOfLines={1}
+                            style={[styles.label, { color: labelColor }, pressed && styles.segmentPressed]}
+                          >
+                            {seg.name}
+                          </Text>
+                        )}
+                      </Pressable>
+                    </React.Fragment>
+                  );
+                })}
+              </View>
+            </>
+          ) : (
+            <>
+              {/* align-icons-and-twisties: file rows have NO twistie slot —
+                  the Seti icon starts exactly at indentSize. */}
+              <View style={{ paddingLeft: indentSize }} />
+              <SetiGlyph def={resolveSetiIcon(item.name, scheme)} />
+              <View style={styles.labelWrap}>
+                <Text numberOfLines={1} style={[styles.label, { color: labelColor }]}>
+                  {item.name}
+                </Text>
+              </View>
+            </>
+          )}
         </Pressable>
       );
-    }
-
-    const selected = selectedFile === item.fullPath;
-    return (
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={`File ${item.name}`}
-        onPress={() => onFileSelect?.(item.fullPath)}
-        style={({ pressed }) => [styles.row, pressed && styles.rowPressed, selected && styles.rowSelected]}
-      >
-        <View style={{ paddingLeft: 6 + (item.depth + 1) * NODE_PADDING_LEFT }} />
-        {/* vscode-style per-type accent (user: colored icons, not bland) */}
-        <Icon name={getFileTypeIconClass(item.name)} size={18} color={getFileTypeIconColor(item.name)} />
-        <Text style={[styles.name, selected && styles.nameSelected]} numberOfLines={1}>
-          {item.name}
-        </Text>
-      </Pressable>
-    );
-  };
+    },
+    [expanded, guidesHover, onFileSelect, p, scheme, selectedFile, splitCompression, styles, toggleFolder],
+  );
 
   return (
     <FlatList
@@ -162,7 +375,7 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
       renderItem={renderNode}
       initialNumToRender={24}
       windowSize={10}
-      contentContainerStyle={{ paddingVertical: 4, paddingBottom: 24 }}
+      contentContainerStyle={{ paddingBottom: TREE_BOTTOM_PADDING }} // one blank row (explorerView.ts:575)
       ListEmptyComponent={
         <Text style={styles.emptyText}>No files yet — the agent writes files server-side.</Text>
       }
@@ -172,21 +385,68 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
 
 FileTree.displayName = 'FileTree';
 
-const createStyles = (t: ColorPalette) =>
+const createStyles = (p: ReturnType<typeof explorerPalette>) =>
   StyleSheet.create({
     row: {
       flexDirection: 'row',
       alignItems: 'center',
-      height: 44, // RULES.md touch target
-      paddingRight: 12,
+      height: ROW_HEIGHT, // VS Code explorer row: exactly 22px
+      overflow: 'hidden',
     },
-    rowPressed: { backgroundColor: t.elements.itemBackgroundActive },
-    rowSelected: { backgroundColor: t.elements.itemBackgroundAccent },
-    iconGap: { marginLeft: 4 },
-    name: { color: t.foreground, fontSize: 13.5, marginLeft: 8, flex: 1 },
-    folderName: { fontWeight: '600' },
-    // Selected-row text: the workbench accent at 70% alpha (B3) — token-derived
-    // selection tint, no raw literal.
-    nameSelected: { color: `${t.workbenchAccent}B3` },
-    emptyText: { color: t.muted, fontSize: 12.5, textAlign: 'center', paddingVertical: 24 },
+    // 1px inset outline — list.focusAndSelectionOutline (listWidget.ts:980-1007)
+    rowSelectedOutline: { borderWidth: 1, borderColor: p.focusAndSelectionOutline },
+    indentGuide: {
+      position: 'absolute',
+      top: 0,
+      bottom: 0,
+      width: 1,
+      backgroundColor: p.indentGuidesStroke, // tree.indentGuidesStroke (active)
+    },
+    indentGuideInactive: {
+      backgroundColor: p.inactiveIndentGuidesStroke, // 40% on hover
+    },
+    twistie: {
+      height: ROW_HEIGHT,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginRight: 6, // twistie padding-right (tree.css:50)
+      transform: [{ translateX: TWISTIE_TRANSLATE_X }],
+    },
+    // collapsed = rotate(-90deg) (tree.css:66-68 — collapsed rotates the
+    // chevron-down "treeItemExpanded" glyph)
+    twistieCollapsed: { transform: [{ rotate: '-90deg' }] },
+    labelWrap: {
+      flex: 1,
+      minWidth: 0,
+      flexDirection: 'row',
+      alignItems: 'center',
+      overflow: 'hidden',
+    },
+    label: {
+      fontSize: LABEL_FONT_SIZE,
+      lineHeight: LABEL_LINE_HEIGHT,
+      color: p.rowForeground,
+      includeFontPadding: false,
+    },
+    // focused compressed segment underlines (explorerviewlet.css:77-88)
+    segmentPressed: { textDecorationLine: 'underline' },
+    compressionSeparator: {
+      fontSize: LABEL_FONT_SIZE,
+      lineHeight: LABEL_LINE_HEIGHT,
+      color: p.rowForeground,
+      opacity: 0.5,
+      marginHorizontal: 2, // iconlabel.css:56-59
+      includeFontPadding: false,
+    },
+    emptyText: {
+      color: p.rowForeground,
+      fontSize: LABEL_FONT_SIZE,
+      textAlign: 'center',
+      paddingVertical: 24,
+    },
   });
+
+// TWISTIE_WIDTH re-exported for documentation consumers; the twistie itself
+// renders via CodiconGlyph 'chevron-down' — codicon.treeItemExpanded is an
+// alias of the same \uEAB4 glyph (codicons.ts:26).
+export { TWISTIE_WIDTH };

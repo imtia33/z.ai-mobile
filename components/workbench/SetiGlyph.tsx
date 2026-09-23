@@ -1,0 +1,98 @@
+/**
+ * SetiGlyph.tsx — renders VS Code's file-representation icons as font glyphs,
+ * the same way VS Code renders them: the Seti file-icon font (fontCharacter +
+ * fontColor from vs-seti-icon-theme.json) and the codicon UI font.
+ *
+ * Box model mirrors VS Code CSS exactly:
+ *  · .file-icon::before { width:16px; height:22px; padding-right:6px;
+ *    line-height: inherit; vertical-align: top; font-smoothing: antialiased }
+ *    (base/browser/ui/iconLabel/iconlabel.css:14-32) → ICON_BOX/ICON_GAP.
+ *  · Seti glyph font-size = 150% × 13px = 19.5px (fileIconThemeData.ts:412).
+ *  · codicons render at 16px/1 (codicon.css:12-23).
+ *
+ * The fonts are loaded via useFonts in app/_layout.tsx under the family
+ * names below (expo-font aliasing) — RULES.md font-loading contract.
+ */
+
+import React, { memo } from 'react';
+import { StyleSheet, Text, TextStyle, View } from 'react-native';
+import {
+  CODICON_FONT_FAMILY,
+  CODICON_SIZE_RATIO,
+  codicon,
+} from './codicons';
+import {
+  ICON_BOX,
+  ICON_GAP,
+  ROW_HEIGHT,
+  SETI_ICON_FONT_SIZE,
+} from './explorer-theme';
+import {
+  SETI_FONT_FAMILY,
+  SETI_SIZE_RATIO,
+  type SetiIcon as SetiIconDef,
+} from './seti-icons';
+
+interface SetiGlyphProps {
+  /** Resolved theme definition (resolveSetiIcon / SETI_DEFS). */
+  def: SetiIconDef;
+  /** Icon box width (VS Code .file-icon::before = 16px). */
+  boxSize?: number;
+  /** Row height the glyph centers in (VS Code: 22px, line-height inherited). */
+  height?: number;
+}
+
+/** Seti file icon: 16px box + 6px trailing gap, glyph at 19.5px, theme color. */
+export const SetiGlyph = memo(({ def, boxSize = ICON_BOX, height = ROW_HEIGHT }: SetiGlyphProps) => (
+  <View style={[styles.box, { width: boxSize, height, marginRight: ICON_GAP }]}>
+    <Text style={[styles.setiText, { color: def.color }]}>
+      {String.fromCodePoint(def.cp)}
+    </Text>
+  </View>
+));
+SetiGlyph.displayName = 'SetiGlyph';
+
+interface CodiconGlyphProps {
+  /** codicon.csv name (e.g. 'chevron-right', 'folder', 'folder-opened'). */
+  name: string;
+  /** Visual glyph size (codicons fill ~1em → size ≈ px). */
+  size?: number;
+  color: string;
+  style?: TextStyle;
+}
+
+/** Bare codicon glyph (no box) — callers own spacing (tree twistie, chevrons). */
+export const CodiconGlyph = memo(({ name, size = 16, color, style }: CodiconGlyphProps) => {
+  const cp = codicon(name);
+  if (cp === undefined) return null;
+  return (
+    <Text
+      style={[
+        styles.codiconText,
+        style,
+        { fontSize: size * CODICON_SIZE_RATIO, color },
+      ]}
+    >
+      {String.fromCodePoint(cp)}
+    </Text>
+  );
+});
+CodiconGlyph.displayName = 'CodiconGlyph';
+
+const styles = StyleSheet.create({
+  box: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'visible',
+  },
+  setiText: {
+    fontFamily: SETI_FONT_FAMILY,
+    fontSize: SETI_ICON_FONT_SIZE * SETI_SIZE_RATIO,
+    includeFontPadding: false,
+  },
+  codiconText: {
+    fontFamily: CODICON_FONT_FAMILY,
+    includeFontPadding: false,
+    lineHeight: undefined,
+  },
+});

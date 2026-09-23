@@ -8,10 +8,10 @@
  * folder (no popover layer exists in this pass).
  */
 
-import React, { memo } from 'react';
+import React, { memo, useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
-import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-import { getFileTypeIconClass } from './file-icon-map';
+import { CodiconGlyph, SetiGlyph } from './SetiGlyph';
+import { resolveSetiIcon, type IconScheme } from './seti-icons';
 import { resolveScheme, theme } from '@/constants/tokens';
 
 interface FileBreadcrumbProps {
@@ -21,8 +21,9 @@ interface FileBreadcrumbProps {
 }
 
 export const FileBreadcrumb = memo(({ path, onSegmentPress }: FileBreadcrumbProps) => {
-  const scheme = resolveScheme(useColorScheme());
+  const scheme = resolveScheme(useColorScheme()) as IconScheme;
   const t = theme(scheme);
+  const styles = useMemo(() => createStyles(t), [t]);
   const segments = path.split('/').filter(Boolean);
   if (segments.length === 0) return null;
 
@@ -35,8 +36,10 @@ export const FileBreadcrumb = memo(({ path, onSegmentPress }: FileBreadcrumbProp
           <View key={index} style={styles.segmentRow}>
             {isLast ? (
               <View style={styles.lastSegment}>
-                <Icon name={getFileTypeIconClass(segment)} size={14} color={t.workbenchAccent} />
-                <Text style={[styles.lastText, { color: t.foreground }]} numberOfLines={1}>
+                {/* VS Code file representation: Seti glyph keeps its own
+                    theme color (breadcrumbs never recolor the file icon). */}
+                <SetiGlyph def={resolveSetiIcon(segment, scheme)} />
+                <Text style={styles.lastText} numberOfLines={1}>
                   {segment}
                 </Text>
               </View>
@@ -47,10 +50,10 @@ export const FileBreadcrumb = memo(({ path, onSegmentPress }: FileBreadcrumbProp
                 hitSlop={6}
                 onPress={() => onSegmentPress?.(pathUpTo)}
               >
-                <Text style={[styles.segmentText, { color: t.muted }]}>{segment}</Text>
+                <Text style={styles.segmentText}>{segment}</Text>
               </Pressable>
             )}
-            {!isLast && <Icon name="chevron-right" size={14} color={t.muted} style={styles.chevron} />}
+            {!isLast && <CodiconGlyph name="chevron-right" size={14} color={t.muted} style={styles.chevron} />}
           </View>
         );
       })}
@@ -60,12 +63,14 @@ export const FileBreadcrumb = memo(({ path, onSegmentPress }: FileBreadcrumbProp
 
 FileBreadcrumb.displayName = 'FileBreadcrumb';
 
-const styles = StyleSheet.create({
-  row: { flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', overflow: 'hidden', flex: 1 },
-  segmentRow: { flexDirection: 'row', alignItems: 'center', flexShrink: 1 },
-  lastSegment: { flexDirection: 'row', alignItems: 'center', flexShrink: 1 },
-  // text colors ride inline — t.muted (segment) / t.foreground (last segment)
-  segmentText: { fontSize: 12 },
-  lastText: { fontSize: 12.5, fontWeight: '700', marginLeft: 4 },
-  chevron: { marginHorizontal: 2 },
-});
+const createStyles = (t: ReturnType<typeof theme>) =>
+  StyleSheet.create({
+    row: { flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', overflow: 'hidden', flex: 1 },
+    segmentRow: { flexDirection: 'row', alignItems: 'center', flexShrink: 1 },
+    lastSegment: { flexDirection: 'row', alignItems: 'center', flexShrink: 1 },
+    // text colors ride inline — t.muted (segment) / t.foreground (last segment)
+    segmentText: { fontSize: 12, color: t.muted },
+    // SetiGlyph carries the 6px trailing gap (VS Code .file-icon::before)
+    lastText: { fontSize: 12.5, fontWeight: '700', color: t.foreground },
+    chevron: { marginHorizontal: 2 },
+  });

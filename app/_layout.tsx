@@ -71,6 +71,12 @@ function RootShell() {
   const [fontsLoaded, fontError] = useFonts({
     MaterialCommunityIcons: require('react-native-vector-icons/Fonts/MaterialCommunityIcons.ttf'),
     MaterialIcons: require('react-native-vector-icons/Fonts/MaterialIcons.ttf'),
+    // VS Code file-representation icons (workbench): the Seti file-icon font
+    // (vs-seti theme, from microsoft/vscode) + codicons (folders/twisties/
+    // chevrons — VS Code's own UI font). Families referenced by
+    // components/workbench/{seti-icons,codicons,SetiGlyph}.tsx.
+    'vscode-seti': require('../assets/fonts/seti.ttf'),
+    'vscode-codicon': require('../assets/fonts/codicon.ttf'),
   });
 
   useEffect(() => {

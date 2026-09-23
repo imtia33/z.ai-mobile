@@ -16,7 +16,8 @@ import React, { memo, useMemo } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import type { MessageFile } from '../../lib/types';
-import { getFileTypeIconClass, getGlyphColor } from './file-icon-map';
+import { SetiGlyph } from './SetiGlyph';
+import { resolveSetiIcon, SETI_DEFS, type IconScheme, type SetiIcon } from './seti-icons';
 import { agentScenes, resolveScheme, theme, type ColorPalette } from '@/constants/tokens';
 
 interface AgentOutputProps {
@@ -24,29 +25,35 @@ interface AgentOutputProps {
   onOpenWorkspaceFile?: (path: string) => void;
 }
 
-/** Known artifact MIME-ish type words → MaterialCommunityIcons glyphs. */
-const TYPE_GLYPHS: Record<string, string> = {
-  image: 'file-image',
-  pdf: 'file-pdf-box',
-  html: 'language-html5',
-  video: 'file-video-outline',
-  audio: 'file-music-outline',
-  csv: 'file-delimiter-outline',
-  code: 'code-tags',
-  text: 'file-document-outline',
-  word: 'file-word-box',
-  excel: 'file-excel-box',
-  powerpoint: 'file-powerpoint-box',
-  markdown: 'language-markdown',
+/** Known artifact MIME-ish type words → Seti definition ids (vs-seti theme,
+ *  same associations VS Code's own picker would make). Seti has NO PowerPoint
+ *  icon — .pptx shows the generic file icon in VS Code too, so 'powerpoint'
+ *  and bare 'code'/'text' fall back to _default. */
+const TYPE_DEFS: Record<string, string> = {
+  image: '_image',
+  pdf: '_pdf',
+  html: '_html',
+  video: '_video',
+  audio: '_audio',
+  csv: '_csv',
+  code: '_default',
+  text: '_default',
+  word: '_word',
+  excel: '_xls',
+  powerpoint: '_default',
+  markdown: '_markdown',
 };
 
-function iconFor(file: MessageFile): string {
+/** VS Code resolution: filename (fileNames/fileExtensions tables) first, then
+ * the artifact type word, then the generic file icon. */
+function iconDefFor(file: MessageFile, scheme: IconScheme): SetiIcon {
   const name = file.name || file.url.split('/').pop() || '';
-  if (name.includes('.')) return getFileTypeIconClass(name);
+  if (name.includes('.')) return resolveSetiIcon(name, scheme);
   const type = (file.type || '').toLowerCase();
-  if (TYPE_GLYPHS[type]) return TYPE_GLYPHS[type];
-  if (type) return getFileTypeIconClass(`${type}`);
-  return 'card-text-outline';
+  const defId = TYPE_DEFS[type];
+  if (defId) return SETI_DEFS[defId] ?? SETI_DEFS._default;
+  if (type) return resolveSetiIcon(`${type}.txt`, scheme);
+  return SETI_DEFS._default;
 }
 
 function hostOf(url: string): string {
@@ -101,7 +108,7 @@ const createStyles = (t: ColorPalette) =>
   });
 
 export const AgentOutput = memo(({ files, onOpenWorkspaceFile }: AgentOutputProps) => {
-  const scheme = resolveScheme(useColorScheme());
+  const scheme = resolveScheme(useColorScheme()) as IconScheme;
   const t = theme(scheme);
   const styles = useMemo(() => createStyles(t), [t]);
   if (!files || files.length === 0) return null;
@@ -115,7 +122,7 @@ export const AgentOutput = memo(({ files, onOpenWorkspaceFile }: AgentOutputProp
       </View>
       {files.slice(0, 12).map((file, i) => {
         const name = file.name || file.url.split('/').pop() || `artifact ${i + 1}`;
-        const glyph = iconFor(file);
+        const def = iconDefFor(file, scheme);
         const isUrl = typeof file.url === 'string' && file.url.startsWith('http');
         const handlePress = (): void => {
           if (isUrl) void Linking.openURL(file.url);
@@ -129,8 +136,9 @@ export const AgentOutput = memo(({ files, onOpenWorkspaceFile }: AgentOutputProp
             onPress={handlePress}
             style={({ pressed }) => [styles.card, pressed && { opacity: 0.7 }]}
           >
-            {/* vscode-style per-type accent (user: colored icons, not bland) */}
-            <Icon name={glyph} size={19} color={getGlyphColor(glyph)} />
+            {/* VS Code file representation — Seti glyph in its 16px box with
+                the theme's own fontColor (unaffected by app palette). */}
+            <SetiGlyph def={def} />
             <View style={styles.cardText}>
               <Text style={styles.cardName} numberOfLines={1}>
                 {name}
