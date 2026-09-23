@@ -45,6 +45,8 @@
  *   - CHAT: one grouped card for Deep Thinking + inline Reasoning-Effort
  *     segmented control (heroui Tabs), then a Web Search card. NO leading
  *     icon tiles (user directive) — label + description + switch.
+ *   - UNIVERSAL (both modes): the "Render Reasoning Contents" card (see
+ *     LOCKING ROUND below).
  *   - AGENT: scene picker as a heroui Tabs segmented control (user: "should
  *     be tabs not custom diy toggle") with the full scene name as the header
  *     readout, then per-scene cascade cards — Writing: mode segmented control
@@ -54,9 +56,23 @@
  *     InsetCards matching the scene picker (see PARITY ROUND above).
  *   - NO "Done" button (user: "there should not be any need for done button"
  *     — every change applies live via onChange; pan-down dismisses).
- *   - `disabled` (chat started / existing chat): every onChange is gated —
- *     configs cannot change once a conversation exists (user directive; the
- *     composer's sliders button also refuses to open the sheet then).
+ *   - LOCKING ROUND (2026-09-23, user): the previous blanket lock ("every
+ *     onChange is gated once a chat exists") was WRONG — lock ONLY the
+ *     configs that are NOT reconfigurable once a chat started, keep the
+ *     reconfigurable ones live, and always allow the sheet to open:
+ *       CHAT MODE  — thinking capability (Deep Thinking + Reasoning Effort)
+ *                    is part of the conversation's request contract →
+ *                    LOCKED mid-chat.
+ *       AGENT MODE — scene + cascading scene sub-options ride the chat's
+ *                    agent flags → LOCKED mid-chat.
+ *       ALWAYS LIVE — Web Search (re-consulted per turn), and the NEW
+ *                    universal "Render Reasoning Contents" toggle (pure
+ *     render-side: strips reasoning from the data sent to the renderer —
+ *     never affects the request; see lib/blocks.ts stripReasoningFromMessage
+ *     and the provider wiring in app/(chat)/index.tsx visibleMessages).
+ *   - The composer's sliders button now ALWAYS presents the sheet (the
+ *     reconfigurable controls remain useful mid-chat); locked rows render
+ *     dimmed with disabled controls and explain themselves.
  *
  * Prototype → token color mapping (zero hardcoded hex/rgba):
  *   sheet #161618            → theme().overlay            (unchanged)
@@ -79,7 +95,8 @@
  *
  * SUBSTANCE (z.ai contracts, unchanged):
  *   CHAT MODE  [R2 §2]:  thinking toggle, reasoning level (low/medium/high/max,
- *                        only meaningful when thinking on), web search toggle.
+ *                        only meaningful when thinking on), web search toggle,
+ *                        + the universal render-reasoning switch.
  *   AGENT MODE [R5 §7]:  scene picker (General Agent / Full-Stack / Writing /
  *                        Data Insight / AI Slides) + cascading per-scene
  *                        options (Writing: mode/style/format; Data Insight:
@@ -114,6 +131,7 @@ import {
     useColorScheme,
     useWindowDimensions,
     View,
+    type StyleProp,
     type ViewStyle,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -126,6 +144,12 @@ export interface ChatConfig {
   thinkingEnabled: boolean;
   reasoningEffort: ReasoningEffort;
   webSearch: boolean;
+  // universal (every mode + model — pure render-side, reconfigurable at
+  // ANY time, even mid-chat): when false the reasoning content is stripped
+  // from the data handed to the renderer (thinking panels, chain reasoning
+  // steps and legacy <details type="reasoning"> tokens — lib/blocks.ts
+  // stripReasoningFromMessage). The API request contract is untouched.
+  renderReasoning: boolean;
   // agent mode [R5]
   agentScene: AgentScene;
   // writing cascade (scene-cfg options.{modes,styles,formats})
@@ -140,6 +164,7 @@ export const DEFAULT_CONFIG: ChatConfig = {
   thinkingEnabled: false,
   reasoningEffort: 'medium',
   webSearch: false,
+  renderReasoning: true,
   agentScene: 'general_agent',
   writingMode: 'research',
   writingStyle: 'business_professional',
@@ -154,9 +179,12 @@ interface Props {
   config: ChatConfig;
   onChange: (patch: Partial<ChatConfig>) => void;
   /** True once a conversation exists (chat started or an existing chat
-   *  loaded) — every onChange is gated: configs cannot change mid-chat
-   *  (user directive). The composer also refuses to present the sheet. */
-  disabled?: boolean;
+   *  loaded) — locks ONLY the non-reconfigurable configs mid-chat (agent
+   *  mode scene + cascades; chat mode thinking capability). Web Search and
+   *  Render Reasoning Contents stay live (LOCKING ROUND 2026-09-23 — the
+   *  old blanket lock was the user's bug report). The sheet itself stays
+   *  openable at all times. */
+  locked?: boolean;
 }
 
 // Focusable scene tabs — 'general_agent' is deliberately NOT a tab:
@@ -236,7 +264,7 @@ function InsetCard({
 }: {
   c: ColorPalette;
   children: React.ReactNode;
-  style?: ViewStyle;
+  style?: StyleProp<ViewStyle>;
 }) {
   return (
     <View
@@ -383,7 +411,7 @@ function ToggleRow({
 }
 
 export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
-  ({ isAgentMode, config, onChange, disabled = false }, ref) => {
+  ({ isAgentMode, config, onChange, locked = false }, ref) => {
     const sheetRef = useRef<BottomSheetMethods>(null);
     const scheme = resolveScheme(useColorScheme());
     const c = theme(scheme);
@@ -407,11 +435,19 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
       forceClose: () => sheetRef.current?.forceClose(),
     }));
 
-    // Chat-started gate (user directive: "when a chat is started or loaded
-    // into existing chat the configs cannot be changed") — every control
-    // routes through here; `disabled` no-ops the patch.
+    // Chat-started gates (LOCKING ROUND 2026-09-23 — the old blanket gate
+    // was the user's bug report: "you have to lock specific configs that are
+    // not reconfigureable when a chat started"):
+    //   - `lockedChange` — mid-chat-reconfigureable=FALSE configs (they ride
+    //     the conversation's request contract): chat thinking capability,
+    //     agent scene + cascades. No-ops the patch once a chat exists.
+    //   - `change` — ALWAYS-live configs: Web Search (re-consulted per turn)
+    //     and Render Reasoning Contents (pure render-side).
+    const lockedChange = (patch: Partial<ChatConfig>) => {
+      if (!locked) onChange(patch);
+    };
     const change = (patch: Partial<ChatConfig>) => {
-      if (!disabled) onChange(patch);
+      onChange(patch);
     };
 
     const effortLabel =
@@ -436,12 +472,12 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
     // or 'Pdf' text"): its own rounded InsetCard (parity round) with header
     // readout + full-width heroui Tabs, never a squeezed mini toggle.
     const renderPrimaryOutputCard = () => (
-      <InsetCard c={c}>
+      <InsetCard c={c} style={locked ? { opacity: 0.45 } : undefined}>
         <InsetHeader label="Primary Output" value={formatLabel} c={c} />
         <OptionTabs
           options={FORMATS}
           value={config.outputFormat}
-          onChange={(f) => change({ outputFormat: f as ChatConfig['outputFormat'] })}
+          onChange={(f) => lockedChange({ outputFormat: f as ChatConfig['outputFormat'] })}
           c={c}
         />
       </InsetCard>
@@ -500,16 +536,30 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
 
             {!isAgentMode ? (
               <>
-                {/* ── Card 1: Deep Thinking + inline Reasoning Effort [R2 §2] ── */}
-                <Surface style={{ overflow: 'hidden', marginBottom: 12 }}>
+                {/* ── Card 1: Deep Thinking + inline Reasoning Effort [R2 §2] ──
+                    LOCKED mid-chat (LOCKING ROUND): the thinking capability
+                    rides the conversation's request contract — dimmed row,
+                    disabled switch, no-op tabs once a chat exists. */}
+                <Surface
+                  style={{
+                    overflow: 'hidden',
+                    marginBottom: 12,
+                    ...(locked ? { opacity: 0.45 } : null),
+                  }}
+                >
                   <ToggleRow
                     label="Deep Thinking"
-                    description="Display step-by-step reasoning process before synthesizing answers"
+                    description={
+                      locked
+                        ? 'Thinking capability is fixed for this conversation'
+                        : 'Display step-by-step reasoning process before synthesizing answers'
+                    }
                     c={c}
                     control={
                       <Switch
                         isSelected={config.thinkingEnabled}
-                        onSelectedChange={(v) => change({ thinkingEnabled: v })}
+                        isDisabled={locked}
+                        onSelectedChange={(v) => lockedChange({ thinkingEnabled: v })}
                         animation={switchAnimation}
                       />
                     }
@@ -532,7 +582,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                           options={EFFORTS}
                           value={config.reasoningEffort}
                           onChange={(level) =>
-                            change({ reasoningEffort: level as ReasoningEffort })
+                            lockedChange({ reasoningEffort: level as ReasoningEffort })
                           }
                           c={c}
                         />
@@ -541,7 +591,9 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                   )}
                 </Surface>
 
-                {/* ── Card 2: Web Search ── */}
+                {/* ── Card 2: Web Search — ALWAYS LIVE (LOCKING ROUND: web
+                    search is re-consulted every turn, so it reconfigures even
+                    mid-chat; the user's directive). */}
                 <Surface style={{ overflow: 'hidden', marginBottom: 12 }}>
                   <ToggleRow
                     label="Web Search"
@@ -563,14 +615,16 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                     (user: "the agent scene should be tabs not custom diy
                     toggle"); NO 'General' tab — nothing focused = General
                     Agent, tapping the focused tab again unfocuses (web
-                    parity); the full scene name rides the header readout. */}
-                <InsetCard c={c}>
+                    parity); the full scene name rides the header readout.
+                    LOCKED mid-chat (LOCKING ROUND): the scene rides the
+                    chat's agent flags — dimmed once a chat exists. */}
+                <InsetCard c={c} style={locked ? { opacity: 0.45 } : undefined}>
                   <InsetHeader label="Agent Scene" value={sceneLabel} c={c} />
                   <OptionTabs
                     options={SCENES.map((s) => ({ id: s.id, label: s.tab }))}
                     value={config.agentScene}
                     onChange={(scene) =>
-                      change({
+                      lockedChange({
                         agentScene:
                           scene === config.agentScene ? 'general_agent' : (scene as AgentScene),
                       })
@@ -581,19 +635,20 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
 
                 {/* ── Writing cascade [R5 §7.3 options.{modes,styles,formats}]
                     — three rounded InsetCards (parity round): Writing Mode,
-                    Tone & Style list, Primary Output. */}
+                    Tone & Style list, Primary Output. LOCKED mid-chat
+                    (LOCKING ROUND — cascade options ride the scene). */}
                 {config.agentScene === 'write' && (
                   <>
-                    <InsetCard c={c}>
+                    <InsetCard c={c} style={locked ? { opacity: 0.45 } : undefined}>
                       <InsetHeader label="Writing Mode" value={writingModeLabel} c={c} />
                       <OptionTabs
                         options={WRITING_MODES}
                         value={config.writingMode}
-                        onChange={(m) => change({ writingMode: m })}
+                        onChange={(m) => lockedChange({ writingMode: m })}
                         c={c}
                       />
                     </InsetCard>
-                    <InsetCard c={c} style={{ padding: 0, gap: 0 }}>
+                    <InsetCard c={c} style={[{ padding: 0, gap: 0 }, locked ? { opacity: 0.45 } : undefined]}>
                       <View
                         style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 2 }}
                       >
@@ -605,7 +660,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                           return (
                             <ListGroup.Item
                               key={style.id}
-                              onPress={() => change({ writingStyle: style.id })}
+                              onPress={() => lockedChange({ writingStyle: style.id })}
                               style={{ paddingHorizontal: 12, paddingVertical: 10 }}
                             >
                               <ListGroup.ItemContent>
@@ -635,15 +690,15 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
 
                 {/* ── Data Insight cascade [user observation + R6 file flow]
                     — rounded InsetCards (parity round): mode + attach hint,
-                    then Primary Output. */}
+                    then Primary Output. LOCKED mid-chat (LOCKING ROUND). */}
                 {config.agentScene === 'analysis' && (
                   <>
-                    <InsetCard c={c}>
+                    <InsetCard c={c} style={locked ? { opacity: 0.45 } : undefined}>
                       <InsetHeader label="Data Insight Mode" value={dsModeLabel} c={c} />
                       <OptionTabs
                         options={DS_MODES}
                         value={config.dsMode}
-                        onChange={(m) => change({ dsMode: m })}
+                        onChange={(m) => lockedChange({ dsMode: m })}
                         c={c}
                       />
                       <Text style={{ fontSize: 12, color: c.muted }}>
@@ -697,6 +752,43 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                 )}
               </>
             )}
+
+            {/* ── UNIVERSAL card (both modes, every model — LOCKING ROUND
+                2026-09-23, user spec): "Render Reasoning Contents". Off =
+                reasoning content is stripped from the DATA the renderer
+                receives (thinking panels, subagent-chain reasoning steps,
+                legacy <details type="reasoning"> tokens —
+                lib/blocks.ts stripReasoningFromMessage). Pure render-side:
+                the request contract (enable_thinking / reasoning_effort /
+                agent flags) is untouched, and the toggle reconfigures at
+                ANY time — even mid-chat, even mid-stream. */}
+
+            <Surface
+              style={{
+                overflow: 'hidden',
+                marginTop: 4,
+                marginBottom: 12,
+                borderWidth: HAIRLINE,
+                borderColor: c.border,
+              }}
+            >
+              <ToggleRow
+                label="Render Reasoning Contents"
+                description={
+                  config.renderReasoning
+                    ? 'Thinking text renders in collapsible panels and chains'
+                    : 'Reasoning stays out of the renderer — lighter rendering for heavy thinking'
+                }
+                c={c}
+                control={
+                  <Switch
+                    isSelected={config.renderReasoning}
+                    onSelectedChange={(v) => change({ renderReasoning: v })}
+                    animation={switchAnimation}
+                  />
+                }
+              />
+            </Surface>
           </ScrollView>
         </BottomSheetView>
       </BottomSheetModal>

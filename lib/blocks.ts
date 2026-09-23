@@ -826,6 +826,105 @@ function parseLegacySegmentsUncached(content: string): LegacySegment[] {
   return segments;
 }
 
+// ─── Render-side reasoning strip ("Render Reasoning Contents" toggle) ─────
+//
+// User spec (2026-09-23): reasoning content can be "a damn big thing which
+// takes so much render performance", so the config sheet gets a UNIVERSAL
+// (mode/model-independent) "Render Reasoning Contents" switch. When OFF the
+// reasoning content must NOT BE SENT TO THE RENDERER — removed from the DATA,
+// not hidden by the components ("I think removing reasoning content from the
+// data we are sending to render is better").
+//
+// Three channels carry reasoning into the renderer; ALL are stripped here,
+// BEFORE the message reaches any component:
+//   1. message.thinkingContent — the legacy standalone ThinkingPanel string
+//   2. message.content_blocks[].type === 'reasoning' — feeds BOTH the
+//      standalone ThoughtProcess panel AND the SubagentChain reasoning steps
+//      (chained reasoning: groupChainSegments keys off the block type, so
+//      the steps simply never exist once the block is gone; tool-only chains
+//      and delegate accordions keep rendering with their tool trace).
+//   3. <details type="reasoning|code_interpreter"> tokens embedded in the
+//      legacy content string (rehydrated messages without blocks).
+//
+// The STORE (messages/messagesRef in app/(chat)/index.tsx) keeps FULL
+// fidelity — persistence, request history and re-attach still see the
+// unstripped message. The strip is applied ONLY at the FlatList provider
+// (visibleMessages), so the render tree structurally cannot receive
+// reasoning data while the toggle is off.
+
+/** Remove `<details type="reasoning|code_interpreter">…</details>` spans from
+ *  a legacy content string, leaving everything else verbatim. Mirrors the
+ *  parseLegacySegmentsUncached token walk so EXACTLY the spans the renderer
+ *  would have turned into ThinkingPanels are excised; unrelated `<details>`
+ *  tags (collapsible sections etc.) and glm_block tokens pass through. */
+function stripLegacyReasoningTokens(content: string): string {
+  if (!content) return content;
+  let out = '';
+  let i = 0;
+  while (i < content.length) {
+    const detAt = content.indexOf('<details', i);
+    if (detAt === -1) {
+      out += content.slice(i);
+      break;
+    }
+    out += content.slice(i, detAt);
+    const openEnd = content.indexOf('>', detAt);
+    if (openEnd === -1) {
+      out += content.slice(detAt);
+      break;
+    }
+    const attrs = parseAttrs(content.slice(detAt, openEnd));
+    const isThinking = attrs.type === 'reasoning' || attrs.type === 'code_interpreter';
+    const closeAt = isThinking ? content.indexOf('</details>', openEnd) : -1;
+    if (!isThinking || closeAt === -1) {
+      // Unrelated or unterminated <details — the tag start passes through as
+      // markdown, exactly like the segment scanner's recovery path.
+      out += content.slice(detAt, detAt + 8);
+      i = detAt + 8;
+      continue;
+    }
+    i = closeAt + '</details>'.length;
+  }
+  return out;
+}
+
+function messageHasReasoning(m: Message): boolean {
+  if (typeof m.thinkingContent === 'string' && m.thinkingContent.length > 0) return true;
+  if (m.content_blocks?.some((b) => b.type === 'reasoning')) return true;
+  // Conservative pre-filter: includes('<details') — stripLegacy… then decides
+  // per-tag; non-thinking details tags survive verbatim.
+  return typeof m.content === 'string' && m.content.includes('<details');
+}
+
+/** Strip cache: keyed by the SOURCE message object (immutable in this
+ *  codebase — the single writer replaces, never mutates). The stripped
+ *  result does not depend on the toggle (it is always "fully stripped"), so
+ *  the cache is toggle-independent; the provider only READS it while the
+ *  toggle is off. Identity preservation: messages without reasoning return
+ *  the SAME object, and stripped results are stable per source, so the
+ *  bubble's `a.message === b.message` memo comparator is unaffected. */
+const REASONING_STRIP_CACHE = new WeakMap<Message, Message>();
+
+/** Data-level reasoning removal for the render provider (see block comment).
+ *  Pure; never mutates the input. */
+export function stripReasoningFromMessage(m: Message): Message {
+  if (!messageHasReasoning(m)) return m;
+  const hit = REASONING_STRIP_CACHE.get(m);
+  if (hit) return hit;
+  const next: Message = { ...m };
+  if (typeof next.thinkingContent === 'string' && next.thinkingContent.length > 0) {
+    next.thinkingContent = undefined;
+  }
+  if (next.content_blocks?.some((b) => b.type === 'reasoning')) {
+    next.content_blocks = next.content_blocks.filter((b) => b.type !== 'reasoning');
+  }
+  if (typeof next.content === 'string' && next.content.includes('<details')) {
+    next.content = stripLegacyReasoningTokens(next.content);
+  }
+  REASONING_STRIP_CACHE.set(m, next);
+  return next;
+}
+
 // ─── Live stream accumulator (port of the web's `jr` reducer) ────────────
 
 export interface BlockAccumulator {

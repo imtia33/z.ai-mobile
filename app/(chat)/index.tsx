@@ -57,7 +57,12 @@ import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
 import { notifyListScroll } from '@/lib/viewport-signal';
 import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, fetchChatSubagents, fetchRunningTasks, stopTask, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
-import { createBlockAccumulator, decorateWithSubagentRecords, type BlockAccumulator } from '@/lib/blocks';
+import {
+  createBlockAccumulator,
+  decorateWithSubagentRecords,
+  stripReasoningFromMessage,
+  type BlockAccumulator,
+} from '@/lib/blocks';
 import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
 // Task 29-c (open-freeze): warms the Shiki highlighter singleton on open —
 // the export existed for this purpose but had zero callers (dead until now).
@@ -339,14 +344,21 @@ export default function ChatScreen() {
   // The budget is moved by the single writer applyMessages IN THE SAME
   // COMMIT as every store write (it can never lag the store — the race
   // that produced the old "[chat] window backstop" warn).
+  // Round 44 (user spec — "Render Reasoning Contents"): the provider is
+  // also where the RENDER-REASONING GATE lives: while the universal toggle
+  // (config.renderReasoning) is OFF, every provider row is stripped of its
+  // reasoning content (lib/blocks.ts stripReasoningFromMessage) BEFORE any
+  // component sees it — the renderer never receives the data at all. The
+  // store above stays full-fidelity.
   const [windowCount, setWindowCount] = useState(0);
   const [chatLoading, setChatLoading] = useState(false);
   // Round 40 (user: "messages appear one after another like streaming —
   // render all then load"): a freshly swapped history mounts its rows in
-  // VirtualizedList BATCHES (initialNumToRender=6, then maxToRenderPerBatch
-  // every 50ms) — the pop-ins above the newest message read as live
-  // activity. The swapped list mounts BEHIND the loading skeleton instead:
-  // the skeleton lifts only when every row of the swap's visible window has
+  // VirtualizedList BATCHES (initialNumToRender=INITIAL_TAIL, then
+  // maxToRenderPerBatch every 50ms) — the pop-ins above the newest message
+  // read as live activity. The swapped list mounts BEHIND the loading
+  // skeleton instead: the skeleton lifts only when every row of the swap's
+  // visible window has
   // mounted (short chats), or the mounted content provably fills the
   // viewport (long chats — later batch rows land above the viewport, out of
   // sight), or a safety timeout fires. Task 31's virtualization knobs stay
@@ -723,7 +735,21 @@ export default function ChatScreen() {
    *  explicit transfer reaching the top can produce. No head-index
    *  arithmetic exists to go stale, and a shrink below the budget simply
    *  yields the whole remaining conversation (never blank rows — the old
-   *  RC3 clamp class is structurally gone). */
+   *  RC3 clamp class is structurally gone).
+   *
+   *  RENDER-REASONING GATE (2026-09-23, user spec "Render Reasoning
+   *  Contents"): while the toggle is OFF every provider row passes through
+   *  stripReasoningFromMessage (lib/blocks.ts) — a DATA-level strip, so the
+   *  reasoning text is never sent to the renderer at all (no ThinkingPanel,
+   *  no chain reasoning steps, no legacy <details> reasoning tokens), which
+   *  is the whole perf point: huge reasoning strings cost zero mount time.
+   *  The STORE keeps full fidelity (persistence / request history / re-attach
+   *  all read messagesRef, never this array). The strip is WeakMap-cached
+   *  per source message object and identity-preserving for reasoning-free
+   *  messages, so the bubble's `a.message === b.message` memo comparator and
+   *  the streaming flush re-render contract are unaffected; toggling simply
+   *  swaps the provider to the stripped (or original) row identities once. */
+  const renderReasoning = config.renderReasoning;
   const visibleMessages = useMemo(() => {
     const n = messages.length;
     let count = Math.min(windowCount, n);
@@ -735,8 +761,9 @@ export default function ChatScreen() {
       count = MESSAGE_WINDOW;
     }
     // slice() copies before reverse() — `messages` is never mutated.
-    return messages.slice(n - count).reverse();
-  }, [messages, windowCount, pagedToTop]);
+    const tail = messages.slice(n - count).reverse();
+    return renderReasoning ? tail : tail.map(stripReasoningFromMessage);
+  }, [messages, windowCount, pagedToTop, renderReasoning]);
 
   // Round 43-b canary: the double-gate contract is — the provider holds the
   // full conversation ONLY via the deliberate read-to-top latch (pagedToTop)
