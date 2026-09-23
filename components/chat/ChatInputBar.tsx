@@ -13,9 +13,10 @@
  *      min 32px / max 200-400px → RN multiline TextInput min 40 / max 112
  *      (~5 lines, mobile directive).
  *   4. Bottom action row (`justify-between pt-1`):
- *      LEFT  — attach (lucide:plus), model picker trigger, ChatModeToggle
+ *      LEFT  — attach (lucide:plus), model picker trigger, [ChatModeToggle
  *              (agent: bg-accent/15 + accent icon + accent/40 border; chat:
- *              bg-depth-3 + transparent border), sliders (lucide:sliders-
+ *              bg-depth-3 + transparent border) BEFORE a chat exists | SYNC
+ *              button once modeLocked (Round 45)], sliders (lucide:sliders-
  *              horizontal). EXACT left-cluster order preserved.
  *      RIGHT — ContextBudgetIndicator (DESCOPED: token counting is
  *              provider-side on z.ai — see review note) + send button.
@@ -96,6 +97,13 @@ interface Props {
   /** Once a chat has started the mode is locked (user directive, same rule
    * as modelLocked): the toggle renders disabled until a new chat. */
   modeLocked?: boolean;
+  // manual sync (Round 45, user spec 2026-09-23) — REPLACES the mode toggle
+  // in the left cluster once modeLocked (a chat exists). Sync is an
+  // append-only delta fetch: new rows append, a progressed tail row swaps
+  // in place; the list/window/scroll are never reset.
+  onSync?: () => void;
+  /** True while a sync round-trip is in flight (button shows a spinner). */
+  syncing?: boolean;
   // per-mode config (sliders sheet)
   config: ChatConfig;
   onConfigChange: (patch: Partial<ChatConfig>) => void;
@@ -150,6 +158,8 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
   isAgentMode = false,
   onToggleMode,
   modeLocked = false,
+  onSync,
+  syncing = false,
   config, onConfigChange,
   onAssetsPicked,
   attachments,
@@ -476,45 +486,89 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
               isAgentMode={isAgentMode}
             />
 
-            {/* ChatModeToggle port — agent-active vs chat-inactive visual states.
-             * modeLocked: a chat has started — mode cannot change (user
-             * directive); disabled + dimmed, same semantics as the model lock. */}
-            <Pressable
-              onPress={modeLocked ? undefined : onToggleMode}
-              disabled={modeLocked}
-              hitSlop={3}
-              accessibilityRole="switch"
-              accessibilityState={{ checked: isAgentMode, disabled: modeLocked }}
-              accessibilityLabel={
-                modeLocked
-                  ? 'Mode is locked for this chat — start a new chat to switch'
-                  : isAgentMode
-                    ? 'Agent mode enabled — switch to chat mode'
-                    : 'Chat mode enabled — switch to agent mode'
-              }
-              style={({ pressed }) => [
-                iconBtn(),
-                {
-                  backgroundColor: isAgentMode
-                    ? alpha.workbenchAccent[15] // bg-accent-500/15
-                    : pressed
-                      ? `${c.foreground}22` // item-backgroundActive
-                      : btnBg,
-                  borderWidth: isAgentMode ? 1 : 0,
-                  borderColor: isAgentMode ? alpha.workbenchAccent[40] : 'transparent',
-                  opacity: modeLocked ? 0.45 : 1,
-                },
-              ]}
-            >
-              {/* THE agent icon (fluent:agents-16-filled) — the SAME glyph
-                  the chat's subagent badges use (user directive: one agent
-                  identity across chat, composer and sidebar). */}
-              {isAgentMode ? (
-                <AgentIcon size={18} color={accentColor} />
-              ) : (
-                <Icon name="chat-processing-outline" size={18} color={mutedColor} />
-              )}
-            </Pressable>
+            {/* [ChatModeToggle | SYNC] slot (Round 45, user spec 2026-09-23):
+             * BEFORE a chat exists this is the agent/chat mode toggle; once
+             * modeLocked (a chat exists) it becomes the manual SYNC button —
+             * the mode is locked anyway, the slot serves sync instead.
+             *
+             * USER DIRECTIVE (2026-09-23): the sync button is DISABLED the
+             * whole time the app is streaming — while a stream is live the
+             * app itself is syncing (tokens land in memory as they arrive),
+             * so there is nothing for a manual sync to fetch. Dimmed + inert
+             * (same lock visual language as the model lock), NO tap feedback
+             * — the disabled state IS the answer. Spinner while a sync
+             * round-trip is in flight. */}
+            {modeLocked ? (
+              <Pressable
+                onPress={onSync}
+                disabled={!onSync || syncing || isStreaming}
+                hitSlop={3}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  isStreaming
+                    ? 'Sync unavailable — the app is streaming live content'
+                    : syncing
+                      ? 'Syncing chat for new messages'
+                      : 'Sync chat for new messages'
+                }
+                accessibilityState={{ disabled: !onSync || syncing || isStreaming }}
+                style={({ pressed }) => [
+                  iconBtn(),
+                  {
+                    backgroundColor: pressed ? `${c.foreground}22` : btnBg,
+                    // Dim ONLY for the streaming-disabled state — an
+                    // in-flight sync keeps full-opacity so its spinner
+                    // stays the visual focus.
+                    opacity: isStreaming && !syncing ? 0.45 : 1,
+                  },
+                ]}
+              >
+                {syncing ? (
+                  <ActivityIndicator size="small" color={accentColor} />
+                ) : (
+                  <Icon name="sync" size={18} color={mutedColor} />
+                )}
+              </Pressable>
+            ) : (
+              /* ChatModeToggle port — agent-active vs chat-inactive visual
+               * states. Unlocked (no chat yet): the toggle switches modes. */
+              <Pressable
+                onPress={modeLocked ? undefined : onToggleMode}
+                disabled={modeLocked}
+                hitSlop={3}
+                accessibilityRole="switch"
+                accessibilityState={{ checked: isAgentMode, disabled: modeLocked }}
+                accessibilityLabel={
+                  modeLocked
+                    ? 'Mode is locked for this chat — start a new chat to switch'
+                    : isAgentMode
+                      ? 'Agent mode enabled — switch to chat mode'
+                      : 'Chat mode enabled — switch to agent mode'
+                }
+                style={({ pressed }) => [
+                  iconBtn(),
+                  {
+                    backgroundColor: isAgentMode
+                      ? alpha.workbenchAccent[15] // bg-accent-500/15
+                      : pressed
+                        ? `${c.foreground}22` // item-backgroundActive
+                        : btnBg,
+                    borderWidth: isAgentMode ? 1 : 0,
+                    borderColor: isAgentMode ? alpha.workbenchAccent[40] : 'transparent',
+                    opacity: modeLocked ? 0.45 : 1,
+                  },
+                ]}
+              >
+                {/* THE agent icon (fluent:agents-16-filled) — the SAME glyph
+                    the chat's subagent badges use (user directive: one agent
+                    identity across chat, composer and sidebar). */}
+                {isAgentMode ? (
+                  <AgentIcon size={18} color={accentColor} />
+                ) : (
+                  <Icon name="chat-processing-outline" size={18} color={mutedColor} />
+                )}
+              </Pressable>
+            )}
 
             {/* Sliders (lucide:sliders-horizontal) → ConfigSheet. ALWAYS
                 presents (LOCKING ROUND 2026-09-23): the sheet keeps live,

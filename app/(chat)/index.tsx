@@ -64,6 +64,9 @@ import {
   type BlockAccumulator,
 } from '@/lib/blocks';
 import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
+// Round 45 (user spec): the universal Render-Reasoning-Contents toggle
+// persists across chats and launches (global render-side preference).
+import { loadRenderReasoning, saveRenderReasoning } from '@/lib/render-prefs';
 // Task 29-c (open-freeze): warms the Shiki highlighter singleton on open —
 // the export existed for this purpose but had zero callers (dead until now).
 import { preloadHighlighter } from '@/lib/highlight';
@@ -944,6 +947,23 @@ export default function ChatScreen() {
 
   const patchConfig = useCallback((patch: Partial<ChatConfig>) => {
     setConfig(prev => ({ ...prev, ...patch }));
+    // Round 45: the Render-Reasoning-Contents toggle persists (user: "should
+    // persist in local storage so that we can go to a new chat and use that
+    // config again"). Best-effort save — a storage failure never breaks the
+    // toggle. The hydration load below writes setConfig DIRECTLY (never
+    // through here) so loading never writes back.
+    if (typeof patch.renderReasoning === 'boolean') {
+      void saveRenderReasoning(patch.renderReasoning);
+    }
+  }, []);
+
+  // Hydrate the persisted render preference once on mount (null = never
+  // set → keep the DEFAULT_CONFIG value). Runs in the promise continuation,
+  // never synchronously in the effect body (react-hooks/set-state-in-effect).
+  useEffect(() => {
+    void loadRenderReasoning().then(v => {
+      if (v !== null) setConfig(prev => (prev.renderReasoning === v ? prev : { ...prev, renderReasoning: v }));
+    });
   }, []);
 
   // ── Mid-stream detach (streaming must never block navigation) ─────────────
@@ -1604,6 +1624,234 @@ export default function ChatScreen() {
       showErrorToast(e, 'Could not open chat');
     }
   }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream, armListReveal, probeRunningTasks, setPagedToTopSync]);
+
+  // ── Manual SYNC (Round 45, user spec 2026-09-23) ─────────────────────────
+  // When a chat exists the composer's agent/chat toggle is REPLACED by a
+  // sync button (ChatInputBar). Sync is NOT a reload: it never clears the
+  // list, never resets the window/budget, never arms the reveal mask and
+  // never touches the scroll position. It renders ONLY the "New" content
+  // that is not already in app memory — the already-rendered rows are never
+  // paid for again:
+  //   1. GET /chats/{id} → the id-stub map (same source as open) + v1
+  //      inline records.
+  //   2. Batch-fetch full content ONLY for the ids we do NOT have (plus the
+  //      local tail — its server record may have progressed while we were
+  //      away: done flip / grown content on a turn that finished unobserved).
+  //   3. Leaf-pick (max timestamp, ties prefer assistant — the SAME rule as
+  //      open) → parent-walk from the newest leaf, STOPPING at the first id
+  //      already in local memory (inclusive — that row is the refresh
+  //      candidate) → the server-side NEW suffix, oldest→newest.
+  //   4. APPEND-ONLY apply: new rows append (their provider rows mount
+  //      fresh); a progressed tail row is REPLACED in place (ONE row
+  //      re-renders). applyMessages' budget rules handle the window
+  //      untouched — following → the tail slides to the new end (native MCP
+  //      anchor + the JS follow stick land the view on the new bottom);
+  //      browsing → the budget grows without yanking the reader.
+  //   5. If the (new) last assistant is an unfinished turn (done:false),
+  //      attach to the live server stream — the same guard set as open's
+  //      auto-attach — and run the server-truth running-task probe.
+  const [syncing, setSyncing] = useState(false);
+  const syncingRef = useRef(false);
+  const handleSyncChat = useCallback(async () => {
+    const id = chatIdRef.current;
+    if (!id || syncingRef.current) return; // no chat yet / already syncing
+    if (chatLoadingRef.current) return; // an open owns the screen right now
+    if (isStreamingRef.current || abortControllerRef.current !== null || quietCloseTimerRef.current !== null) {
+      // USER DIRECTIVE (2026-09-23): the sync button is DISABLED the whole
+      // time the app is streaming — the live listener (own turn, an attach
+      // stream, a pending quiet-close re-attach) IS the sync: memory is fed
+      // as tokens arrive and history cannot advance past the active turn,
+      // so there is nothing to fetch and no feedback is owed. This branch
+      // is defense-in-depth for edge states the `isStreaming` prop may not
+      // cover (attach mid-teardown); the button itself never fires here.
+      return;
+    }
+    syncingRef.current = true;
+    setSyncing(true);
+    // Interleave guards: an open that starts (or completes a chat swap)
+    // while this sync's network round-trips are in flight owns the screen —
+    // drop the sync silently instead of racing its writes. isStreamingRef
+    // covers the SEND race: handleSend appends its user row and flips the
+    // streaming ref in ONE synchronous block (before its first await), so a
+    // send that lands mid-sync is always visible here — without this guard
+    // the sync's older server rows would append AFTER the just-sent local
+    // row (wrong display order, persists until reopen). Dropped data is
+    // harmless: the next sync/open re-fetches it (and the send's own turn
+    // becomes the newest branch — leaf-pick semantics keep that consistent).
+    const seq = openSeqRef.current;
+    const stale = () =>
+      seq !== openSeqRef.current ||
+      chatIdRef.current !== id ||
+      chatLoadingRef.current ||
+      isStreamingRef.current;
+    try {
+      const chat = await fetchChat(id);
+      if (stale()) return;
+      const cd = chat.chat;
+      // Server map: v2 stubs (history.messages) + v1 inline records.
+      const map: Record<string, Message> = { ...(cd.history?.messages ?? {}) };
+      for (const m of cd.messages ?? []) map[m.id] = m;
+      const local = messagesRef.current;
+      const localIds = new Set(local.map(m => m.id));
+      const localTailId = local.length ? local[local.length - 1].id : null;
+      // Full content for exactly what we need: unknown ids + the local tail
+      // (refresh candidate). The store is the FULL conversation, so unknown
+      // ids are genuinely-new server rows — the want-list stays tiny.
+      const want: string[] = [];
+      for (const k of Object.keys(map)) {
+        if (!localIds.has(k) || k === localTailId) want.push(k);
+      }
+      let batchFailed = false;
+      if (want.length > 0) {
+        try {
+          const data = await fetchChatMessages(id, want);
+          if (stale()) return;
+          Object.assign(map, data);
+        } catch (e) {
+          batchFailed = true;
+          console.warn('[chat] sync message batch failed:', e);
+        }
+      }
+      if (batchFailed) throw new Error('message batch failed');
+      for (const k of Object.keys(map)) map[k] = normalizeServerMessage(map[k]);
+      if (Object.keys(map).length === 0) {
+        showToast({ variant: 'default', label: 'Chat is up to date' });
+        return;
+      }
+      // Leaf pick — the open rule (max timestamp, ties prefer assistant).
+      let leaf: string | null = null;
+      let leafTs = 0;
+      let leafRole = '';
+      for (const [mid, m] of Object.entries(map)) {
+        const t = typeof m.timestamp === 'number' ? m.timestamp : 0;
+        if (t > leafTs || (t > 0 && t === leafTs && m.role === 'assistant' && leafRole !== 'assistant')) {
+          leafTs = t;
+          leaf = mid;
+          leafRole = m.role;
+        }
+      }
+      // Parent-walk from the newest leaf, stopping at the FIRST id already
+      // in local memory (inclusive). Leaf itself local → suffix is just the
+      // refresh candidate; nothing new.
+      const suffix: Message[] = [];
+      let cur: string | null = leaf && map[leaf] ? leaf : null;
+      while (cur && map[cur]) {
+        const msg = map[cur];
+        suffix.push(msg);
+        if (cur !== leaf && localIds.has(cur)) break;
+        cur = typeof msg.parentId === 'string' ? msg.parentId : null;
+      }
+      suffix.reverse(); // oldest → newest
+      // Refresh candidates: local rows whose server record progressed. Only
+      // the tail can actually change server-side (historical rows are
+      // immutable) — a same-length in-place replace re-renders ONE row.
+      const replacements: Message[] = [];
+      for (const m of suffix) {
+        if (!localIds.has(m.id)) continue;
+        const localMsg = local.find(x => x.id === m.id);
+        if (!localMsg) continue;
+        const progressed =
+          m.done !== localMsg.done ||
+          (m.content ?? '') !== (localMsg.content ?? '') ||
+          (m.content_blocks?.length ?? 0) !== (localMsg.content_blocks?.length ?? 0) ||
+          (m.thinkingContent ?? '') !== (localMsg.thinkingContent ?? '');
+        if (progressed) replacements.push(m);
+      }
+      // New rows: suffix entries not in local memory. Stub-only rows (no
+      // content signal at all — the batch response omitted them) are
+      // skipped: appending an empty row is worse than leaving it for the
+      // next sync/open.
+      const contentful = (m: Message) =>
+        !!(m.content ?? '') || !!(m.content_blocks?.length) || !!(m.files?.length) || !!m.error;
+      let appended = suffix.filter(m => !localIds.has(m.id) && contentful(m));
+      // childrenIds chain links for the appended slice (mirror of open).
+      appended = appended.map((m, i) => ({
+        ...m,
+        childrenIds: m.childrenIds?.length ? m.childrenIds : (i < appended.length - 1 ? [appended[i + 1].id] : []),
+      }));
+      // Agent chats: rehydrate sub-agent transcripts onto the fetched rows
+      // (display enrichment only — failure is non-fatal, same as open).
+      if (
+        (chat.type === 'general_agent' || chat.type === 'intern') &&
+        (appended.length > 0 || replacements.length > 0)
+      ) {
+        try {
+          const subRecords = await fetchChatSubagents(id);
+          if (stale()) return;
+          decorateWithSubagentRecords([...appended, ...replacements], subRecords);
+        } catch (e) {
+          console.warn('[chat] sync subagents fetch failed (non-fatal):', e);
+        }
+      }
+      // APPEND-ONLY apply — the whole point: rows already on screen keep
+      // their object identities and NEVER re-mount.
+      if (appended.length > 0 || replacements.length > 0) {
+        applyMessages(prev => {
+          const rep = new Map(replacements.map(m => [m.id, m]));
+          const base = prev.map(m => rep.get(m.id) ?? m);
+          const have = new Set(base.map(m => m.id));
+          return [...base, ...appended.filter(m => !have.has(m.id))];
+        });
+      }
+      // Live-stream connect: an unfinished last assistant (after the apply)
+      // means a server turn is ongoing — attach with the open's guard set;
+      // turns that already failed an attach this session fall through to
+      // the server-truth probe, which re-arms them when the server says the
+      // chat is still running.
+      //
+      // Defense-in-depth gate: this block runs synchronously after the last
+      // stale() check, so no send can interleave HERE — but if a future edit
+      // adds an await between the apply and the attach, a live stream could
+      // own the tail by then. The gate keeps a double listener structurally
+      // impossible and the toast honest (a live send's stream is the show).
+      const addedN = appended.length;
+      const updatedN = replacements.length;
+      if (isStreamingRef.current) {
+        if (addedN > 0) {
+          showToast({ variant: 'success', label: `Synced ${addedN} new message${addedN === 1 ? '' : 's'}` });
+        }
+        return; // finally still resets the syncing flags
+      }
+      const mergedTail = [...messagesRef.current].reverse().find(m => m.role === 'assistant');
+      let attached = false;
+      const streamPending =
+        !!mergedTail &&
+        mergedTail.done === false &&
+        !mergedTail.error &&
+        !stoppedTurnIdsRef.current.has(mergedTail.id);
+      if (streamPending && !attachTriedRef.current.has(mergedTail!.id)) {
+        attached = true;
+        void attachLiveStream(mergedTail!.id);
+      }
+      void probeRunningTasks({ reattach: true });
+      // Feedback (toast-only — sync must never disturb the scroll).
+      if (streamPending) {
+        showToast({
+          variant: 'accent',
+          label: attached ? 'Connected to the ongoing stream' : 'Reconnecting to the ongoing stream',
+          description: addedN > 0
+            ? `Loaded ${addedN} new message${addedN === 1 ? '' : 's'}.`
+            : 'Live content will stream in.',
+        });
+      } else if (addedN > 0) {
+        showToast({
+          variant: 'success',
+          label: `Synced ${addedN} new message${addedN === 1 ? '' : 's'}`,
+          ...(updatedN > 0 ? { description: 'Updated the latest message.' } : {}),
+        });
+      } else if (updatedN > 0) {
+        showToast({ variant: 'success', label: 'Updated the latest message' });
+      } else {
+        showToast({ variant: 'default', label: 'Chat is up to date' });
+      }
+    } catch (e) {
+      console.warn('[chat] sync failed:', e);
+      showErrorToast(e, 'Could not sync chat');
+    } finally {
+      syncingRef.current = false;
+      setSyncing(false);
+    }
+  }, [applyMessages, attachLiveStream, probeRunningTasks]);
 
   // Amplify ProjectSidebar empty-chat guard: reset in place, never push a
   // second empty chat; no-op when the current chat is already empty.
@@ -3260,6 +3508,8 @@ export default function ChatScreen() {
           isAgentMode={isAgentMode}
           onToggleMode={handleToggleMode}
           modeLocked={chatStarted}
+          onSync={handleSyncChat}
+          syncing={syncing}
           config={config}
           onConfigChange={patchConfig}
           onAssetsPicked={handleAssetsPicked}
