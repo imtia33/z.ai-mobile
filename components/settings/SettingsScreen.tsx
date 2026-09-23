@@ -65,7 +65,7 @@ import {
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
-import { AuthBottomSheet, type AuthBottomSheetRef, type CapturedAccountProfile } from '@/components/AuthWebView';
+import { AuthBottomSheet, type AuthBottomSheetRef, type AuthSheetMode, type CapturedAccountProfile } from '@/components/AuthWebView';
 import { alpha, resolveScheme, theme, type ColorPalette } from '@/constants/tokens';
 import { listAccounts, removeAccount, saveAccount, type AccountProfile } from '@/lib/accounts';
 import type { AuthMethod, SessionUser } from '@/lib/api';
@@ -848,6 +848,9 @@ function AccountsPane({
   const [loading, setLoading] = useState(true);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  // AuthBottomSheet presentation mode — 'default' for same-account re-auth,
+  // 'add' / 'google-prep' for the Add-account dialog paths (AuthWebView docs).
+  const [authMode, setAuthMode] = useState<AuthSheetMode>('default');
   const removeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const authRef = useRef<AuthBottomSheetRef>(null);
 
@@ -994,6 +997,8 @@ function AccountsPane({
                 if (account.staleAt) {
                   // Dead token → re-auth via the z.ai sign-in sheet; the
                   // capture handler upserts (clearing staleness) + switches.
+                  // SAME-account re-auth: keep the web session (mode default).
+                  setAuthMode('default');
                   authRef.current?.present();
                   return;
                 }
@@ -1008,9 +1013,36 @@ function AccountsPane({
 
         <SettingsRow
           label="Add account"
-          description="Opens the z.ai sign-in sheet — the new account is saved on this device."
+          description="Asks whether Google sign-in is used — Google needs its account added to the built-in browser first."
           last
-          onPress={() => authRef.current?.present()}
+          onPress={() => {
+            // Add-account decision dialog (user directive): the built-in
+            // browser keeps its own Google cookie jar. When Google only sees
+            // ONE session, its OAuth auto-picks that account — so a Google
+            // sign-in must add the OTHER Google account to the jar first
+            // (google-prep). Email/password can go straight to /auth.
+            Alert.alert(
+              'Add account — signing in with Google?',
+              'The built-in browser keeps its own Google sessions. If it only has one, Google auto-picks it. For Google sign-in, add the other Google account to the browser first — the account chooser then lets you pick.',
+              [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                  text: 'No — email/password',
+                  onPress: () => {
+                    setAuthMode('add');
+                    authRef.current?.present();
+                  },
+                },
+                {
+                  text: 'Yes — with Google',
+                  onPress: () => {
+                    setAuthMode('google-prep');
+                    authRef.current?.present();
+                  },
+                },
+              ],
+            );
+          }}
           control={<Icon name="plus-circle-outline" size={22} color={t.primary} />}
           t={t}
         />
@@ -1026,6 +1058,7 @@ function AccountsPane({
 
       <AuthBottomSheet
         ref={authRef}
+        mode={authMode}
         onClose={() => {
           void reload();
         }}
@@ -1040,16 +1073,21 @@ function AccountsPane({
 interface SettingsScreenProps {
   /** Sheet mode: closes the sheet instead of router.back(). */
   onClose?: () => void;
+  /** Pre-selected pane (e.g. 'accounts' from the user menu's add/switch
+   * entries). Invalid ids fall back to 'profile'. */
+  initialTab?: TabId;
 }
 
-export function SettingsScreen({ onClose }: SettingsScreenProps) {
+export function SettingsScreen({ onClose, initialTab }: SettingsScreenProps) {
   const router = useRouter();
   const { user, authMethod, signOut, sessionEpoch, switchAccount } = useSession();
   // The theme context IS the effective scheme (Appearance override applied at
   // the root) — same source DrawerUserBar reads.
   const { isDark } = useAppTheme();
   const t = useMemo(() => makePalette(theme(isDark ? 'dark' : 'light')), [isDark]);
-  const [activeTab, setActiveTab] = useState<TabId>('profile');
+  const [activeTab, setActiveTab] = useState<TabId>(
+    initialTab && TABS.some((d) => d.id === initialTab) ? initialTab : 'profile',
+  );
   const { width } = useWindowDimensions();
   const isWide = width >= 768;
 

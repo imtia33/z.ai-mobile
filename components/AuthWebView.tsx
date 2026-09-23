@@ -1,6 +1,27 @@
 /**
  * AuthWebView — loads the REAL z.ai auth page in a WebView bottom sheet.
- * With debug logging so you can see exactly what's happening.
+ *
+ * MULTI-ACCOUNT MODES (user directive: Google sign-in needs a prep step):
+ *   mode='default'     → https://chat.z.ai/auth as-is (login screens, stale
+ *                        re-auth of the SAME account). No storage clearing.
+ *   mode='add'         → ADD-ACCOUNT: the WebView may still hold the PREVIOUS
+ *                        account's web session (cookies + localStorage), which
+ *                        would make /auth silently re-capture the active account
+ *                        instead of signing in a new one. Cleared on present.
+ *   mode='google-prep' → GOOGLE ADD-ACCOUNT: our DIY browser keeps its own
+ *                        Google cookie jar — when Google only sees ONE session,
+ *                        its OAuth auto-picks that account (no chooser). The
+ *                        sheet therefore starts at accounts.google.com/
+ *                        AddSession?continue=chat.z.ai/auth so the user signs
+ *                        the OTHER Google account into the jar FIRST, then the
+ *                        flow lands on /auth and the chooser picks between all
+ *                        sessions.
+ *
+ * ANTI AUTO-PICK (both modes): every main-frame navigation to Google's OAuth
+ * authorization endpoints (accounts.google.com/o/oauth2/*) is rewritten to
+ * carry prompt=select_account — Google's documented OIDC prompt value that
+ * forces the "Choose an account" page (with "Use another account") instead of
+ * silently continuing with the only available session.
  *
  * Per Rule 4.5: uses @expo/ui BottomSheet, never HeroUI.
  */
@@ -11,11 +32,57 @@ import {
     BottomSheetView,
     type BottomSheetMethods,
 } from '@expo/ui/community/bottom-sheet';
-import { forwardRef, useCallback, useImperativeHandle, useRef } from 'react';
+import { forwardRef, useCallback, useImperativeHandle, useRef, useState } from 'react';
 import { ActivityIndicator, Text, useColorScheme, View } from 'react-native';
 import { WebView, type WebViewNavigation } from 'react-native-webview';
 
 const AUTH_URL = 'https://chat.z.ai/auth';
+
+/** Google's add-session flow: sign in ANOTHER Google account WITHOUT dropping
+ * the sessions already in the jar, then continue back into the z.ai auth page
+ * (whose OAuth hops get the chooser forced by forceSelectAccount below). */
+const GOOGLE_ADD_SESSION_URL =
+  'https://accounts.google.com/AddSession?continue=' + encodeURIComponent(AUTH_URL);
+
+export type AuthSheetMode = 'default' | 'add' | 'google-prep';
+
+function initialUrlFor(mode: AuthSheetMode): string {
+  return mode === 'google-prep' ? GOOGLE_ADD_SESSION_URL : AUTH_URL;
+}
+
+/**
+ * Rewrite a Google OAuth authorization URL to force the account chooser.
+ * Returns null when the URL is NOT a Google OAuth authorization request, or
+ * when it already carries prompt=select_account (loop guard — the rewritten
+ * request must pass through untouched).
+ */
+export function forceSelectAccount(url: string): string | null {
+  try {
+    const u = new URL(url);
+    if (u.hostname !== 'accounts.google.com') return null;
+    // /o/oauth2/auth and /o/oauth2/v2/auth — the main-frame authorization
+    // endpoints z.ai's "Continue with Google" redirects through. The chooser
+    // (AccountChooser) and account management pages are left untouched.
+    if (!u.pathname.startsWith('/o/oauth2/')) return null;
+    const prev = (u.searchParams.get('prompt') ?? '').trim();
+    if (prev.split(/[\s+]+/).includes('select_account')) return null;
+    u.searchParams.set('prompt', prev ? `${prev} select_account` : 'select_account');
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** document-start stale-token removal for add-account modes — origin-scoped
+ * to chat.z.ai so Google pages are untouched. Without this, a /auth load with
+ * the PREVIOUS account's localStorage token bounces straight back to that
+ * account and the sheet "captures" it instead of the new one. The NEW token
+ * written during the OAuth callback lands AFTER document start, and the
+ * native #token= URL interceptor catches it regardless. */
+const CLEAR_STALE_TOKEN_JS = `
+  try { if (location.hostname === 'chat.z.ai') localStorage.removeItem('token'); } catch (e) {}
+  true;
+`;
 
 // RN-side redaction (review 4-a A2): OAuth-callback URLs carry #token=<JWT>;
 // logging them raw put the credential into OS/Metro logs.
@@ -42,6 +109,12 @@ export const AuthBottomSheet = forwardRef<
   AuthBottomSheetRef,
   {
     onClose: (success: boolean) => void;
+    /** Presentation mode (see the MULTI-ACCOUNT MODES doc above):
+     * 'default' = plain sign-in; 'add' = clean add-account (stale z.ai
+     * web-session token scrubbed at document start); 'google-prep' = starts
+     * at Google's AddSession page so the OTHER Google account enters the
+     * jar before the z.ai OAuth hop (whose chooser we force). */
+    mode?: AuthSheetMode;
     /** 39-2: OPTIONAL multi-account hook — fired after a successful
      * long-lived-token exchange with the account profile + token. When
      * absent (login.tsx / signup.tsx), behavior is byte-identical to the
@@ -51,14 +124,29 @@ export const AuthBottomSheet = forwardRef<
       token: string,
     ) => void;
   }
->(({ onClose, onAccountCaptured }, ref) => {
+>(({ onClose, onAccountCaptured, mode = 'default' }, ref) => {
   const sheetRef = useRef<BottomSheetMethods>(null);
   const scheme = resolveScheme(useColorScheme());
   const c = theme(scheme);
   const hasClosed = useRef(false);
+  // Mode-driven source: google-prep starts at Google's AddSession page, the
+  // others at /auth. Reset on every present() so a sheet re-open never
+  // resumes the previous presentation's token URL.
+  const [src, setSrc] = useState(() => initialUrlFor(mode));
 
   useImperativeHandle(ref, () => ({
-    present: () => { debugLog('present() called'); hasClosed.current = false; sheetRef.current?.present(); },
+    present: () => {
+      debugLog('present() called (mode=' + mode + ')');
+      hasClosed.current = false;
+      // NOTE: no cookie/storage statics — react-native-webview 13.x removed
+      // them, and the real breakage vector is client-side anyway: the z.ai
+      // web app gates /auth on its localStorage token, which
+      // CLEAR_STALE_TOKEN_JS (injected before content loads in add modes)
+      // scrubs. Google cookies are intentionally KEPT — the chooser must
+      // list every Google session already in the jar.
+      setSrc(initialUrlFor(mode));
+      sheetRef.current?.present();
+    },
     close: () => { debugLog('close() called'); sheetRef.current?.close(); },
     dismiss: () => sheetRef.current?.dismiss(),
     expand: () => sheetRef.current?.expand(),
@@ -66,7 +154,7 @@ export const AuthBottomSheet = forwardRef<
     snapToIndex: (i: number) => sheetRef.current?.snapToIndex(i),
     snapToPosition: (p: string | number) => sheetRef.current?.snapToPosition(p),
     forceClose: () => sheetRef.current?.forceClose(),
-  }));
+  }), [mode]);
 
   // JS injected into the WebView — intercepts the token + sends debug logs
   const INJECTED_JS = `
@@ -268,6 +356,18 @@ export const AuthBottomSheet = forwardRef<
     (e: WebViewNavigation) => {
       debugLog('Navigation: ' + redactUrl(e.url));
 
+      // ANTI AUTO-PICK: Google silently continues with the ONLY signed-in
+      // Google account in this WebView's jar when the OAuth request carries
+      // no prompt. Force the chooser (it also offers "Use another account")
+      // on every Google OAuth hop — the rewritten URL is re-entered with
+      // select_account already present, so this cannot loop.
+      const rewritten = forceSelectAccount(e.url);
+      if (rewritten) {
+        debugLog('Forcing Google account chooser: ' + redactUrl(rewritten));
+        setSrc(rewritten);
+        return false;
+      }
+
       // NATIVE token extraction — don't wait for injected JS
       // If the URL has #token=<jwt>, extract it right here
       const tokenMatch = e.url.match(/[#&]token=([^&]+)/);
@@ -335,23 +435,32 @@ export const AuthBottomSheet = forwardRef<
       backgroundStyle={{ backgroundColor: c.overlay }}
     >
       <BottomSheetView style={{ flex: 1 }}>
-        {/* Header */}
+        {/* Header — copy follows the sheet mode (add-account prep guidance) */}
         <View style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 8 }}>
           <Text style={{ color: c.foreground, fontSize: 16, fontWeight: '700' }}>
-            Sign in to Zai
+            {mode === 'google-prep'
+              ? 'Add your Google account first'
+              : mode === 'add'
+                ? 'Add a z.ai account'
+                : 'Sign in to Zai'}
           </Text>
           <Text style={{ color: c.muted, fontSize: 12, marginTop: 2 }}>
-            Swipe down to cancel
+            {mode === 'google-prep'
+              ? 'Sign in with the OTHER Google account, then pick it on the chooser — swipe down to cancel'
+              : 'Swipe down to cancel'}
           </Text>
         </View>
 
         {/* The real z.ai auth page */}
         <View style={{ flex: 1, backgroundColor: c.background }}>
           <WebView
-            source={{ uri: AUTH_URL }}
+            source={{ uri: src }}
             onMessage={handleMessage}
             onShouldStartLoadWithRequest={handleNavigation}
             injectedJavaScript={INJECTED_JS}
+            injectedJavaScriptBeforeContentLoaded={
+              mode !== 'default' ? CLEAR_STALE_TOKEN_JS : undefined
+            }
             style={{ flex: 1, backgroundColor: c.background }}
             javaScriptEnabled
             domStorageEnabled

@@ -3239,6 +3239,10 @@ export default function ChatScreen() {
           historyDrawerRef.current?.close();
           router.push('/(chat)/settings');
         }}
+        onOpenAccounts={() => {
+          historyDrawerRef.current?.close();
+          router.push('/(chat)/settings?tab=accounts');
+        }}
       />
 
       {/* Settings — REAL screen (user directive): lives at app/(chat)/settings.tsx

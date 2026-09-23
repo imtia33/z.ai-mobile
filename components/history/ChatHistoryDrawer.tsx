@@ -177,6 +177,9 @@ interface ChatHistoryDrawerProps {
    * closes the drawer first, then pushes the route (round 11: settings is
    * a REAL screen, not a sheet; the user bar lives in this footer). */
   onOpenSettings?: () => void;
+  /** Deep-link to Settings › Accounts — the user menu's "Add account" and
+   *  stale-account rows route here (Google-prep dialog + re-auth live there). */
+  onOpenAccounts?: () => void;
 }
 
 /** Minimal row shape — both ChatSummary (L1) and Chat (L2) satisfy it. */
@@ -198,7 +201,7 @@ function computePanelWidth(windowWidth: number): number {
 const SCRIM_50 = generateAlphaPalette(primitives.gray[950])[50];
 
 export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDrawerProps>(
-  ({ onOpenChat, onNewChat, activeChatId, mode: modeProp, onModeChange, modeLocked, onOpenSettings }, ref) => {
+  ({ onOpenChat, onNewChat, activeChatId, mode: modeProp, onModeChange, modeLocked, onOpenSettings, onOpenAccounts }, ref) => {
     const colorScheme = useColorScheme();
     const scheme = resolveScheme(colorScheme);
     const c = theme(scheme);
@@ -808,7 +811,11 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                   avatar + name trigger → in-tree popup with Settings /
                   Sign out (in-tree because heroui portals render at the app
                   ROOT, below this drawer's RN Modal on Android). */}
-              <DrawerUserBar onOpenSettings={onOpenSettings ?? (() => {})} />
+              <DrawerUserBar
+                onOpenSettings={onOpenSettings ?? (() => {})}
+                onOpenAccounts={onOpenAccounts}
+                onCloseDrawer={() => requestClose()}
+              />
             </View>
           </Animated.View>
         </View>
