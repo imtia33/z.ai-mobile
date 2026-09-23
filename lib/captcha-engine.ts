@@ -303,6 +303,16 @@ function scheduleBackgroundMint(delayMs: number) {
   setTimeout(() => {
     if (pending || pendingPromise || challengeMode || modalActive) return;
     if (!engineWanted) return; // idle-down — no pre-warm boot
+    // OVER-MINT GUARD (live forensics): one send used to chain TWO refills —
+    // the post-delivery 250ms refill PLUS the 600ms boot-prewarm (the boot
+    // prewarm is skipped when a send's pending already exists, so the
+    // latch armed at the mint's own getInstance captcha_ready instead) —
+    // and each refill minted a SINGLE-USE token that was either overwritten
+    // by the next mint or left to go stale past FRESH_TOKEN_MAX_AGE. Real
+    // Aliyun round-trips for tokens nobody consumes (LimitFlow risk). A
+    // staged fresh token means the next send is ALREADY instant — minting
+    // another only burns it.
+    if (cachedToken) return;
     if (engineReady) kickPage();
   }, delayMs);
 }

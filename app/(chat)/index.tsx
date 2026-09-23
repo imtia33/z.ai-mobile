@@ -54,6 +54,7 @@ import {
 import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/history/ChatHistoryDrawer';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
+import { notifyListScroll } from '@/lib/viewport-signal';
 import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, fetchChatSubagents, fetchRunningTasks, stopTask, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
 import { createBlockAccumulator, decorateWithSubagentRecords, type BlockAccumulator } from '@/lib/blocks';
 import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
@@ -447,6 +448,11 @@ export default function ChatScreen() {
   const lastUserScrollAtRef = useRef(0);
   const [pagedToTop, setPagedToTop] = useState(false);
   const handleListScroll = useCallback((e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    // Viewport-gate signal for rich-content WebView spawn (lib/viewport-signal):
+    // gated blocks self-measure on these ticks and spawn only when scrolled
+    // near the viewport — opening an old chat must not WebView its off-screen
+    // rows (user directive). O(subscribers), no state, never throws.
+    notifyListScroll();
     const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
     const distanceFromBottom = Math.max(
       0,
@@ -3241,11 +3247,12 @@ export default function ChatScreen() {
       {/* Settings — REAL screen (user directive): lives at app/(chat)/settings.tsx
           (pushed from the header user popup's Settings item); no sheet here. */}
 
-      {/* Hidden BN()-parity captcha engine (R1 §19.17): a permanent
-          off-screen WebView running the real chat.z.ai page + Aliyun SDK —
-          mints tokens on demand before each send so the challenge UI mostly
-          never shows. When a REAL challenge renders inside it
-          (challenge_visible) it flips to fullscreen for in-place solving. */}
+      {/* BN()-parity captcha engine (R1 §19.17), LAZY edition: renders NOTHING
+          while idle — the WebView mounts only when a token mint actually needs
+          it (ensureEngineActive from the send/park paths) and tears back down
+          after the idle window. Opening/browsing chats never boots it. When a
+          REAL challenge renders inside it (challenge_visible) it flips to
+          fullscreen for in-place solving. */}
       <CaptchaEngineView
         fullscreen={captchaFullscreen}
         onChallengeVisible={handleChallengeVisible}

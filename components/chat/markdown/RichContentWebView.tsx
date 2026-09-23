@@ -27,20 +27,35 @@
  * — completed messages never re-mount their WebViews. The Chart.js grid ink
  * is derived in-component from theme(scheme) (correlates 1:1 with isDark).
  *
- * Mount deferral (render-performance round): a WebView cold-start is the
- * most expensive thing a row can mount (native view spawn + CDN scripts).
- * During a history swap-burst or fast scroll dozens of rows mount at once
- * and their WebViews would saturate scheduling ahead of actual row paints,
- * so the web page spawns only AFTER interactions settle (InteractionManager
- * — the same idiom as CodeBlock's deferred highlighting); the placeholder
- * + spinner hold the layout until then.
+ * Mount deferral + VIEWPORT GATE (perf round; user directive: "the webview
+ * opens in bg only when we need the captcha token, not every time open"):
+ * a WebView cold-start is the most expensive thing a row can mount (native
+ * view spawn + CDN scripts + a full browser context). Opening a math-heavy
+ * old chat used to spawn one WebView per rich block for EVERY row in the
+ * message window — including rows several screens off-screen. Two-stage
+ * gate now: (1) interactions settle (InteractionManager — never during the
+ * history swap-burst), (2) the block measures itself against the window
+ * (lib/viewport-signal scroll ticks) and spawns ONLY once its layout
+ * position is within the spawn margin of the viewport. The placeholder +
+ * spinner already hold the layout while unspawned, so a late spawn is
+ * layout-neutral; once spawned it stays spawned (the message window
+ * unmounts the whole row when it leaves MESSAGE_WINDOW, so spawned
+ * WebViews stay bounded).
  */
-import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { InteractionManager, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Dimensions,
+  InteractionManager,
+  StyleSheet,
+  Text,
+  View,
+  useColorScheme,
+} from 'react-native';
 import { Spinner } from 'heroui-native';
 import { WebView } from 'react-native-webview';
 
 import { theme, resolveScheme, fonts } from '@/constants/tokens';
+import { subscribeViewportSignal } from '@/lib/viewport-signal';
 
 
 export type RichContentKind = 'math' | 'math-inline' | 'mermaid' | 'chart';
@@ -238,19 +253,55 @@ function RichContentWebViewImpl({
   const [height, setHeight] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
 
-  // Deferred spawn: the WebView element mounts only after interactions
-  // settle (see header note). setState runs in the interaction task —
-  // never synchronously in the effect body (compiler constraint).
+  // Deferred + viewport-gated spawn: the WebView element mounts only after
+  // interactions settle AND the block is near the viewport (see header note).
+  // setState runs in async native callbacks — never synchronously in the
+  // effect body (compiler constraint).
   const [webReady, setWebReady] = useState(false);
+  const blockRef = useRef<View>(null);
   useEffect(() => {
     let cancelled = false;
+    let unsubscribe: (() => void) | null = null;
+    let lastMeasureAt = 0;
+    let spawned = false;
+
+    const isNearViewport = (x: number, y: number, w: number, h: number): boolean => {
+      // A not-yet-laid-out (or detached) frame reports a zero rect — treat it
+      // as "unknown", not "visible", and retry on the next scroll tick.
+      if (w === 0 && h === 0) return false;
+      const winH = Dimensions.get('window').height;
+      const margin = winH * 0.75; // pre-spawn ~3/4 screen early for scroll-in smoothness
+      return y + h >= -margin && y <= winH + margin;
+    };
+
+    const measureAndSpawn = () => {
+      if (cancelled || spawned) return;
+      const now = Date.now();
+      if (now - lastMeasureAt < 120) return; // per-instance measure throttle
+      lastMeasureAt = now;
+      blockRef.current?.measureInWindow((x, y, w, h) => {
+        if (cancelled || spawned) return;
+        if (!isNearViewport(x, y, w, h)) return;
+        spawned = true;
+        unsubscribe?.();
+        unsubscribe = null;
+        setWebReady(true);
+      });
+    };
+
     const handle = InteractionManager.runAfterInteractions(() => {
-      if (!cancelled) setWebReady(true);
+      if (cancelled) return;
+      measureAndSpawn();
+      if (!cancelled && !spawned) {
+        unsubscribe = subscribeViewportSignal(measureAndSpawn);
+      }
     });
     return () => {
       cancelled = true;
       handle.cancel();
+      unsubscribe?.();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Adjust-state-during-render (React's documented prop→state reset, compiler
@@ -305,7 +356,7 @@ function RichContentWebViewImpl({
   }
 
   return (
-    <View style={[styles.container, { height: height ?? PLACEHOLDER_HEIGHT[kind] }]}>
+    <View ref={blockRef} style={[styles.container, { height: height ?? PLACEHOLDER_HEIGHT[kind] }]}>
       {/* Deferred (webReady) + hidden (opacity 0) until the first height
           message lands so partial content never flashes behind the spinner. */}
       {webReady && (
