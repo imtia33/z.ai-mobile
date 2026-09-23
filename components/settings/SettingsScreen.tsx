@@ -331,7 +331,7 @@ function ProfilePane({
   const perms = user.permissions;
   const workspaceAccess = perms.workspace.models || perms.workspace.knowledge || perms.workspace.prompts || perms.workspace.tools;
   const publishing = perms.sharing.public_models || perms.sharing.public_knowledge || perms.sharing.public_prompts || perms.sharing.public_tools;
-  const methodLabel = authMethod === 'api_key' ? 'API key (api.z.ai)' : authMethod === 'guest' ? 'Guest (auto-minted)' : 'z.ai account';
+  const methodLabel = authMethod === 'guest' ? 'Guest (auto-minted)' : 'z.ai account';
 
   return (
     <>
@@ -439,7 +439,7 @@ function AppearancePane({ t }: { t: Palette }) {
 
 // ─── Models pane (GET /api/models, R4 — read-only) ───────────────────────────
 
-function ModelsPane({ t, isApiKey }: { t: Palette; isApiKey: boolean }) {
+function ModelsPane({ t }: { t: Palette }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [models, setModels] = useState<Model[]>([]);
@@ -467,16 +467,6 @@ function ModelsPane({ t, isApiKey }: { t: Palette; isApiKey: boolean }) {
 
   return (
     <>
-      {isApiKey ? (
-        <SectionCard title="API-key mode" icon="key-variant" t={t}>
-          <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
-            You are signed in with a developer API key (api.z.ai). The chat-platform model list below
-            requires a z.ai session JWT (a guest token is enough). The key-mode catalog is an open
-            charter item (review 4-g S9) — not yet verified in R1–R12.
-          </Text>
-        </SectionCard>
-      ) : null}
-
       <SectionCard title={`Model catalog${models.length ? ` — ${models.length}` : ''}`} icon="cube-outline" t={t}>
         {loading ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8 }}>
@@ -1054,7 +1044,7 @@ interface SettingsScreenProps {
 
 export function SettingsScreen({ onClose }: SettingsScreenProps) {
   const router = useRouter();
-  const { user, authMethod, isApiKey, signOut, sessionEpoch, switchAccount } = useSession();
+  const { user, authMethod, signOut, sessionEpoch, switchAccount } = useSession();
   // The theme context IS the effective scheme (Appearance override applied at
   // the root) — same source DrawerUserBar reads.
   const { isDark } = useAppTheme();
@@ -1075,7 +1065,7 @@ export function SettingsScreen({ onClose }: SettingsScreenProps) {
       case 'appearance':
         return <AppearancePane t={t} />;
       case 'models':
-        return <ModelsPane t={t} isApiKey={isApiKey} />;
+        return <ModelsPane t={t} />;
       case 'workspace':
         return <WorkspacePane t={t} />;
       case 'data':

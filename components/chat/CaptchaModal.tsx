@@ -1,5 +1,13 @@
 /**
- * CaptchaModal v3 — Aliyun CAPTCHA challenge, run on the REAL chat.z.ai page.
+ * CaptchaModal v4 — Aliyun CAPTCHA challenge on the MINIMAL engine page.
+ *
+ * v4 (perf round): the WebView no longer loads the real chat.z.ai SPA —
+ * it renders the ~200-byte MINIMAL_CAPTCHA_HTML local document with baseUrl
+ * https://chat.z.ai. Origin parity is preserved (session cookie injection,
+ * cookie harvest, localStorage, the SDK's chat scene id), but the site's
+ * React app/markdown rendering never runs (the double web-render memory
+ * hog). The SDK builds its own popup DOM on the empty body; the branded
+ * overlay below covers the (always blank underneath) page anyway.
  *
  * v3 (session parity + visible-state UX):
  *   - The WebView mounts only after the app JWT resolves, and injects it as
@@ -9,12 +17,11 @@
  *     mint/send session mismatch: the web always solves and sends in one
  *     browser. Page cookies are additionally harvested (document.cookie →
  *     lib/cookie-jar.ts) so the native retry carries the same WAF context.
- *   - Blank-page fix: the site shell is hidden (by design) and a TRACELESS
- *     mint shows no SDK popup, so the modal looked like an empty white page.
- *     A branded overlay now covers the WebView ("Security verification…")
- *     until either the mint succeeds (modal auto-closes) or a REAL slider
- *     challenge appears (popup_state.popupVisible → overlay drops to reveal
- *     the SDK's own puzzle).
+ *   - Blank-page fix: a TRACELESS mint shows no SDK popup, so the modal
+ *     looked like an empty white page. A branded overlay now covers the
+ *     WebView ("Security verification…") until either the mint succeeds
+ *     (modal auto-closes) or a REAL slider challenge appears
+ *     (popup_state.popupVisible → overlay drops to reveal the SDK's puzzle).
  *
  * v2 diagnostics preserved: full console/error/network bridge (installed
  * before content loads), 25s captcha_ready watchdog with ≤2 parent-owned
@@ -26,7 +33,7 @@ import React, { useCallback, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Platform, Pressable, Text, View, useColorScheme } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { WebViewMessageEvent } from 'react-native-webview';
-import { CAPTCHA_USER_AGENT, buildBootstrapJS, buildBridgeJS } from '@/lib/captcha-web';
+import { CAPTCHA_USER_AGENT, MINIMAL_CAPTCHA_HTML, buildBootstrapJS, buildBridgeJS } from '@/lib/captcha-web';
 import { useCaptchaSessionToken } from '@/lib/captcha-session';
 import { notePageCookies } from '@/lib/cookie-jar';
 import { theme, resolveScheme, alpha, generateAlphaPalette, primitives } from '@/constants/tokens';
@@ -164,7 +171,8 @@ const CaptchaSession = React.memo(function CaptchaSession({
 
   return (
     <WebView
-      source={{ uri: 'https://chat.z.ai/' }}
+      // Minimal local page + chat.z.ai baseUrl — origin parity, no site SPA.
+      source={{ html: MINIMAL_CAPTCHA_HTML, baseUrl: 'https://chat.z.ai' }}
       originWhitelist={['*']}
       javaScriptEnabled
       domStorageEnabled

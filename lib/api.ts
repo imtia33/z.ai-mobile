@@ -1,11 +1,13 @@
 /**
- * Z.ai API client — supports 3 auth methods:
+ * Z.ai API client — auth methods:
  * 1. Guest mode (GET /api/v1/auths/ with no token → guest JWT, no captcha)
- * 2. API key (user's z.ai developer API key → direct LLM access, no captcha)
- * 3. Email/password (POST /api/v1/auths/signin → requires Aliyun captcha)
+ * 2. Email/password (POST /api/v1/auths/signin → requires Aliyun captcha)
+ *
+ * (API-key mode — api.z.ai developer keys — was REMOVED: streaming was never
+ * wired for it and it bypassed the captcha/session parity the platform
+ * expects. Stored 'api_key' credentials are cleared on boot — lib/session.)
  *
  * chat.z.ai = the chat platform (JWT auth, captcha required for email login)
- * api.z.ai = the developer LLM API (API key auth, no captcha)
  */
 
 import { SecureStore } from '@/lib/secure-store-weak';
@@ -13,7 +15,6 @@ import { Platform } from 'react-native';
 import { noteSetCookie } from './cookie-jar';
 
 const CHAT_BASE = 'https://chat.z.ai';
-const API_BASE = 'https://api.z.ai/api/paas/v4';
 
 // ─── Types ───────────────────────────────────────────────────────────────
 
@@ -36,7 +37,7 @@ export interface SessionUser {
   };
 }
 
-export type AuthMethod = 'guest' | 'api_key' | 'email';
+export type AuthMethod = 'guest' | 'email';
 
 // ─── Token storage ──────────────────────────────────────────────────────
 
@@ -212,39 +213,12 @@ export const api = {
   /** GET /api/v1/auths/signout — clears the session. */
   signout: () => request<{ status: boolean }>('/api/v1/auths/signout', { auth: true }),
 
-  /**
-   * Verify an API key against z.ai's developer LLM API.
-   * No captcha, no OAuth — just the key.
-   * Returns true if the key is valid.
-   */
-  verifyApiKey: async (apiKey: string): Promise<boolean> => {
-    try {
-      const res = await fetch(`${API_BASE}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${apiKey}`,
-        },
-        body: JSON.stringify({
-          model: 'glm-4-flash',
-          messages: [{ role: 'user', content: 'hi' }],
-          max_tokens: 1,
-        }),
-      });
-      return res.ok;
-    } catch {
-      return false;
-    }
-  },
-
   /** Token storage */
   storeToken: setToken,
   getToken,
   storeAuthMethod: setAuthMethod,
   getAuthMethod,
 
-  /** The z.ai developer API base URL (for API key mode) */
-  apiBaseUrl: API_BASE,
   chatBaseUrl: CHAT_BASE,
 
   /** Generic request method (for chat-api.ts to use) */

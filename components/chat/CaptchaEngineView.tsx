@@ -1,54 +1,62 @@
 /**
- * CaptchaEngineView — the hidden BN()-parity token engine (R1 §19.17).
+ * CaptchaEngineView — the BN()-parity token engine, LAZY edition.
  *
- * A permanently-mounted, OFF-SCREEN WebView (real 360×640 viewport, positioned
- * at -4000px so nothing is visible) running the REAL chat.z.ai page + Aliyun
- * SDK. Two device-verified constraints shaped this:
- *   - a 1×1 viewport is itself a bot signal AND cannot render the SDK's popup;
- *   - the popup must be able to OPEN inside the page for Aliyun's smart
- *     verification to run and fire the `success` event — off-screen with a
- *     real viewport keeps every signal natural while staying invisible.
+ * PERF CONTRACT (user directive: "idle it down and keep the web page running
+ * when we need the captcha tokens — not always open"):
+ *   - The WebView mounts ONLY when lib/captcha-engine.ts flips the activity
+ *     flag (ensureEngineActive: a token is actually being minted) and unmounts
+ *     again after the idle teardown (90s with nothing in flight). Between
+ *     sends the engine does not exist — no renderer, no page, no memory.
+ *   - The page is the MINIMAL_CAPTCHA_HTML local document with baseUrl
+ *     https://chat.z.ai — origin parity (cookies, localStorage, chat scene
+ *     id) WITHOUT the real chat.z.ai React app. The site's own markdown/
+ *     answer rendering never runs here anymore (that double web-render was
+ *     the app's single biggest memory hog). The Aliyun SDK builds its own
+ *     off-screen trigger elements on the empty body.
  *
  * SESSION PARITY (live-forensic root cause of "Captcha verification failed"):
- * the WebView that mints the token must belong to the SAME session as the
- * request that consumes it. The app's JWT is injected as the `token` cookie
- * at document-start (buildBridgeJS) and the page's JS-visible WAF cookies are
- * harvested into lib/cookie-jar.ts.
+ * the app's JWT is injected as the `token` cookie at document-start
+ * (buildBridgeJS) and the page's JS-visible WAF cookies are harvested into
+ * lib/cookie-jar.ts, so NATIVE chat requests (the only transport since the
+ * page-context send transport was removed) carry the same session context
+ * the token was minted in.
  *
- * COMPLETION TRANSPORT (msg-13 auth-parity — the decisive fix): the page that
- * mints ALSO issues the chat completion (buildSendChatJS → window.__rnSendChat)
- * and streams the SSE body back to lib/chat-api.ts via send_chunk events. The
- * request therefore carries the web's exact context: cookies (HttpOnly incl.),
- * the ARMS _arms_uid device identity (R1 §15.3), Chrome UA, browser-set
- * Origin/Referer. Native XHR remains as preflight fallback.
+ * COMPLETIONS: sent NATIVELY by lib/chat-api.ts (cookie jar + device id +
+ * signature). This view no longer installs or drives any send transport.
  *
- * The visible CaptchaModal keeps its own independent WebView (challenge UX) —
- * engine and modal never share page state, so an in-flight modal challenge
+ * The visible CaptchaModal keeps its own independent WebView (challenge UX)
+ * — engine and modal never share page state, so an in-flight modal challenge
  * cannot corrupt engine mints (and vice versa).
  */
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Platform, View } from 'react-native';
 import { WebView } from 'react-native-webview';
-import { CAPTCHA_USER_AGENT, buildBootstrapJS, buildBridgeJS, buildSendChatJS } from '@/lib/captcha-web';
+import {
+  CAPTCHA_USER_AGENT,
+  MINIMAL_CAPTCHA_HTML,
+  buildBridgeJS,
+  buildBootstrapJS,
+} from '@/lib/captcha-web';
 import { useCaptchaSessionToken } from '@/lib/captcha-session';
 import {
   handleEngineEvent,
   markEngineRestarted,
+  noteEngineViewGone,
+  setEngineActivityListener,
   setEngineHandlers,
-  setSendHandlers,
 } from '@/lib/captcha-engine';
 
 export interface CaptchaEngineViewProps {
   /** Silent-solve UX (Task 16): when true the engine WebView — normally a
-   * 1×1/opacity-0.01 off-screen surface — becomes an interactive fullscreen
-   * overlay so the user can solve a REAL challenge in-place. ONLY the
-   * mounting position/size changes; the WebView instance (key/epoch) is
-   * untouched, so the page session (cookies, storage, mint context, any
-   * in-flight popup) is preserved across the switch. */
+   *  1×1/opacity-0.01 off-screen surface — becomes an interactive fullscreen
+   *  overlay so the user can solve a REAL challenge in-place. ONLY the
+   *  mounting position/size changes; the WebView instance (key/epoch) is
+   *  untouched, so the page session (cookies, storage, mint context, any
+   *  in-flight popup) is preserved across the switch. */
   fullscreen?: boolean;
   /** Forwarded into setEngineHandlers: the engine page reported a real
-   * challenge rendering (challenge_visible event from captcha-web.ts). */
+   *  challenge rendering (challenge_visible event from captcha-web.ts). */
   onChallengeVisible?: () => void;
 }
 
@@ -56,6 +64,9 @@ export function CaptchaEngineView({ fullscreen = false, onChallengeVisible }: Ca
   const webviewRef = useRef<WebView>(null);
   const [epoch, setEpoch] = useState(0);
   const sessionToken = useCaptchaSessionToken();
+  // Lazy lifecycle: mirrors lib/captcha-engine.ts's `engineWanted` desire.
+  // false = render NOTHING (the idle-down state between sends).
+  const [engineActive, setEngineActive] = useState(false);
 
   // Latest-ref so the (once-registered) engine handler always calls the
   // current prop — the setEngineHandlers effect intentionally has no deps.
@@ -64,8 +75,22 @@ export function CaptchaEngineView({ fullscreen = false, onChallengeVisible }: Ca
     onChallengeVisibleRef.current = onChallengeVisible;
   }, [onChallengeVisible]);
 
-  // Register the module → view control handlers. setState happens only from
-  // later callbacks (reload requests), never synchronously during the effect.
+  // Subscribe to the engine's lazy lifecycle. The listener fires synchronously
+  // on registration (syncing to the current desire) and on every flip after.
+  useEffect(() => {
+    setEngineActivityListener(setEngineActive);
+    return () => {
+      // Owner unmounted (chat screen gone, not an idle teardown): reset the
+      // desire so a future re-mount starts DOWN.
+      setEngineActivityListener(null);
+      noteEngineViewGone();
+    };
+  }, []);
+
+  // Register the module → view control handlers (only meaningful while the
+  // WebView exists, but registered unconditionally so a kick arriving right
+  // after ensureEngineActive is never lost — the page-level kick flow rides
+  // captcha_ready when the kick lands pre-mount).
   useEffect(() => {
     setEngineHandlers({
       kick: () => {
@@ -76,25 +101,15 @@ export function CaptchaEngineView({ fullscreen = false, onChallengeVisible }: Ca
       reload: () => setEpoch((e) => e + 1),
       onChallengeVisible: () => onChallengeVisibleRef.current?.(),
     });
-    // Page-context completion transport (auth-parity): chat-api hands the
-    // request to the page via these injections.
-    setSendHandlers({
-      inject: (js: string) => {
-        const wv = webviewRef.current;
-        if (!wv) throw new Error('engine webview not mounted');
-        wv.injectJavaScript(js);
-      },
-    });
     return () => {
       setEngineHandlers(null);
-      setSendHandlers(null);
     };
   }, []);
 
-  // undefined = token not resolved yet — hold the WebView so the document-
-  // start cookie injection can never race the page load. null = signed-out;
-  // the page then runs its own session (legacy behavior).
-  if (sessionToken === undefined) return null;
+  // undefined = token not resolved yet — hold even an ACTIVE engine so the
+  // document-start cookie injection can never race the page load. null =
+  // signed-out; the page then runs its own session (legacy behavior).
+  if (!engineActive || sessionToken === undefined) return null;
 
   return (
     <View
@@ -128,7 +143,9 @@ export function CaptchaEngineView({ fullscreen = false, onChallengeVisible }: Ca
       <WebView
         key={epoch}
         ref={webviewRef}
-        source={{ uri: 'https://chat.z.ai/' }}
+        // Minimal local page + chat.z.ai baseUrl: origin parity without the
+        // site SPA. See MINIMAL_CAPTCHA_HTML (lib/captcha-web.ts).
+        source={{ html: MINIMAL_CAPTCHA_HTML, baseUrl: 'https://chat.z.ai' }}
         originWhitelist={['*']}
         javaScriptEnabled
         domStorageEnabled
@@ -136,9 +153,7 @@ export function CaptchaEngineView({ fullscreen = false, onChallengeVisible }: Ca
         setSupportMultipleWindows={false}
         userAgent={CAPTCHA_USER_AGENT}
         injectedJavaScriptBeforeContentLoaded={buildBridgeJS(sessionToken)}
-        injectedJavaScript={
-          buildBootstrapJS({ autoShow: false, sessionToken }) + '\n' + buildSendChatJS()
-        }
+        injectedJavaScript={buildBootstrapJS({ autoShow: false, sessionToken })}
         onMessage={(e) => handleEngineEvent(e.nativeEvent.data)}
         onShouldStartLoadWithRequest={(req) =>
           /chat\.z\.ai|alicdn|aliyuncs|aliyun\.com|aliapp|z-cdn/i.test(req.url)

@@ -8,7 +8,7 @@ import { uuidv4 } from './uuid';
 import { buildCompletionsQuery } from './fingerprint';
 import { getCookieHeader } from './cookie-jar';
 import { getDeviceId } from './device-id';
-import { getFeVersion, isPageBridgeReady, webviewSendStream } from './captcha-engine';
+import { getFeVersion } from './captcha-engine';
 import {
   buildSortedPayload,
   computeXSignature,
@@ -382,25 +382,18 @@ export async function streamChatCompletion(
   // from EVERY settle path — the SSE parser (feed → handleSSEEvent →
   // finish, or an in-stream captcha demand whose handler calls
   // controller.abort() SYNCHRONOUSLY, re-entering this module's abort
-  // listener mid-parse), the page transport (settleSend('done'/'fail') →
-  // onDone/onFail — including the watchdog and engine-restart settles),
-  // and the native XHR handlers — and any of them can fire BEFORE the old
-  // native-XHR block declared `cleanup`, or never reach it at all (the
-  // page-transport path returns early, so `cleanup` stayed unbound for the
-  // whole page-transport lifetime — the exact device crash). Restructured:
-  // `cleanup` is declared FIRST, initialized to a safe no-op (any early
-  // settle is a no-op by construction), wired for both transports up front
-  // before anything can settle, and both settles are fully idempotent (a
-  // second settle is a no-op).
+  // listener mid-parse) and the native XHR handlers — and any of them can
+  // fire before the abort wiring below. `cleanup` is declared FIRST,
+  // initialized to a safe no-op (any early settle is a no-op by
+  // construction), and both settles are fully idempotent (a second settle
+  // is a no-op).
   let finished = false;
   let cleanup: () => void = () => {}; // safe no-op until wired below
   // Set when the server delivers `phase: "done"` — the ONLY real completion
   // signal. A transport that ends without it settles completed:false (the
   // long-task quiet close — see SSECallbacks.onDone).
   let sawPhaseDone = false;
-  // Published by the native-XHR fallback; null during the page-transport
-  // phase, where aborts are handled by the engine transport's own listener
-  // (settleSend ← onAbort).
+  // The one live request — aborts route through it (xhr.onabort → finish).
   let activeXhr: XMLHttpRequest | null = null;
   const finish = (viaPhaseDone = false) => {
     if (viaPhaseDone) sawPhaseDone = true;
@@ -414,10 +407,10 @@ export async function streamChatCompletion(
     finished = true;
     cleanup?.();
     const error = err instanceof Error ? err : new Error(String(err));
-    // Limit-family routing for transport-level failures: the page transport
-    // surfaces non-200 responses as "HTTP <status> <body>" (captcha-web.ts
-    // send_error) — a 429 there is the same rate-limit rollback family as
-    // the in-stream codes (R2 §6.3). In-stream limit codes are handled in
+    // Limit-family routing for transport-level failures: a native non-200
+    // surfaces as "HTTP <status> <body>" — a 429 there is the same
+    // rate-limit rollback family as the in-stream codes (R2 §6.3). In-stream
+    // limit codes are handled in
     // handleSSEEvent; this only catches the transport-level 429.
     if (callbacks.onLimitHit && /^HTTP 429\b/.test(error.message)) {
       const kind = classifyLimitError('429', error.message);
@@ -472,63 +465,23 @@ export async function streamChatCompletion(
   // finish fires — feedFinish is finish with the flag-raise folded in.
   const feedFinish = (viaPhaseDone = false) => finish(viaPhaseDone);
 
-  // ── Transport 1: page-context fetch (auth-parity) ──────────────────
-  // The engine page (same document that minted the captcha token) issues
-  // the POST itself and streams SSE chunks back through the bridge.
-  // Preflight failure (engine not ready / bridge down / busy) falls through
-  // to native XHR — a request that already reached the server is never
-  // duplicated. F1: with a captcha_verify_param attached, a preflight
-  // failure NEVER falls back natively — the param is single-use and was
-  // minted in the page's context; consuming it from a native XHR is a
-  // guaranteed "Captcha verification failed" reject. It routes to the
-  // captcha modal/retry flow instead.
-  if (!signal?.aborted) {
-    const outcome = await webviewSendStream({
-      url,
-      bodyJson: JSON.stringify(finalBody),
-      signature,
-      token,
-      feVersion: getFeVersion() ?? ZAI_FE_VERSION,
-      acceptLanguage: 'en-US',
-      signal,
-      onChunk: feed,
-      onDone: finish,
-      onFail: fail,
-    });
-    if (outcome === 'completed') {
-      return;
-    }
-    if (captchaVerifyParam) {
-      // F1: never send natively with a page-minted captcha token.
-      console.log(
-        '[chat-api] page transport unavailable with captcha param — routing to captcha modal instead of native fallback (single-use token would be consumed in wrong context)',
-      );
-      if (callbacks.onCaptchaRequired) {
-        callbacks.onCaptchaRequired(
-          'FRONTEND_CAPTCHA_REQUIRED',
-          'Page transport unavailable for the verified send — complete the security check to retry.',
-        );
-        return;
-      }
-      fail(new Error('Captcha-verified send could not use the page transport (no captcha handler wired)'));
-      return;
-    }
-    console.log(
-      `[chat-api] page-context transport unavailable (bridgeReady=${isPageBridgeReady()}) — native XHR fallback`,
-    );
-  }
+  // ── Single transport: native XHR (perf round) ──────────────────────
+  // The page-context completion transport was REMOVED (user directive:
+  // "send the request via api directly"). The engine WebView exists only
+  // to mint captcha tokens; the POST goes out natively with the harvested
+  // session/WAF cookies (lib/cookie-jar.ts), the adopted device id
+  // (lib/device-id.ts) and the scraped X-FE-Version. If the server still
+  // rejects the captcha binding (FRONTEND_CAPTCHA_REQUIRED in-stream), the
+  // existing captcha modal/retry flow covers it.
 
-  // FIX 1/2: an abort that pre-dated this call or fired while the page
-  // transport was being attempted must NEVER reach the native wire — settle
-  // via finish() (mirrors xhr.onabort → finish, and the engine transport's
-  // own pre-aborted onDone) and stop. Previously such an abort fell straight
-  // into the XHR block and sent the aborted request anyway.
+  // FIX 1/2: an abort that pre-dated this call must NEVER reach the wire —
+  // settle via finish() (mirrors xhr.onabort → finish) and stop.
   if (signal?.aborted) {
     finish();
     return;
   }
 
-  // ── Transport 2: native XHR ──────────────────────────────────
+  // ── The transport: native XHR ────────────────────────────────
   const xhr = new XMLHttpRequest();
   xhr.open('POST', url, true);
   xhr.responseType = 'text';
@@ -537,8 +490,7 @@ export async function streamChatCompletion(
   xhr.setRequestHeader('Authorization', `Bearer ${token}`);
   xhr.setRequestHeader('Content-Type', 'application/json');
   xhr.setRequestHeader('Accept-Language', 'en-US');
-  // Parity header observed on working web clients (risk-engine region hint)
-  // — matches the page-context transport in lib/captcha-web.ts.
+  // Parity header observed on working web clients (risk-engine region hint).
   xhr.setRequestHeader('x-region', 'overseas');
   // FE-VERSION parity: prefer the value scraped from the live page (see
   // lib/captcha-engine.ts getFeVersion) — a stale constant gets 426-class
@@ -634,8 +586,8 @@ export async function streamChatCompletion(
 // exact same SSE framing as /chat/completions.
 //
 // R2 §7 contract: NO X-Signature, NO fingerprint query params, NO X-Device-ID
-// — plain Bearer. So this runs on the NATIVE XHR directly (no engine-WebView
-// page transport, no signature computation) with the same parser + event
+// — plain Bearer. Runs on the NATIVE XHR directly (no signature computation)
+// with the same parser + event
 // dispatcher as streamChatCompletion (feed → handleSSEEvent).
 export async function streamChatContinue(
   messageId: string,

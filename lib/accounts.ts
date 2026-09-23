@@ -14,7 +14,7 @@
  * lib/api.ts:43-71 pattern, including the SSR-safe lazy proxy):
  *   'accounts_index'        → JSON array of AccountProfile (NO tokens inside —
  *                             the index blob stays out of the token chain)
- *   'account_token_<userId>'→ that account's long-lived JWT (or API key)
+ *   'account_token_<userId>'→ that account's long-lived JWT
  *
  * The ACTIVE credentials remain the existing 'token' / 'auth_method' keys
  * owned by lib/api.ts — they are NOT renamed or moved, so every existing
@@ -37,14 +37,14 @@ import { SecureStore } from './secure-store-weak';
 import type { AuthMethod } from './api';
 
 export interface AccountProfile {
-  /** Stable account id — SessionUser.id (guests excluded; API-key accounts
-   * use the synthetic 'api_key_user' slot — one slot, newest key wins). */
+  /** Stable account id — SessionUser.id (guests excluded). */
   userId: string;
   email: string;
   name: string;
   /** profile_image_url as-is (may be the relative "/user.png"). */
   avatar: string;
-  /** Only 'email' | 'api_key' — guests never enter the index. */
+  /** Always 'email' — API-key mode was REMOVED; legacy 'api_key' index
+   * entries are dropped on read by sanitizeIndex. Guests never enter. */
   authMethod: AuthMethod;
   addedAt: string;
   lastUsedAt: string;
@@ -87,15 +87,19 @@ function sanitizeIndex(raw: unknown): AccountProfile[] {
   for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const p = item as Partial<AccountProfile>;
+    // Raw auth method — the index may still hold legacy 'api_key' entries
+    // from before the mode was removed, so read it loosely.
+    const rawMethod = (p as { authMethod?: string }).authMethod;
     if (typeof p.userId !== 'string' || !p.userId) continue;
-    if (p.authMethod === 'guest') continue; // safety: guests never persist
+    if (rawMethod === 'guest') continue; // safety: guests never persist
+    if (rawMethod === 'api_key') continue; // API-key mode REMOVED — drop legacy entries
     const nowIso = new Date().toISOString();
     out.push({
       userId: p.userId,
       email: typeof p.email === 'string' ? p.email : '',
       name: typeof p.name === 'string' && p.name ? p.name : 'Account',
       avatar: typeof p.avatar === 'string' ? p.avatar : '',
-      authMethod: p.authMethod === 'api_key' ? 'api_key' : 'email',
+      authMethod: 'email',
       addedAt: typeof p.addedAt === 'string' ? p.addedAt : nowIso,
       lastUsedAt: typeof p.lastUsedAt === 'string' ? p.lastUsedAt : p.addedAt ?? nowIso,
       ...(typeof p.staleAt === 'string' ? { staleAt: p.staleAt } : {}),
@@ -186,7 +190,7 @@ export async function removeAccount(userId: string): Promise<void> {
   await writeRaw(tokenKeyFor(userId), null);
 }
 
-/** The stored JWT (or API key) for an account, or null. */
+/** The stored JWT for an account, or null. */
 export async function getAccountToken(userId: string): Promise<string | null> {
   return readRaw(tokenKeyFor(userId));
 }

@@ -5,17 +5,13 @@
  *   - Brand block (logo tile + welcome heading + subtitle) and clean input styles per
  *     app/styles/variables.scss intent (--primary = the chat accent, --radius 10, bordered inputs,
  *     focus ring → focused border), primary button + secondary links.
- *   - API-key entry mirrors components/chat/APIKeyManager.tsx anatomy: collapsed row with
- *     status line ("Set via UI" check / "Not Set" x), expandable password input with
- *     save/cancel controls (here: Connect/Cancel).
+ *   - (API-key entry REMOVED — API-key mode was cut from the app; sign-in is
+ *     the z.ai account sheet or guest mode only.)
  *   - The z.ai sign-in itself is the EXISTING AuthBottomSheet (R1 WebView token-exchange
  *     flow) — invoked, not modified. Amplify has no server auth to port; we do not invent one.
  *
  * SUBSTANCE (z.ai documented APIs):
  *   - Sign-in sheet → real https://chat.z.ai/auth page → #token exchange (R1 §13.3 step 6).
- *   - API-key mode → lib/session signInWithApiKey → api.verifyApiKey (api.z.ai paas v4,
- *     1-token glm-4-flash test request). NOTE (review 4-g S9): the paas v4 host is an open
- *     charter item; streaming for api_key users is not wired in chat-api.ts yet.
  *   - Guest mode → GET /api/v1/auths/ with no Bearer mints a guest JWT (R1 §4.1); the
  *     session provider's boot() does the same automatically on cold start — this button
  *     covers the explicit path after sign-out or a failed auto-mint.
@@ -28,12 +24,10 @@ import {
   ScrollView,
   ActivityIndicator,
   useColorScheme,
-  TextInput,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { Button } from 'heroui-native';
-import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { useSession } from '@/lib/session';
 import { api } from '@/lib/api';
@@ -75,20 +69,12 @@ const makePalette = (scheme: SchemeName): AuthPalette => {
 
 export default function LoginScreen() {
   const router = useRouter();
-  const { signInWithToken, signInWithApiKey, refresh } = useSession();
+  const { signInWithToken, refresh } = useSession();
   const t = makePalette(resolveScheme(useColorScheme()));
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const authRef = useRef<AuthBottomSheetRef>(null);
-
-  // API-key section (APIKeyManager anatomy: collapsed status row / editing form).
-  const [keyEditing, setKeyEditing] = useState(false);
-  const [apiKey, setApiKey] = useState('');
-  const [showKey, setShowKey] = useState(false);
-  const [keyFocused, setKeyFocused] = useState(false);
-  const [keyBusy, setKeyBusy] = useState(false);
-  const [keyError, setKeyError] = useState<string | null>(null);
 
   // Called when the auth WebView closes (success or cancel) — unchanged R1 flow:
   // the sheet stored the exchanged token, refresh() re-reads the session into context.
@@ -131,31 +117,6 @@ export default function LoginScreen() {
     }
   };
 
-  // API-key connect: verifies via api.z.ai (1-token test request), then persists.
-  const handleApiKeyConnect = async () => {
-    const key = apiKey.trim();
-    if (!key) {
-      setKeyError('Enter an API key first.');
-      return;
-    }
-    setKeyBusy(true);
-    setKeyError(null);
-    try {
-      const ok = await signInWithApiKey(key);
-      if (!ok) {
-        setKeyError('Key rejected by api.z.ai — check the key and try again.');
-        return;
-      }
-      router.replace('/(chat)');
-    } catch (err) {
-      setKeyError(err instanceof Error ? err.message : 'Key verification failed.');
-    } finally {
-      setKeyBusy(false);
-    }
-  };
-
-  const inputBorderColor = keyFocused ? t.primary : t.border;
-
   return (
     <ScreenContainer>
       <ScrollView
@@ -185,7 +146,7 @@ export default function LoginScreen() {
           {error ? <Text style={{ fontSize: 14, color: t.danger, textAlign: 'center' }}>{error}</Text> : null}
 
           {/* Primary — presents the existing z.ai sign-in sheet (R1 token exchange) */}
-          <Button variant="primary" size="lg" onPress={handleSignIn} isDisabled={loading || keyBusy}>
+          <Button variant="primary" size="lg" onPress={handleSignIn} isDisabled={loading}>
             {loading ? <ActivityIndicator color={t.accentForeground} /> : 'Sign in with z.ai'}
           </Button>
 
@@ -196,106 +157,8 @@ export default function LoginScreen() {
             <View style={{ flex: 1, height: 1, backgroundColor: t.border }} />
           </View>
 
-          {/* API-key entry — APIKeyManager anatomy: status row → expandable form */}
-          <View
-            style={{
-              borderRadius: 12,
-              borderWidth: 1,
-              borderColor: t.border,
-              backgroundColor: t.surface,
-              overflow: 'hidden',
-            }}
-          >
-            <Pressable
-              onPress={() => setKeyEditing((v) => !v)}
-              style={({ pressed }) => ({
-                flexDirection: 'row',
-                alignItems: 'center',
-                minHeight: 52,
-                paddingHorizontal: 14,
-                paddingVertical: 10,
-                opacity: pressed ? 0.6 : 1,
-              })}
-            >
-              <Icon name="key-variant" size={20} color={t.primary} />
-              <View style={{ flex: 1, marginLeft: 12 }}>
-                <Text style={{ fontSize: 15, fontWeight: '500', color: t.text }}>Use API key instead</Text>
-                <Text style={{ fontSize: 12, color: t.muted, marginTop: 1 }}>
-                  z.ai developer key (api.z.ai) — verified with a 1-token test request
-                </Text>
-              </View>
-              {keyEditing ? (
-                <Icon name="chevron-up" size={20} color={t.muted} />
-              ) : apiKey.trim() ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Icon name="check-circle" size={16} color={t.success} />
-                  <Text style={{ fontSize: 12, color: t.success, marginLeft: 4 }}>Set via UI</Text>
-                </View>
-              ) : (
-                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                  <Icon name="close-circle" size={16} color={t.danger} />
-                  <Text style={{ fontSize: 12, color: t.muted, marginLeft: 4 }}>Not set</Text>
-                </View>
-              )}
-            </Pressable>
-
-            {keyEditing ? (
-              <View style={{ paddingHorizontal: 14, paddingBottom: 14 }}>
-                <Text style={{ fontSize: 13, fontWeight: '500', color: t.text, marginBottom: 6 }}>z.ai API Key</Text>
-                <View
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    borderRadius: 10,
-                    borderWidth: 1,
-                    borderColor: inputBorderColor,
-                    backgroundColor: t.bg,
-                    paddingHorizontal: 12,
-                  }}
-                >
-                  <TextInput
-                    style={{ flex: 1, height: 44, fontSize: 14, color: t.text }}
-                    value={apiKey}
-                    onChangeText={setApiKey}
-                    onFocus={() => setKeyFocused(true)}
-                    onBlur={() => setKeyFocused(false)}
-                    placeholder="Enter API Key"
-                    placeholderTextColor={t.muted}
-                    secureTextEntry={!showKey}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    autoComplete="off"
-                  />
-                  <Pressable
-                    onPress={() => setShowKey((v) => !v)}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    style={{ width: 40, height: 44, alignItems: 'center', justifyContent: 'center' }}
-                  >
-                    <Icon name={showKey ? 'eye-off' : 'eye'} size={20} color={t.muted} />
-                  </Pressable>
-                </View>
-                {keyError ? <Text style={{ fontSize: 13, color: t.danger, marginTop: 8 }}>{keyError}</Text> : null}
-                <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
-                  <Button variant="primary" onPress={() => void handleApiKeyConnect()} isDisabled={keyBusy}>
-                    {keyBusy ? 'Verifying…' : 'Connect'}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    onPress={() => {
-                      setKeyEditing(false);
-                      setKeyError(null);
-                    }}
-                    isDisabled={keyBusy}
-                  >
-                    Cancel
-                  </Button>
-                </View>
-              </View>
-            ) : null}
-          </View>
-
           {/* Guest mode — auto-minted guest JWT (R1 §4.1) */}
-          <Button variant="ghost" onPress={() => void handleGuest()} isDisabled={loading || keyBusy} style={{ minHeight: 48 }}>
+          <Button variant="ghost" onPress={() => void handleGuest()} isDisabled={loading} style={{ minHeight: 48 }}>
             <Text style={{ fontSize: 15, fontWeight: '500', color: t.text }}>Continue as guest</Text>
           </Button>
         </View>

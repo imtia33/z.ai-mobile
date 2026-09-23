@@ -40,17 +40,14 @@ function log(...args: unknown[]) {
 type SessionContextValue = {
   user: SessionUser | null;
   token: string | null;
-  apiKey: string | null;
   authMethod: AuthMethod | null;
   isLoading: boolean;
   isAuthenticated: boolean;
   isGuest: boolean;
-  isApiKey: boolean;
   /** Bumped on every login/logout/account-switch — per-account UI state
    * (chat messages, drafts, model prefs shown per account) resets on change. */
   sessionEpoch: number;
   signInWithToken: (token: string, method?: AuthMethod) => Promise<void>;
-  signInWithApiKey: (apiKey: string) => Promise<boolean>;
   /** Switch the ACTIVE session to a registered account (lib/accounts.ts).
    * Resolves with the new SessionUser, or null when validation failed (the
    * previous credentials are restored; the target is marked stale). */
@@ -61,25 +58,9 @@ type SessionContextValue = {
 
 const SessionContext = createContext<SessionContextValue | null>(null);
 
-/** Synthetic SessionUser for API-key mode (boot/signInWithApiKey/switchAccount). */
-function makeApiKeyUser(key: string): SessionUser {
-  return {
-    id: 'api_key_user', email: '', name: 'API Key User',
-    role: 'user', profile_image_url: '/user.png', idp: 'api_key',
-    phone_num: null, token: key, token_type: 'Bearer', expires_at: null,
-    permissions: {
-      workspace: { models: true, knowledge: true, prompts: true, tools: true },
-      sharing: { public_models: false, public_knowledge: false, public_prompts: false, public_tools: false },
-      chat: { temporary: false, temporary_enforced: false },
-      features: { direct_tool_servers: true, web_search: true, image_generation: true, code_interpreter: true },
-    },
-  };
-}
-
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [token, setToken] = useState<string | null>(null);
-  const [apiKey, setApiKey] = useState<string | null>(null);
   const [authMethod, setAuthMethodState] = useState<AuthMethod | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [sessionEpoch, setSessionEpoch] = useState(0);
@@ -114,22 +95,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     log('boot() START');
 
     try {
-      // Step 1: Check stored auth method
-      const storedMethod = await api.getAuthMethod();
+      // Step 1: Check stored auth method — read loosely: storage may hold a
+      // legacy 'api_key' value from before that mode was removed.
+      const storedMethod = (await api.getAuthMethod()) as string | null;
       log('storedMethod:', storedMethod);
 
       // Step 2: Get stored token
-      const storedToken = await api.getToken();
+      let storedToken = await api.getToken();
       log('storedToken:', storedToken ? `${storedToken.substring(0, 30)}... (len=${storedToken.length})` : 'null');
 
-      if (storedMethod === 'api_key' && storedToken) {
-        log('API key mode — skipping server validation');
-        setApiKey(storedToken);
-        setToken(storedToken);
-        setAuthMethodState('api_key');
-        setUser(makeApiKeyUser(storedToken));
-        log('boot() DONE — API key user');
-        return;
+      // API-key mode was REMOVED: stale stored credentials of the dead mode
+      // are cleared here so the app lands on the sign-in/guest choice.
+      if (storedMethod === 'api_key') {
+        log('API-key mode removed — clearing stale stored credentials');
+        await api.storeToken(null);
+        await api.storeAuthMethod(null);
+        storedToken = null;
       }
 
       // Step 3: If we have a stored token, validate it
@@ -207,28 +188,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     log('signInWithToken() DONE');
   };
 
-  const signInWithApiKey = async (key: string): Promise<boolean> => {
-    log('signInWithApiKey()');
-    const valid = await api.verifyApiKey(key);
-    if (!valid) { log('API key invalid'); return false; }
-    await api.storeToken(key);
-    await api.storeAuthMethod('api_key');
-    setApiKey(key);
-    setToken(key);
-    setAuthMethodState('api_key');
-    setUser(makeApiKeyUser(key));
-    // 39-2: register the API-key account (synthetic 'api_key_user' slot —
-    // upserting a different key replaces the stored one).
-    await captureAccount(makeApiKeyUser(key), 'api_key');
-    await touchLastUsed('api_key_user').catch(() => {});
-    bumpEpoch();
-    log('signInWithApiKey() DONE');
-    return true;
-  };
-
   /**
    * 39-2: switch the ACTIVE session to a registered account without any
-   * login interaction. Sequence (email accounts):
+   * login interaction. Sequence:
    *   1. load the account profile + saved JWT from lib/accounts
    *   2. save the current ACTIVE credentials (restore-on-failure)
    *   3. overwrite 'token' / 'auth_method' with the target account's
@@ -259,30 +221,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const prevToken = await api.getToken();
     const prevMethod = await api.getAuthMethod();
 
-    // ── API-key accounts: stateless (no server session) — direct swap. ──
-    if (account.authMethod === 'api_key') {
-      const storedKey = await getAccountToken(targetUserId);
-      if (!storedKey) {
-        log('switchAccount() — API key missing for account');
-        await markAccountStale(targetUserId).catch(() => {});
-        throw new Error('Saved API key is missing — re-add the account.');
-      }
-      await api.storeToken(storedKey);
-      await api.storeAuthMethod('api_key');
-      clearJar();
-      invalidateCaptchaTokenCache();
-      await touchLastUsed(targetUserId).catch(() => {});
-      const synthetic = makeApiKeyUser(storedKey);
-      setApiKey(storedKey);
-      setToken(storedKey);
-      setAuthMethodState('api_key');
-      setUser(synthetic);
-      bumpEpoch();
-      log('switchAccount() DONE — api_key account');
-      return synthetic;
-    }
-
-    // ── Email accounts: swap keys, then validate server-side. ──
+    // Swap keys, then validate server-side.
     const storedToken = await getAccountToken(targetUserId);
     if (!storedToken) {
       log('switchAccount() — no stored token for account');
@@ -306,7 +245,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setUser(session);
       setToken(session.token);
       setAuthMethodState(account.authMethod);
-      setApiKey(null);
       // Persist any rotated token + clear the stale flag (no-op when fresh).
       await captureAccount(session, account.authMethod);
       bumpEpoch();
@@ -331,9 +269,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   const signOut = async () => {
     log('signOut()');
-    if (authMethod !== 'api_key') {
-      try { await api.signout(); } catch { log('signout() API call failed (ignored)'); }
-    }
+    try { await api.signout(); } catch { log('signout() API call failed (ignored)'); }
     // 39-2: the server session was just destroyed — the accounts-index entry
     // for this account now holds a dead token. Mark it stale (entry kept) so
     // the Accounts pane shows "Re-login required" instead of failing later.
@@ -344,7 +280,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     await api.storeAuthMethod(null);
     setUser(null);
     setToken(null);
-    setApiKey(null);
     setAuthMethodState(null);
     log('signOut() — cleared, re-booting...');
     setIsLoading(true);
@@ -354,10 +289,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const refresh = async () => {
     log('refresh() START');
     try {
-      if (authMethod === 'api_key') {
-        log('refresh() — API key mode, skipping');
-        return;
-      }
       log('refresh() — calling getSession()...');
       const session = await api.getSession();
       log('refresh() — getSession() response:', session ? `role=${session.role} token=${session.token?.substring(0, 20)}...` : 'null');
@@ -383,14 +314,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   };
 
   const value: SessionContextValue = {
-    user, token, apiKey, authMethod,
+    user, token, authMethod,
     isLoading,
     isAuthenticated: !!user && user.role !== 'guest',
     isGuest: !!user && user.role === 'guest',
-    isApiKey: authMethod === 'api_key',
     sessionEpoch,
     signInWithToken,
-    signInWithApiKey,
     switchAccount,
     signOut,
     refresh,

@@ -45,6 +45,25 @@
 export const CAPTCHA_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
 
+/**
+ * Minimal engine page (perf round — user directive: "we don't need the site
+ * markdown, only the captcha token").
+ *
+ * A ~200-byte local document rendered via `source={{ html, baseUrl }}` with
+ * baseUrl 'https://chat.z.ai' so the WebView's document origin IS chat.z.ai:
+ * document.cookie, localStorage (_arms_uid parity window) and the SDK's
+ * chat-scene id all resolve exactly as on the real site — WITHOUT loading
+ * the real site's React app. The old engine loaded the full chat.z.ai SPA
+ * (which renders its own markdown/answer tree) invisibly, on top of the
+ * app's own rendering — a double web-render memory hog. Now: empty body.
+ *
+ * Everything functional is injected around this document:
+ *   - buildBridgeJS    → session cookie + console/net bridge + FE scrape
+ *   - buildBootstrapJS → cookie harvest, device id, SDK load, mint ladder
+ */
+export const MINIMAL_CAPTCHA_HTML = `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>zai-captcha</title></head><body></body></html>`;
+
 /** Region/prefix for the chat scene (R1 §14). The z.ai bundle sets exactly
  * this global before injecting the SDK — the loader overrides init-params
  * with it. Host-agnostic in the real bundle (constant), so unconditional. */
@@ -193,132 +212,6 @@ export interface BootstrapOptions {
   autoShow: boolean;
   /** App JWT — re-asserted by the harvest loop if the page drops it. */
   sessionToken?: string | null;
-}
-
-/** Page-side chat-completions transport (AUTH-PARITY — msg-13 root cause).
- *
- * Live-forensic chain that closed here: Aliyun PASSES our minted token
- * (verify body T001/VerifyResult:true), the retry request carries it, yet
- * z.ai answers "Captcha verification failed". The web mints the token AND
- * sends the completion from the SAME browser context — the server binds
- * verification to that context (cookies incl. HttpOnly, the ARMS _arms_uid
- * device identity per R1 §15.3, Chrome UA, browser-set Origin/Referer). Our
- * WebView minted but the request went out natively (RN XHR) → context
- * mismatch → reject. The AUTH captcha works precisely because mint+consume
- * happen inside the auth page — this gives the completion the same property:
- * the request is issued BY the page that minted, and the SSE stream is
- * bridged back to RN chunk-by-chunk into the existing parser.
- *
- * Handshake:
- *   1. RN injects the body in chunks: __rnChatBodyAppend(<json string chunk>)
- *      (chunked because injectJavaScript is one IPC transaction per call).
- *   2. RN calls __rnSendChat(meta) — meta:{reqId,url,token,sig,feVersion,
- *      acceptLanguage}. Authorization/X-Signature/X-FE-Version still come
- *      from RN (same values the native path used); X-Device-ID is read HERE
- *      from the page's own localStorage exactly like the web's ghe()
- *      (R1 §15.3); cookies ride via credentials:'include'; Origin/Referer/UA
- *      are set by the browser itself.
- *   3. Page streams the SSE body back: {type:'send_status'|'send_chunk'|
- *      'send_done'|'send_error', reqId} → lib/captcha-engine.ts routes them
- *      into lib/chat-api.ts's shared SSE pipeline.
- *   4. RN aborts via __rnAbortChat (in-page AbortController). */
-export function buildSendChatJS(): string {
-  return `
-(function(){
-  if (window.__rnSendChatInstalled) return;
-  window.__rnSendChatInstalled = true;
-  function post(m){ try { window.ReactNativeWebView.postMessage(JSON.stringify(m)); } catch(e){} }
-  window.__rnChatBody = '';
-  window.__rnChatBodyAppend = function(c){ try { window.__rnChatBody += String(c || ''); } catch(e){} };
-  window.__rnAbortChat = function(){ try { if (window.__rnChatAbort) window.__rnChatAbort.abort(); } catch(e){} };
-  window.__rnSendChat = function(meta){
-    meta = meta || {};
-    var reqId = String(meta.reqId || '');
-    function post2(m){ m.reqId = reqId; post(m); }
-    var bodyStr = '';
-    try { bodyStr = String(window.__rnChatBody || ''); } catch(e){}
-    window.__rnChatBody = '';
-    if (!bodyStr) { post2({ type:'send_error', message:'body chunks lost (page reloaded mid-injection?)' }); return; }
-    if (window.__rnChatAbort) { try { window.__rnChatAbort.abort(); } catch(e){} }
-    var ctrl = new AbortController();
-    window.__rnChatAbort = ctrl;
-    (async function(){
-      try {
-        /* R1 §15.3 — the web's ghe(): _arms_uid first, then scan any
-         * localStorage value matching the uid_ format. This is the device
-         * identity the server's risk engine knows from RUM telemetry. */
-        var devId = null;
-        try {
-          var t = localStorage.getItem('_arms_uid');
-          if (t && /^uid_[A-Za-z0-9]{7,}$/.test(t)) devId = t;
-          if (!devId) {
-            for (var i = 0; i < localStorage.length; i++) {
-              var k = localStorage.key(i); if (!k) continue;
-              var v = localStorage.getItem(k);
-              if (v && /^uid_[A-Za-z0-9]{7,}$/.test(v)) { devId = v; break; }
-            }
-          }
-        } catch(e0){}
-        var headers = {
-          'Authorization': 'Bearer ' + String(meta.token || ''),
-          'Content-Type': 'application/json',
-          'Accept-Language': String(meta.acceptLanguage || 'en-US'),
-          'X-FE-Version': String(meta.feVersion || ''),
-          'X-Signature': String(meta.sig || ''),
-          'Accept': 'text/event-stream',
-          /* Parity header observed on working web clients (risk-engine region
-           * hint) — matches the native fallback transport in chat-api. */
-          'x-region': 'overseas'
-        };
-        if (devId) headers['X-Device-ID'] = devId;
-        post2({ type:'send_debug', text:'page-context fetch ' + String(meta.url || '').slice(0, 90) + ' deviceId=' + (devId ? 'present' : 'absent') });
-        var res = await fetch(String(meta.url || ''), {
-          method: 'POST',
-          headers: headers,
-          credentials: 'include',
-          body: bodyStr,
-          signal: ctrl.signal
-        });
-        post2({ type:'send_status', status: res.status });
-        if (!res.ok) {
-          var errText = '';
-          try { errText = (await res.text()).slice(0, 200); } catch(e1){}
-          post2({ type:'send_error', message:'HTTP ' + res.status + ' ' + errText });
-          return;
-        }
-        if (!res.body || !res.body.getReader) {
-          var whole = await res.text();
-          post2({ type:'send_chunk', text: whole });
-          post2({ type:'send_done' });
-          return;
-        }
-        var reader = res.body.getReader();
-        var dec = new TextDecoder();
-        var buf = '';
-        var flushTimer = null;
-        function flush(){
-          if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
-          if (buf) { var t2 = buf; buf = ''; post2({ type:'send_chunk', text: t2 }); }
-        }
-        function scheduleFlush(){ if (!flushTimer) flushTimer = setTimeout(flush, 20); }
-        for (;;) {
-          var r = await reader.read();
-          if (r.done) break;
-          buf += dec.decode(r.value, { stream: true });
-          if (buf.length >= 8192) flush(); else scheduleFlush();
-        }
-        try { buf += dec.decode(); } catch(e2){}
-        flush();
-        post2({ type:'send_done' });
-      } catch(err) {
-        var name = (err && err.name) || '';
-        post2({ type:'send_error', message: name === 'AbortError' ? '__ABORTED__' : String((err && err.message) || err).slice(0, 300) });
-      }
-    })();
-  };
-  post({ type:'log', level:'bridge', text:'send-chat transport installed (page-context completions)' });
-})();
-`;
 }
 
 /** Bootstraps the captcha SDK on the real chat.z.ai page — the same sequence
