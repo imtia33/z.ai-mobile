@@ -84,6 +84,10 @@ import type { Message, MessageFile, Model } from '@/lib/types';
 // while the reader sits at the bottom, and anything older pages in at the
 // top edge (PAGE_OLDER per hit) — never a start-render of the full history.
 const MESSAGE_WINDOW = 10;
+/** Round 42: the RC1 backstop fires at most ONCE per app session — before the
+ *  auto-window effect existed, a fresh chat that grew past the window in a
+ *  live session re-fired it on every stream-chunk render (warn spam). */
+let windowClampWarned = false;
 /** Rows the open swap mounts in its single commit (the open latency budget).
  *  The user accepts as few as one message on screen — speed wins. */
 const INITIAL_TAIL = 3;
@@ -758,21 +762,38 @@ export default function ChatScreen() {
   /** Visible slice — demand render (round 3): the newest INITIAL_TAIL rows
    *  at open; the background grower extends toward the MESSAGE_WINDOW
    *  boundary and the top-edge loader pages older history in on demand.
-   *  Round 4 invariant (RC1 hard stop): a populated list may NEVER reach
-   *  the FlatList as the raw full array unless the reader paged their way
-   *  to the true top (pagedToTop state) — any populate path that lands here
-   *  with windowStart=0 and a long history is clamped to the tail and
-   *  names its call path in the log. */
+   *  Round 42: in-session growth past the window auto-opens it (effect
+   *  below) — the tail clamp here is a backstop that fires once per session. */
   const visibleMessages = useMemo(() => {
     if (windowStart > 0) return messages.slice(windowStart);
     if (messages.length > MESSAGE_WINDOW && !pagedToTop) {
-      console.warn(
-        '[chat] window invariant: full history hit the list with windowStart=0 — clamped to tail. Populated from:',
-        new Error().stack?.split('\n').slice(1, 4).join(' | '),
-      );
+      // Backstop only — the Round 42 auto-window effect (below) opens the
+      // window for in-session growth, so reaching here after it has run
+      // means a populate path outside open/restore/pages/new-chat. Once.
+      if (!windowClampWarned) {
+        windowClampWarned = true;
+        console.warn(
+          '[chat] window backstop: unwindowed full history reached the list (windowStart=0) — clamped to the newest tail. In-session growth is auto-windowed; repeated clamps would mean a populate path bypassing open/restore/pages.',
+        );
+      }
       return messages.slice(messages.length - MESSAGE_WINDOW);
     }
     return messages;
+  }, [messages, windowStart, pagedToTop]);
+
+  // Round 42 (window invariant root cause): only open/restore/top-pages moved
+  // windowStart — a FRESH chat (windowStart=0, ≤10 messages) that kept
+  // growing in the same session never opened its window, so the RC1 clamp
+  // covered the list on every render (the user's repeated warns during live
+  // streaming) and windowStart stayed 0, disarming top-edge pagination for
+  // that chat. Slide the window to the MESSAGE_WINDOW tail once the
+  // in-session history outgrows it. Cannot fight the open grower: it only
+  // runs right after an open (windowStart = len - INITIAL_TAIL > 0 there, or
+  // the list was ≤ INITIAL_TAIL where the grower parks nothing).
+  useEffect(() => {
+    if (windowStart === 0 && !pagedToTop && messages.length > MESSAGE_WINDOW) {
+      setWindowStart(messages.length - MESSAGE_WINDOW);
+    }
   }, [messages, windowStart, pagedToTop]);
 
   // ── Captcha challenge state (R1 §14 / R2 §6.3) ────────────────────────
