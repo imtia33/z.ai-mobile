@@ -90,6 +90,73 @@ function parseTableBlockCached(source: string): TableBlock | null {
 /** ```lang / ~~~lang fence marker — capture marker chars + language. */
 const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_-]*)\s*$/;
 
+// ─── Inline-code horizontal padding (Round 46, user: "the inline code needs
+// a tiny bit horizontal padding") ──────────────────────────────────────
+// The native CodeStyle exposes ONLY fontFamily/fontSize/color/backgroundColor
+// /borderColor (EnrichedMarkdownNativeComponent.ts CodeStyleInternal) — there
+// is NO padding field, so the chip's background hugs the glyphs edge-to-edge.
+// The JS pipeline already solves the same problem on Android the SAME way
+// (MarkdownRenderer codespan case: `\u00A0${span.text}\u00A0` — a nested-Text
+// background paints over the NBSPs and they read as padding). This applies
+// that trick to the native pipeline: ONE non-breaking space inside every
+// CLOSED inline code span, injected in the markdown source BEFORE remend/
+// md4c. Fenced code bodies are skipped (fence state tracked line-wise); a
+// still-streaming UNCLOSED backtick pair never matches, so mid-stream rows
+// are untouched until their span closes.
+const NBSP = '\u00A0';
+
+function padInlineCodeSpans(md: string): string {
+  const lines = md.split('\n');
+  let inFence = false;
+  let fenceChar = '';
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = FENCE_OPEN_RE.exec(line);
+    if (inFence) {
+      // A closing fence: same marker char, no info string. Anything else
+      // (including an opening-looking line WITH a language) stays inside.
+      if (fence && !fence[2] && fence[1][0] === fenceChar) inFence = false;
+      continue;
+    }
+    if (fence) {
+      inFence = true;
+      fenceChar = fence[1][0];
+      continue;
+    }
+    // Double-backtick spans first (they may contain single backticks), then
+    // single-backtick spans. The replacement keeps the same fence of
+    // backticks with NBSP padding INSIDE the span. The startsWith/endsWith
+    // guard makes the transform idempotent (a padded span never pads again —
+    // only relevant if a future edit feeds padded output back in; the cache
+    // below already guarantees single application per source string).
+    lines[i] = line
+      .replace(/``([^`]+)``/g, (m: string, inner: string) =>
+        inner.startsWith(NBSP) && inner.endsWith(NBSP) ? m : `\`\`${NBSP}${inner}${NBSP}\`\``)
+      .replace(/`([^`\n]+)`/g, (m: string, inner: string) =>
+        inner.startsWith(NBSP) && inner.endsWith(NBSP) ? m : `\`${NBSP}${inner}${NBSP}\``);
+  }
+  return lines.join('\n');
+}
+
+/** Bounded content-keyed cache — the streaming row re-runs the segment map
+ * per coalesced flush, but every COMPLETED md segment is a stable string
+ * (the split is prefix-stable while content grows), so the regex pass runs
+ * once per segment string, not once per flush. */
+const INLINE_PAD_CACHE = new Map<string, string>();
+const INLINE_PAD_CACHE_MAX = 200;
+function padInlineCodeCached(text: string): string {
+  if (!text.includes('`')) return text; // fast bail — most paragraphs
+  const hit = INLINE_PAD_CACHE.get(text);
+  if (hit !== undefined) return hit;
+  const padded = padInlineCodeSpans(text);
+  if (INLINE_PAD_CACHE.size >= INLINE_PAD_CACHE_MAX) {
+    const oldest = INLINE_PAD_CACHE.keys().next().value;
+    if (oldest !== undefined) INLINE_PAD_CACHE.delete(oldest);
+  }
+  INLINE_PAD_CACHE.set(text, padded);
+  return padded;
+}
+
 type NativeSegment =
   | { kind: 'md'; text: string }
   | { kind: 'table'; source: string }
@@ -521,7 +588,7 @@ function NativeMarkdownImpl({
         return (
           <MemoStreamdownText
             key={`md-${i}`}
-            markdown={seg.text}
+            markdown={padInlineCodeCached(seg.text)}
             flavor="github"
             streamingAnimation={streaming ?? false}
             selectable

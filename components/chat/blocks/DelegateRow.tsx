@@ -40,6 +40,7 @@
  */
 import React, { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useThemeColor } from 'heroui-native';
 
 import {
   describeToolCall,
@@ -53,7 +54,7 @@ import {
   type ToolCallsBlock,
 } from '@/lib/blocks';
 import { fonts } from '@/constants/tokens';
-import { ToolInlineLabel, ToolStatusGlyph } from './ToolCallCard';
+import { ToolInlineLabel } from './ToolCallCard';
 import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
 
 /** Round-37 parity: a long sub trace scrolls instead of covering the chat
@@ -162,7 +163,6 @@ export function DelegateBody({
             <SubToolRow
               key={sub.id}
               sub={sub}
-              subDone={rec?.done === true}
               isFirst={i === 0}
               isLast={i === visible.length - 1}
               textSecondary={textSecondary}
@@ -195,7 +195,6 @@ export function DelegateBody({
  */
 function SubToolRow({
   sub,
-  subDone,
   isFirst,
   isLast,
   textSecondary,
@@ -203,23 +202,28 @@ function SubToolRow({
   onPress,
 }: {
   sub: SubAgentToolCall;
-  subDone: boolean;
   isFirst: boolean;
   isLast: boolean;
   textSecondary: string;
   border: string;
   onPress: () => void;
 }) {
-  // Web D5e live row: spinner while the call has no result (and the sub
-  // hasn't finished); error glyph on error; check otherwise.
+  // Web D5e status derivation: explicit status wins; a result without one
+  // reads as completed.
   const status = sub.status ?? (sub.result ? 'completed' : undefined);
-  const loading = !sub.result && !subDone && status !== 'error';
   // Round 39: per-tool glyphs are amplify-icons components (lib/blocks
   // TOOL_META) — render the component, not a glyph-name string.
+  // Round 46 (user directive): status rides the GLYPH color — green when the
+  // call completed, red on error, neutral otherwise (the old trailing
+  // spinner/check/alert glyph is removed; the parent accordion's shimmer
+  // header carries the "still working" signal).
   const Glyph = getToolMeta(sub.name).icon;
   const subLabel = describeToolCall(sub.name, sub.parsed_arguments);
   const preview = useMemo(() => (sub.result ? previewOf(sub.result) : ''), [sub.result]);
   const mono = preview ? looksMono(sub.result) : false;
+  const [success, danger] = useThemeColor(['success', 'danger']);
+  const glyphColor =
+    status === 'error' ? danger : status === 'completed' ? success : textSecondary;
 
   return (
     <Pressable
@@ -233,7 +237,7 @@ function SubToolRow({
       {!isFirst && <View style={[styles.subLineTop, { backgroundColor: border }]} />}
       {!isLast && <View style={[styles.subLineBottom, { backgroundColor: border }]} />}
       <View style={styles.subIcon}>
-        <Glyph size={14} color={textSecondary} />
+        <Glyph size={14} color={glyphColor} />
       </View>
       <View style={styles.subBody}>
         <ToolInlineLabel
@@ -248,9 +252,6 @@ function SubToolRow({
             {preview}
           </Text>
         )}
-      </View>
-      <View style={styles.subGlyph}>
-        <ToolStatusGlyph loading={loading} status={status} />
       </View>
     </Pressable>
   );
@@ -347,9 +348,5 @@ const styles = StyleSheet.create({
     fontFamily: fonts.mono,
     fontSize: 11,
     opacity: 0.9,
-  },
-  subGlyph: {
-    marginLeft: 'auto',
-    paddingTop: 2,
   },
 });

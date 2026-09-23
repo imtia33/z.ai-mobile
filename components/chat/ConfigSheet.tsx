@@ -319,19 +319,61 @@ function InsetHeader({
 // segmented control: animated indicator, pressable triggers). `background`
 // is nulled so the well color comes from our tokens, not the library's
 // glass theme layer.
+//
+// Round 46 (user, two directives):
+//   - TAB LABEL SIZE: 12 → 14 — the tab labels were too small to read.
+//   - SCROLLABLE (hero-UI-demo parity): `scrollable` wraps the indicator +
+//     triggers in the library's Tabs.ScrollView — triggers size to their
+//     CONTENT (flex: 1 dropped) and the row scrolls horizontally when the
+//     labels overflow, auto-centering the selected tab (scrollAlign default
+//     "center", the demo's behavior). The agent SCENE switcher opts in;
+//     short option sets keep the equal-width segmented look.
 function OptionTabs({
   options,
   value,
   onChange,
   c,
   compact = false,
+  scrollable = false,
 }: {
   options: { id: string; label: string }[];
   value: string;
   onChange: (id: string) => void;
   c: ColorPalette;
   compact?: boolean;
+  scrollable?: boolean;
 }) {
+  const indicator = (
+    <Tabs.Indicator
+      style={{
+        backgroundColor: c.segment,
+        borderRadius: compact ? 6 : 8,
+      }}
+    />
+  );
+  const triggers = options.map((option) => (
+    <Tabs.Trigger
+      key={option.id}
+      value={option.id}
+      style={{
+        ...(scrollable ? null : { flex: 1 }),
+        paddingVertical: compact ? 4 : 6,
+        borderRadius: compact ? 6 : 8,
+      }}
+    >
+      {({ isSelected }: { isSelected: boolean }) => (
+        <Tabs.Label
+          style={{
+            fontSize: 14,
+            fontWeight: '500',
+            color: isSelected ? c.foreground : c.muted,
+          }}
+        >
+          {option.label}
+        </Tabs.Label>
+      )}
+    </Tabs.Trigger>
+  ));
   return (
     <Tabs value={value} onValueChange={(v: string) => onChange(v)}>
       <Tabs.List
@@ -343,33 +385,24 @@ function OptionTabs({
           borderRadius: compact ? 8 : 12,
           borderWidth: HAIRLINE,
           borderColor: c.border,
+          ...(scrollable ? { overflow: 'hidden' as const } : null),
         }}
       >
-        <Tabs.Indicator
-          style={{
-            backgroundColor: c.segment,
-            borderRadius: compact ? 6 : 8,
-          }}
-        />
-        {options.map((option) => (
-          <Tabs.Trigger
-            key={option.id}
-            value={option.id}
-            style={{ flex: 1, paddingVertical: compact ? 4 : 6, borderRadius: compact ? 6 : 8 }}
-          >
-            {({ isSelected }: { isSelected: boolean }) => (
-              <Tabs.Label
-                style={{
-                  fontSize: 12,
-                  fontWeight: '500',
-                  color: isSelected ? c.foreground : c.muted,
-                }}
-              >
-                {option.label}
-              </Tabs.Label>
-            )}
-          </Tabs.Trigger>
-        ))}
+        {scrollable ? (
+          // The ONLY child of Tabs.List must be the ScrollView — the list's
+          // layout handler detects scroll mode by exactly that shape
+          // (children.length === 1 && displayName SCROLL_VIEW) and switches
+          // the indicator's measurement base from the list to the content.
+          <Tabs.ScrollView contentContainerStyle={{ flexDirection: 'row', gap: 4 }}>
+            {indicator}
+            {triggers}
+          </Tabs.ScrollView>
+        ) : (
+          <>
+            {indicator}
+            {triggers}
+          </>
+        )}
       </Tabs.List>
     </Tabs>
   );
@@ -630,6 +663,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                       })
                     }
                     c={c}
+                    scrollable
                   />
                 </InsetCard>
 

@@ -25,10 +25,11 @@ import {
   isDelegateCall,
   parseArgs,
   resultAt,
+  statusTone,
   toolGroupStats,
   type ToolCallsBlock,
 } from '@/lib/blocks';
-import { ToolIconChip, ToolInlineLabel, ToolStatusGlyph } from './ToolCallCard';
+import { ToolIconChip, ToolInlineLabel } from './ToolCallCard';
 import { AskUserQuestionCard } from './AskUserQuestionCard';
 import { DelegateBody } from './DelegateRow';
 import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
@@ -159,7 +160,10 @@ const ToolCallRow = memo(function ToolCallRow({
     >
       <Reanimated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)} style={styles.row}>
         <View style={styles.railCol}>
-          <ToolIconChip name={name} tone={loading ? 'accent' : 'default'} />
+          {/* Round 46: the chip's tone IS the status — accent while running,
+              green completed, red failed (statusTone). The old trailing
+              spinner/check/alert glyph is gone per the user's directive. */}
+          <ToolIconChip name={name} tone={statusTone(result?.status, loading)} />
           {!isLast && <View style={[styles.railLine, { backgroundColor: separator }]} />}
         </View>
         <View style={styles.bodyCol}>
@@ -177,7 +181,6 @@ const ToolCallRow = memo(function ToolCallRow({
           )}
           {!!errorText && <ErrorLine text={errorText} />}
         </View>
-        <ToolStatusGlyph loading={loading} status={result?.status} />
       </Reanimated.View>
     </Pressable>
   );
@@ -197,6 +200,11 @@ const styles = StyleSheet.create({
   group: {
     gap: 2,
     marginBottom: 8,
+    // Round 46 (user: "chained tool-call box margins are fine, the SINGLE
+    // tool call needs top margin"): the chain card roots at marginTop 8 —
+    // this flat single-row path now matches it so a lone tool call doesn't
+    // glue to the content above.
+    marginTop: 8,
   },
   headerRow: {
     flexDirection: 'row',

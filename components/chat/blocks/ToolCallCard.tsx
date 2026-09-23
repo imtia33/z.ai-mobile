@@ -8,17 +8,17 @@
  *   - soft tokens (15% alpha bg + soft-foreground) for status accents,
  *   - one `className` set — zero JS theme branching (uniwind dark: flips),
  *   - press feedback via PressableFeedback scale (0.985, 200ms),
- *   - Spinner for indeterminate states (lib default accent), status icons
- *     for terminal states (success/danger),
+ *   - Round 46: status rides the icon chip's soft tone (accent loading /
+ *     success green / danger red) — no separate spinner/status glyphs,
  *   - motion: FadeIn/FadeOut 200ms on entering rows.
  */
 import React, { memo } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View, type StyleProp, type TextStyle } from 'react-native';
-import { PressableFeedback, Spinner, Surface, useThemeColor } from 'heroui-native';
+import { PressableFeedback, Surface, useThemeColor } from 'heroui-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Reanimated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
-import { describeToolCall, getToolMeta, parseArgs, type ToolCallItem, type ToolResultItem, type ToolTone } from '@/lib/blocks';
+import { describeToolCall, getToolMeta, parseArgs, statusTone, type ToolCallItem, type ToolResultItem, type ToolTone } from '@/lib/blocks';
 
 // ─── Tone tokens (soft = 15% alpha bg + soft-foreground — HeroUI rule 5) ──
 
@@ -49,7 +49,10 @@ const ALL_ICON_TOKENS = [
 ] as const;
 
 /** Icon chip — rounded soft-tinted square with the tool glyph (round 39:
- *  the glyph is an amplify-icons SVG component — see lib/blocks TOOL_META). */
+ *  the glyph is an amplify-icons SVG component — see lib/blocks TOOL_META).
+ * Round 46 (user: the tool icon ITSELF carries the success/failure signal —
+ * no separate status glyph): call sites pass statusTone(status, loading,
+ * idle) so completed calls tint green, errors red, loading accent. */
 export const ToolIconChip = memo(function ToolIconChip({
   name,
   tone,
@@ -72,23 +75,6 @@ export const ToolIconChip = memo(function ToolIconChip({
   );
 });
 ToolIconChip.displayName = 'ToolIconChip';
-
-/** Terminal/loading status element of a tool row. */
-export const ToolStatusGlyph = memo(function ToolStatusGlyph({
-  loading,
-  status,
-}: {
-  loading: boolean;
-  status?: string;
-}) {
-  const [success, danger] = useThemeColor(['success', 'danger']);
-  if (loading) return <Spinner size="sm" />;
-  if (status === 'error') {
-    return <MaterialCommunityIcons name="alert-circle" size={16} color={danger} />;
-  }
-  return <MaterialCommunityIcons name="check-circle-outline" size={16} color={success} />;
-});
-ToolStatusGlyph.displayName = 'ToolStatusGlyph';
 
 /**
  * Inline tool label that swaps unicode arrows (→) for real icon glyphs.
@@ -155,9 +141,11 @@ export interface ToolCallCardProps {
 
 /**
  * One tool execution as a compact Surface card:
- *   [icon chip] label                        [spinner / ✓ / ✕]
+ *   [icon chip] label
  *               args summary (muted, 1 line)
  *               error line (danger) — only on error results
+ * (Round 46: the trailing spinner/check/alert glyph is GONE — the icon chip
+ * tints accent/green/red via statusTone instead, per the user's directive.)
  */
 export const ToolCallCard = memo(function ToolCallCard({
   name,
@@ -178,7 +166,7 @@ export const ToolCallCard = memo(function ToolCallCard({
   const body = (
     <Surface variant="secondary" className={className ? `gap-0.5 rounded-2xl p-3 ${className}` : 'gap-0.5 rounded-2xl p-3'}>
       <View style={styles.headerRow}>
-        <ToolIconChip name={name} tone={getToolMeta(name).tone} />
+        <ToolIconChip name={name} tone={statusTone(status, loading, getToolMeta(name).tone)} />
         <View style={styles.headerText}>
           <ToolInlineLabel text={summary} style={styles.label} />
           {!!subtitle && (
@@ -192,7 +180,6 @@ export const ToolCallCard = memo(function ToolCallCard({
             </Text>
           )}
         </View>
-        <ToolStatusGlyph loading={loading} status={status} />
       </View>
     </Surface>
   );

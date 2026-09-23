@@ -1794,10 +1794,21 @@ export default function ChatScreen() {
         });
       }
       // Live-stream connect: an unfinished last assistant (after the apply)
-      // means a server turn is ongoing — attach with the open's guard set;
-      // turns that already failed an attach this session fall through to
-      // the server-truth probe, which re-arms them when the server says the
-      // chat is still running.
+      // means a server turn is ongoing — ATTACH to the live stream.
+      //
+      // Round 46 (user: "the sync adds messages but does not reconnect the
+      // app with the ongoing stream"): the tail record was JUST fetched from
+      // the server — done:false IS current server truth, fresher than any
+      // stale attachTried entry (a failed/dead attempt from open or an
+      // earlier session this chat). A MANUAL sync is an explicit reconnect
+      // request, so the attach is FORCED: the attachTried entry is deleted
+      // first (the same re-arm the running-task poller does) and the
+      // listener attaches. The old fall-through-to-the-probe behavior
+      // silently depended on /api/tasks/running listing the chat — when that
+      // endpoint lagged or 403'd, the toast promised "Reconnecting…" and
+      // nothing ever listened. A genuinely dead turn still fails fast and
+      // harmlessly (the continue call answers an in-stream 404 → onError →
+      // isStreaming settles, no scary toast) and the next sync retries.
       //
       // Defense-in-depth gate: this block runs synchronously after the last
       // stale() check, so no send can interleave HERE — but if a future edit
@@ -1813,22 +1824,25 @@ export default function ChatScreen() {
         return; // finally still resets the syncing flags
       }
       const mergedTail = [...messagesRef.current].reverse().find(m => m.role === 'assistant');
-      let attached = false;
       const streamPending =
         !!mergedTail &&
         mergedTail.done === false &&
         !mergedTail.error &&
         !stoppedTurnIdsRef.current.has(mergedTail.id);
-      if (streamPending && !attachTriedRef.current.has(mergedTail!.id)) {
-        attached = true;
+      if (streamPending) {
+        attachTriedRef.current.delete(mergedTail!.id);
         void attachLiveStream(mergedTail!.id);
       }
+      // Server-truth probe still runs: it feeds runningChatIdsRef (the send
+      // guard) and catches the done-true/task-running race the record can
+      // miss. If the forced attach already started, its isStreaming flip
+      // makes the probe's own re-attach branch a no-op — no double listener.
       void probeRunningTasks({ reattach: true });
       // Feedback (toast-only — sync must never disturb the scroll).
       if (streamPending) {
         showToast({
           variant: 'accent',
-          label: attached ? 'Connected to the ongoing stream' : 'Reconnecting to the ongoing stream',
+          label: 'Connected to the ongoing stream',
           description: addedN > 0
             ? `Loaded ${addedN} new message${addedN === 1 ? '' : 's'}.`
             : 'Live content will stream in.',

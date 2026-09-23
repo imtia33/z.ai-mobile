@@ -162,6 +162,20 @@ export function isCallLoading(block: ToolCallsBlock, index: number, messageDone:
   return status !== 'completed' && status !== 'error';
 }
 
+/** Round 46 (user: the success/failure indicator rides the TOOL ICON itself —
+ * no separate status glyph): maps a call's loading/status onto the icon-chip
+ * TONE — loading → accent (the old spinner's signal), error → danger (red),
+ * completed → success (green), anything else → the caller's idle fallback.
+ * The chain steps already colored their bare glyphs this way (SubagentChain
+ * isError→iconError / isComplete→success); this brings rows and cards to the
+ * SAME semantics. */
+export function statusTone(status: string | undefined, loading: boolean, idle: ToolTone = 'default'): ToolTone {
+  if (loading) return 'accent';
+  if (status === 'error') return 'danger';
+  if (status === 'completed') return 'success';
+  return idle;
+}
+
 /** Round 39 display helper — the RESULT PAYLOAD for the detail modal:
  *  content_items when it carries parsed data, else the raw content string.
  *  (content_items falls back to [] whenever content fails JSON.parse, so an

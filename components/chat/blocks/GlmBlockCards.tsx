@@ -47,11 +47,11 @@ export const GlmToolCallCard = memo(function GlmToolCallCard({
         args={args}
         loading={loading}
         url={url || undefined}
-        className="mb-2"
+        className="my-2"
       />
     );
   }
-  return <ToolCallCard name={name} args={args} loading={loading} className="mb-2" />;
+  return <ToolCallCard name={name} args={args} loading={loading} className="my-2" />;
 });
 GlmToolCallCard.displayName = 'GlmToolCallCard';
 
@@ -107,7 +107,7 @@ export const GlmMcpCard = memo(function GlmMcpCard({ segment }: GlmSegmentProps)
       result={{ status } as never}
       subtitle={serverName ? `MCP · ${serverName}` : 'MCP'}
       url={typeof url === 'string' && url ? url : undefined}
-      className="mb-2"
+      className="my-2"
     />
   );
 });
