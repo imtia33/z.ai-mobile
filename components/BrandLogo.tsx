@@ -1,30 +1,26 @@
 /**
- * BrandLogo — the Z.ai brand mark (vector-free, asset-free, network-free).
+ * BrandLogo — the Z.ai brand mark.
  *
  * Task 5-b: this component previously ported Amplify's sidebar logo block
  * verbatim (amplify.jsx SVG glyph path on the #131415 / #EAEAEA tiles with
- * the #FF6149 "hover" glyph) — i.e. it rendered the AMPLIFY logo. That is
- * wrong for this app: the product is Z.ai, the accent is #0d9fff (--primary
- * in global.css / tokens) and the wordmark is "Z.ai".
+ * the #FF6149 "hover" glyph) — i.e. it rendered the AMPLIFY logo. That was
+ * replaced with a DIY accent tile + "Z" <Text> glyph.
  *
- * New design (matches the brand block already shipped on the login screen):
- *   - a rounded square tile filled with the z.ai brand accent (#0D9FFF,
- *     = theme(scheme).primary in BOTH schemes, so the mark is identical on
- *     dark #0a0a0c and light backgrounds);
- *   - a bold white "Z" glyph rendered as plain <Text> (RULES.md: every
- *     string inside <Text>; no SVG path, no image asset, no fetch);
- *   - an optional wordmark: "Z.ai" + optional subtitle line.
+ * Task 10 (user: "in the sidebar use the actual z ai icon that is used as
+ * app icon"): the DIY tile is REPLACED by the real app icon asset
+ * (`assets/images/icon.png` — the same file app.json registers as the app's
+ * icon), so the sidebar brand row shows the identical mark the launcher
+ * does. The icon PNG carries its own dark rounded-square background, so no
+ * tile frame / accent fill is layered under it anymore; a small borderRadius
+ * only keeps the clip crisp across sizes.
  *
- * Radius: the tile uses the `rounded-lg` tailwind utility (uniwind) so the
- * corner radius comes from the HeroUI radius scale (--radius-lg =
- * calc(var(--radius) * 1), --radius: 0.5rem) instead of a hardcoded pixel
- * value — HeroUI owns the rounding system, per the global.css directive.
+ *   - an optional wordmark: "Z.ai" + optional subtitle line (unchanged).
  *
  * Sizes: `sizeVariant` sm(28) / md(40) / lg(56). md matches the history
  * drawer's brand row (the login tile is the lg-class 64 box built inline
  * there). Consumers are free to pass `children` to replace the wordmark.
  */
-import { View, Text, useColorScheme } from 'react-native';
+import { Image, View, Text, useColorScheme } from 'react-native';
 import type { ReactNode } from 'react';
 import { theme, resolveScheme, type SchemeName } from '@/constants/tokens';
 
@@ -57,27 +53,18 @@ export function BrandLogo({
   const c = theme(scheme);
 
   const size = SIZE_VARIANTS[sizeVariant];
-  // Bold "Z" fills ~55% of the tile (login screen brand tile: 30/64 ≈ 47%
-  // visually — 0.55 reads slightly better at the smaller sidebar size).
-  const glyphSize = Math.round(size * 0.55);
 
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-      {/* Tile — z.ai accent (#0D9FFF via --primary in both schemes) + white
-          "Z". Radius comes from the HeroUI scale via the rounded-lg utility
-          (uniwind), NOT a hardcoded borderRadius. */}
-      <View
-        className="rounded-lg"
-        style={{
-          width: size,
-          height: size,
-          backgroundColor: c.primary,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <Text style={{ fontSize: glyphSize, fontWeight: '700', color: c.accentForeground }}>Z</Text>
-      </View>
+      {/* The ACTUAL app icon (app.json "icon") — the launcher mark itself,
+          exactly as the user directed. The PNG has its own dark
+          rounded-square background; borderRadius only keeps the clip crisp
+          at the small sidebar sizes. */}
+      <Image
+        source={require('@/assets/images/icon.png')}
+        alt="Z.ai"
+        style={{ width: size, height: size, borderRadius: Math.round(size * 0.22) }}
+      />
 
       {showWordmark &&
         (children ?? (

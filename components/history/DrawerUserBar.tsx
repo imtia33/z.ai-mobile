@@ -43,24 +43,19 @@ import { useRouter } from 'expo-router';
 import { Switch } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
-import { listAccounts, type AccountProfile } from '@/lib/accounts';
+import { listAccounts, getAccountToken, type AccountProfile } from '@/lib/accounts';
+import { resolveAvatarSource } from '@/lib/avatar';
 import { showErrorToast, showToast } from '@/lib/toast';
 import { useSession } from '@/lib/session';
-import { api } from '@/lib/api';
 import { useAppTheme } from '@/lib/theme';
 import { theme, dropdownShadowStyle, alpha, type ColorPalette } from '@/constants/tokens';
 
-/** Normalize a profile_image_url for RN <Image>: the web is same-origin so
- *  it renders chat.z.ai-RELATIVE paths ("/api/v1/files/…") directly — mobile
- *  must prefix the chat base. Absolute http(s) (the OAuth2 provider identity
- *  avatar — GitHub/Google/etc) passes through untouched. Returns null for
- *  the literal default "/user.png" and empty values (glyph fallback). */
-function resolveAvatarUri(raw: string | null | undefined): string | null {
-  const value = raw?.trim();
-  if (!value || value === '/user.png') return null;
-  if (/^https?:\/\//.test(value)) return value;
-  return `${api.chatBaseUrl}${value.startsWith('/') ? '' : '/'}${value}`;
-}
+/** Avatar <Image> sources resolve through lib/avatar.ts — the shared
+ *  authenticated resolver. Absolute OAuth-provider URLs pass through; the
+ *  relative z.ai file paths are COOKIE-gated (R6 §5 L122, Bearer-only →
+ *  401), so the session JWT from the user response rides along as
+ *  `Cookie: token=…` + `Authorization: Bearer` headers (see lib/avatar.ts
+ *  for the full evidence trail). "/user.png"/empty/no-token → glyph. */
 
 interface Props {
   /** Opens the settings sheet — the screen closes the drawer first. */
@@ -135,7 +130,7 @@ function MenuItem({
 
 export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }: Props) {
   const router = useRouter();
-  const { user, signOut, switchAccount } = useSession();
+  const { user, token, signOut, switchAccount } = useSession();
   // The theme context IS the effective scheme (Appearance override applied
   // at the root) — the popup repaints with the switch flip automatically.
   const { isDark, setPref } = useAppTheme();
@@ -146,14 +141,25 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
   // Registered accounts (multi-account) — loaded when the popup opens and
   // re-loaded when the active user changes (a switch swaps the check chip).
   const [accounts, setAccounts] = useState<AccountProfile[]>([]);
+  // Per-account stored JWTs — a relative-path account avatar can only be
+  // fetched with THAT account's token (files are per-user server-side).
+  const [accountTokens, setAccountTokens] = useState<Record<string, string | null>>({});
   const [switchingId, setSwitchingId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!menuOpen) return;
     let cancelled = false;
     listAccounts()
-      .then((list) => {
-        if (!cancelled) setAccounts(list);
+      .then(async (list) => {
+        if (cancelled) return;
+        setAccounts(list);
+        const tokens: Record<string, string | null> = {};
+        await Promise.all(
+          list.map(async (a) => {
+            tokens[a.userId] = await getAccountToken(a.userId).catch(() => null);
+          }),
+        );
+        if (!cancelled) setAccountTokens(tokens);
       })
       .catch(() => {});
     return () => {
@@ -258,14 +264,15 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
 
   // R1 §4.1 + OAuth avatar parity (user: "web uses to show actual oauth2
   // provider identity avatar icon but we dont show it in the mobile app"):
-  // relative chat.z.ai paths now resolve via resolveAvatarUri; only the
-  // literal default "/user.png" / empty falls back to the account glyph.
-  const avatarUri = resolveAvatarUri(user?.profile_image_url);
+  // the avatar now loads AUTHENTICATED — the session JWT from the user data
+  // response authenticates the cookie-gated files endpoint via Image
+  // headers; only "/user.png"/empty/no-token falls back to the glyph.
+  const avatarSource = resolveAvatarSource(user?.profile_image_url, token);
 
   const renderAvatar = (size: number) =>
-    avatarUri ? (
+    avatarSource ? (
       <Image
-        source={{ uri: avatarUri }}
+        source={avatarSource}
         alt={`${displayName} avatar`}
         style={{ width: size, height: size, borderRadius: size / 2 }}
       />
@@ -286,14 +293,17 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
       </View>
     );
 
-  /** Mini avatar for account rows — the same resolveAvatarUri rule as the
-   *  identity avatar (relative chat.z.ai paths resolve, provider URLs pass
-   *  through); anything else falls back to an initial tile. */
+  /** Mini avatar for account rows — the same authenticated rule as the
+   *  identity avatar, but with THAT account's stored JWT (files are
+   *  per-user server-side, so the active token cannot fetch them). */
   const renderAccountAvatar = (account: AccountProfile, size: number) => {
-    const accountAvatarUri = resolveAvatarUri(account.avatar);
-    return accountAvatarUri ? (
+    const accountAvatarSource = resolveAvatarSource(
+      account.avatar,
+      accountTokens[account.userId] ?? null,
+    );
+    return accountAvatarSource ? (
       <Image
-        source={{ uri: accountAvatarUri }}
+        source={accountAvatarSource}
         alt={`${account.name || 'Account'} avatar`}
         style={{ width: size, height: size, borderRadius: size / 2 }}
       />

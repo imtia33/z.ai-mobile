@@ -588,9 +588,9 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
             >
               {/* Brand block — ProjectSidebar.tsx:688–716 STRUCTURE (brand
                   tile + wordmark; brand click = guarded new chat, 697–703).
-                  The mark itself is the Z.ai BrandLogo (accent tile,
-                  white "Z", "Z.ai" wordmark) — Task 5-b replaced the Amplify
-                  logo tile that was previously ported here verbatim. */}
+                  The mark is the Z.ai BrandLogo — since Task 10 it renders
+                  the REAL app icon (assets/images/icon.png, the launcher
+                  mark) + the "Z.ai" wordmark, per user directive. */}
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                 <Pressable
                   onPress={handleNewChatPress}

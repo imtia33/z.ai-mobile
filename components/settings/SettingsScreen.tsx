@@ -67,7 +67,8 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { AuthBottomSheet, type AuthBottomSheetRef, type AuthSheetMode, type CapturedAccountProfile } from '@/components/AuthWebView';
 import { alpha, resolveScheme, theme, type ColorPalette } from '@/constants/tokens';
-import { listAccounts, removeAccount, saveAccount, type AccountProfile } from '@/lib/accounts';
+import { listAccounts, getAccountToken, removeAccount, saveAccount, type AccountProfile } from '@/lib/accounts';
+import { resolveAvatarSource } from '@/lib/avatar';
 import type { AuthMethod, SessionUser } from '@/lib/api';
 import { api } from '@/lib/api';
 import { fetchModels } from '@/lib/chat-api';
@@ -167,12 +168,17 @@ async function openExternal(url: string): Promise<void> {
   }
 }
 
-function Avatar({ uri, name, size, t }: { uri?: string; name: string; size: number; t: Palette }) {
-  const isHttp = !!uri && /^https?:\/\//.test(uri);
-  if (isHttp) {
-    return <Image source={{ uri }} alt={`${name} avatar`} style={{ width: size, height: size, borderRadius: size / 2 }} />;
+/** Avatar — authenticated source resolution via lib/avatar.ts: absolute
+ *  OAuth-provider URLs render directly; RELATIVE z.ai paths (the
+ *  cookie-gated files endpoint, R6 §5 L122) load with the session JWT as
+ *  `Cookie: token=…` + Bearer headers when a token is supplied — without a
+ *  token they would 401, so they fall back to the initial tile. */
+function Avatar({ uri, name, size, t, token }: { uri?: string; name: string; size: number; t: Palette; token?: string | null }) {
+  const source = resolveAvatarSource(uri, token ?? null);
+  if (source) {
+    return <Image source={source} alt={`${name} avatar`} style={{ width: size, height: size, borderRadius: size / 2 }} />;
   }
-  // profile_image_url is "/user.png" (relative) on the wire (R1 §4.1) — render an initial tile.
+  // "/user.png" (R1 §4.1), empty, or an unauthenticated relative path — render an initial tile.
   const initial = (name || 'Z').charAt(0).toUpperCase();
   return (
     <View
@@ -302,11 +308,15 @@ function ProfilePane({
   t,
   user,
   authMethod,
+  token,
   onSignOut,
 }: {
   t: Palette;
   user: SessionUser | null;
   authMethod: AuthMethod | null;
+  /** Session JWT — authenticates the avatar when profile_image_url is a
+   *  relative (cookie-gated) z.ai path (lib/avatar.ts). */
+  token?: string | null;
   onSignOut: () => Promise<void>;
 }) {
   const confirmSignOut = () => {
@@ -337,7 +347,7 @@ function ProfilePane({
     <>
       <SectionCard title="Identity" icon="account-circle-outline" t={t}>
         <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
-          <Avatar uri={user.profile_image_url} name={user.name} size={56} t={t} />
+          <Avatar uri={user.profile_image_url} name={user.name} size={56} token={token} t={t} />
           <View style={{ flex: 1, marginLeft: 14 }}>
             <Text style={{ fontSize: 17, fontWeight: '700', color: t.text }} numberOfLines={1}>
               {user.name}
@@ -732,6 +742,7 @@ function AccountRow({
   onSwitchPress,
   onRemovePress,
   last,
+  token,
   t,
 }: {
   account: AccountProfile;
@@ -741,6 +752,9 @@ function AccountRow({
   onSwitchPress: () => void;
   onRemovePress: () => void;
   last: boolean;
+  /** That account's stored JWT — relative-path avatars are per-user
+   *  server-side and can only load with their own token. */
+  token?: string | null;
   t: Palette;
 }) {
   return (
@@ -757,7 +771,7 @@ function AccountRow({
         opacity: pressed && !switching ? 0.55 : 1,
       })}
     >
-      <Avatar uri={account.avatar || undefined} name={account.name} size={38} t={t} />
+      <Avatar uri={account.avatar || undefined} name={account.name} size={38} token={token} t={t} />
       <View style={{ flex: 1, marginLeft: 12 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <Text
@@ -845,6 +859,9 @@ function AccountsPane({
   onSwitch: (userId: string) => Promise<SessionUser | null>;
 }) {
   const [accounts, setAccounts] = useState<AccountProfile[]>([]);
+  // Per-account stored JWTs — relative-path avatars load with their own
+  // account's token (files are per-user server-side).
+  const [accountTokens, setAccountTokens] = useState<Record<string, string | null>>({});
   const [loading, setLoading] = useState(true);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
@@ -857,7 +874,15 @@ function AccountsPane({
   const reload = useCallback(async () => {
     setLoading(true);
     try {
-      setAccounts(await listAccounts());
+      const list = await listAccounts();
+      setAccounts(list);
+      const tokens: Record<string, string | null> = {};
+      await Promise.all(
+        list.map(async (a) => {
+          tokens[a.userId] = await getAccountToken(a.userId).catch(() => null);
+        }),
+      );
+      setAccountTokens(tokens);
     } finally {
       setLoading(false);
     }
@@ -991,6 +1016,7 @@ function AccountsPane({
               isActive={!!activeUser && account.userId === activeUser.id}
               switching={switchingId === account.userId}
               removeArmed={confirmRemoveId === account.userId}
+              token={accountTokens[account.userId] ?? null}
               onSwitchPress={() => {
                 if (switchingId) return;
                 if (activeUser && account.userId === activeUser.id) return;
@@ -1080,7 +1106,7 @@ interface SettingsScreenProps {
 
 export function SettingsScreen({ onClose, initialTab }: SettingsScreenProps) {
   const router = useRouter();
-  const { user, authMethod, signOut, sessionEpoch, switchAccount } = useSession();
+  const { user, token, authMethod, signOut, sessionEpoch, switchAccount } = useSession();
   // The theme context IS the effective scheme (Appearance override applied at
   // the root) — same source DrawerUserBar reads.
   const { isDark } = useAppTheme();
@@ -1097,7 +1123,7 @@ export function SettingsScreen({ onClose, initialTab }: SettingsScreenProps) {
   const renderPane = () => {
     switch (activeTab) {
       case 'profile':
-        return <ProfilePane t={t} user={user} authMethod={authMethod} onSignOut={signOut} />;
+        return <ProfilePane t={t} user={user} authMethod={authMethod} token={token} onSignOut={signOut} />;
       case 'accounts':
         return <AccountsPane t={t} epoch={sessionEpoch} activeUser={user} onSwitch={switchAccount} />;
       case 'appearance':

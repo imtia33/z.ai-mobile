@@ -16,7 +16,7 @@
  */
 import React from 'react';
 import { View, Text, useColorScheme } from 'react-native';
-import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import Svg, { Rect } from 'react-native-svg';
 import { PressableFeedback } from 'heroui-native';
 import { pressScaleIcon } from '@/lib/motion';
 import { theme, resolveScheme, primitives } from '@/constants/tokens';
@@ -62,7 +62,15 @@ export function ChatHeader({
         accessibilityRole="button"
         accessibilityLabel="Chat history"
       >
-        <Icon name="menu" size={24} color={textColor} />
+        {/* User-provided menu glyph (three staggered bars: short top-right,
+            full middle, short bottom-left) — rendered with react-native-svg
+            primitives so the fill tracks the theme (the source SVG's
+            hardcoded #FFF is replaced by the palette foreground). */}
+        <Svg width={21} height={14} viewBox="0 0 21 14" fill="none">
+          <Rect x={7} y={0} width={14} height={3} rx={1} fill={textColor} />
+          <Rect x={0} y={5} width={21} height={4} rx={1} fill={textColor} />
+          <Rect x={0} y={11} width={13} height={3} rx={1} fill={textColor} />
+        </Svg>
       </PressableFeedback>
 
       {/* Title */}
