@@ -69,9 +69,10 @@
       "typedRoutes": true,
       "reactCompiler": false
     },
+    "owner": "axistro",
     "extra": {
       "eas": {
-        "projectId": ""
+        "projectId": "6e9951a1-03d8-4824-9f57-6ffa0f8acd19"
       }
     }
   }
