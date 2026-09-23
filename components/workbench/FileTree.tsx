@@ -5,7 +5,8 @@
  * SPEC SOURCE: microsoft/vscode @ 45dd7fa (sparse clone; every number cited in
  * explorer-theme.ts). The behavior below is VS Code's default configuration:
  *
- *  · Rows 22px, flex, center (ExplorerDelegate.ITEM_HEIGHT, explorerViewer.ts:80).
+ *  · Rows 26px (mobile scale — VS Code exact: 22), flex, center
+ *    (ExplorerDelegate.ITEM_HEIGHT, explorerViewer.ts:80).
  *    NOTE: intentionally NOT the 44px RULES.md touch target — this screen is a
  *    deliberate VS Code replica (user directive overrides house rule).
  *  · Indent 8px/level; row at depth d (0-based) starts at 8×(d+1)
@@ -30,14 +31,19 @@
  *    segment toggles expansion.
  *  · explorer.sortOrder 'default': folders before files, case-insensitive
  *    name order with a case-sensitive tiebreak (files.contribution.ts:520-545).
- *  · Bottom padding = one extra 22px row (explorerView.ts:575).
+ *  · Bottom padding = one extra row (explorerView.ts:575).
  *  · Selection = activeSelection (a tap focuses the tree): bg #04395E dark /
  *    #E8E8E8 light, text #FFFFFF/#000000, 1px inset focusAndSelectionOutline
  *    (listWidget.ts:980-1007; dark_modern/light_modern + fallbacks).
- *  · Pressed = hover analog: list.hoverBackground; indent guides
- *    (renderIndentGuides 'onHover', listService.ts:1424-1429) render at the
- *    40% inactive stroke while a row is pressed, with the pressed/selected
- *    row's ancestor guides at the full stroke (abstractTree.ts:3047-3048).
+ *  · Indent guides — renderIndentGuides is 'always' for this port (the
+ *    sanctioned 'onHover' default needs a mouse; on touch it meant the guides
+ *    only flashed while pressing — user 2026-09-23: "the vertical line …
+ *    should be always visible if open"). ACTIVE (full-stroke) rails follow
+ *    abstractTree.ts:567-602 _onDidChangeActiveNodes: an EXPANDED folder owns
+ *    its own rail, a file/collapsed node's PARENT owns its rail. This port
+ *    lights the expanded folder's rail for as long as it stays open (the
+ *    touch analog of focus) plus the selected file's parent rail; every
+ *    other guide renders at the 40% inactive stroke.
  *  · Tapping a folder row toggles expansion and NEVER opens (explorerView.ts:
  *    599-612); tapping a file opens it (:613-620).
  *
@@ -246,10 +252,18 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
     });
   }, []);
 
-  /** renderIndentGuides 'onHover' touch analog: any pressed row ≙ the list is
-   * hovered → ALL rows show their guides at the inactive stroke; the pressed
-   * or selected row's own ancestor guides render at full stroke. */
-  const [guidesHover, setGuidesHover] = useState(false);
+  /** ACTIVE indent-guide rails (abstractTree.ts:567-602): every OPEN folder
+   *  owns its own vertical rail for as long as it is open (user: "should be
+   *  always visible if open"), plus the selected file's parent (the VS Code
+   *  focus rule for a non-collapsed node's parent). */
+  const activeRails = useMemo(() => {
+    const rails = new Set<string>(expanded);
+    if (selectedFile) {
+      const segs = selectedFile.split('/').filter(Boolean);
+      if (segs.length > 1) rails.add(segs.slice(0, -1).join('/'));
+    }
+    return rails;
+  }, [expanded, selectedFile]);
 
   const renderNode = useCallback(
     ({ item }: { item: TreeNode }) => {
@@ -261,7 +275,6 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
       // twistie recolors on selection (list.activeSelectionIconForeground);
       // Seti file glyphs keep their theme color.
       const twistieColor = isSelected ? p.activeSelectionIconForeground : p.rowForeground;
-      const guidesActive = guidesHover || isSelected;
 
       return (
         <Pressable
@@ -271,8 +284,6 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
             if (item.kind === 'folder') toggleFolder(item.fullPath);
             else onFileSelect?.(item.fullPath);
           }}
-          onPressIn={() => setGuidesHover(true)}
-          onPressOut={() => setGuidesHover(false)}
           style={({ pressed }) => [
             styles.row,
             rowBg !== undefined && { backgroundColor: rowBg },
@@ -281,23 +292,26 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
           ]}
         >
           {/* .monaco-tl-indent — 1px guides at x = 16 + 8k, one per ancestor
-              level ≥ 2 (abstractTree.ts:546; hidden for depth < 2). */}
-          {guidesActive &&
-            depth >= 1 &&
-            Array.from({ length: depth }, (_, k) => (
-              <View
-                key={`guide-${k}`}
-                style={[
-                  styles.indentGuide,
-                  { left: 16 + k * 8 },
-                  guidesHover && styles.indentGuideInactive,
-                ]}
-              />
-            ))}
+              level (abstractTree.ts:546; none for root children). ALWAYS
+              rendered ('always' mode); full stroke when this level's ancestor
+              folder is an active rail (open folder / selected file's parent),
+              40% stroke otherwise (tree.css:28-34 + theme tokens). */}
+          {depth >= 1 &&
+            Array.from({ length: depth }, (_, k) => {
+              const pathSegs = item.fullPath.split('/');
+              const railOwner = pathSegs.slice(0, k + 1).join('/');
+              const railActive = activeRails.has(railOwner);
+              return (
+                <View
+                  key={`guide-${k}`}
+                  style={[styles.indentGuide, { left: 16 + k * 8 }, !railActive && styles.indentGuideInactive]}
+                />
+              );
+            })}
 
           {item.kind === 'folder' ? (
             <>
-              {/* Folder twistie: paddingLeft = indentSize, 16px chevron rotated
+              {/* Folder twistie: paddingLeft = indentSize, chevron rotated
                   -90° when collapsed, translateX(3px), 6px gap (tree.css:45-68). */}
               <View
                 style={[
@@ -307,7 +321,7 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
               >
                 <CodiconGlyph
                   name="chevron-down"
-                  size={16}
+                  size={TWISTIE_WIDTH}
                   color={twistieColor}
                   style={expanded.has(item.fullPath) ? undefined : styles.twistieCollapsed}
                 />
@@ -365,7 +379,7 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
         </Pressable>
       );
     },
-    [expanded, guidesHover, onFileSelect, p, scheme, selectedFile, splitCompression, styles, toggleFolder],
+    [activeRails, expanded, onFileSelect, p, scheme, selectedFile, splitCompression, styles, toggleFolder],
   );
 
   return (
@@ -390,8 +404,10 @@ const createStyles = (p: ReturnType<typeof explorerPalette>) =>
     row: {
       flexDirection: 'row',
       alignItems: 'center',
-      height: ROW_HEIGHT, // VS Code explorer row: exactly 22px
-      overflow: 'hidden',
+      height: ROW_HEIGHT, // mobile-scaled explorer row (VS Code exact: 22)
+      // NO overflow:'hidden' here — the Seti glyph's font box is as tall as the
+      // row and must be allowed to draw edge-to-edge (clipping it was the
+      // "icon getting cut off" bug; labelWrap clips the LABEL instead).
     },
     // 1px inset outline — list.focusAndSelectionOutline (listWidget.ts:980-1007)
     rowSelectedOutline: { borderWidth: 1, borderColor: p.focusAndSelectionOutline },
@@ -400,10 +416,10 @@ const createStyles = (p: ReturnType<typeof explorerPalette>) =>
       top: 0,
       bottom: 0,
       width: 1,
-      backgroundColor: p.indentGuidesStroke, // tree.indentGuidesStroke (active)
+      backgroundColor: p.indentGuidesStroke, // tree.indentGuidesStroke (ACTIVE rail)
     },
     indentGuideInactive: {
-      backgroundColor: p.inactiveIndentGuidesStroke, // 40% on hover
+      backgroundColor: p.inactiveIndentGuidesStroke, // 40% — tree.inactiveIndentGuidesStroke
     },
     twistie: {
       height: ROW_HEIGHT,

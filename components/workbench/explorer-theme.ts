@@ -1,5 +1,5 @@
 /**
- * explorer-theme.ts — VS Code Explorer color/size spec, exact values.
+ * explorer-theme.ts — VS Code Explorer color/size spec.
  *
  * Sources (microsoft/vscode @ 45dd7fa, researched 1:1 — no approximations):
  *  · Sizes: ExplorerDelegate.ITEM_HEIGHT = 22 (workbench/contrib/files/browser/
@@ -16,26 +16,37 @@
  *    fallbacks (platform/theme/common/colors/listColors.ts, baseColors.ts,
  *    miscColors.ts). Dark Modern defines NO list.* keys → fallbacks apply;
  *    Light Modern overrides selection/hover to greys.
+ *
+ * MOBILE LEGIBILITY SCALE (2026-09-23, user: "the font is too small, the icon
+ * container is small as well — it's getting cut off"): the desktop px above are
+ * unreadable at phone size and the 19.5px Seti glyph overflows its 16px box
+ * inside a 22px row. Every constant below therefore carries the EXACT VS Code
+ * value in a comment next to the shipped mobile value — colors stay exact,
+ * sizes are the sanctioned mobile bump.
  */
 
 /** Light vs dark side of a VS Code theme pair. */
 export type VsScheme = 'dark' | 'light';
 
-/** Row geometry — VS Code explorer, exact px. */
-export const ROW_HEIGHT = 22; // explorerViewer.ts:80 (height & line-height)
-export const INDENT_PER_LEVEL = 8; // workbench.tree.indent default (listService.ts:1417)
-export const LABEL_FONT_SIZE = 13; // workbench shell font-size (style.css:48-55)
-export const LABEL_LINE_HEIGHT = 22; // explorerviewlet.css:17-21
-/** Seti icon font-size: 150% of the 13px base (fileIconThemeData.ts:412). */
-export const SETI_ICON_FONT_SIZE = LABEL_FONT_SIZE * 1.5; // 19.5
-/** .file-icon::before box: width 16, height 22, padding-right 6 (iconlabel.css:14-32). */
-export const ICON_BOX = 16;
-export const ICON_GAP = 6;
-/** Twistie: 16px chevron slot, visually shifted +3px (tree.css:45-55). */
-export const TWISTIE_WIDTH = 16;
-export const TWISTIE_TRANSLATE_X = 3;
+/** Row geometry — VS Code explorer anatomy, mobile-scaled (user 2026-09-23).
+ *  VS Code exact: 22 (explorerViewer.ts:80 height & line-height). */
+export const ROW_HEIGHT = 26;
+export const INDENT_PER_LEVEL = 8; // workbench.tree.indent default (listService.ts:1417) — exact
+export const LABEL_FONT_SIZE = 14; // VS Code exact: 13 (workbench shell, style.css:48-55)
+export const LABEL_LINE_HEIGHT = 26; // VS Code exact: 22 (explorerviewlet.css:17-21) = ROW_HEIGHT
+/** Seti icon font-size: 150% of the label base (fileIconThemeData.ts:412). */
+export const SETI_ICON_FONT_SIZE = LABEL_FONT_SIZE * 1.5; // 21 (VS Code: 19.5)
+/** .file-icon::before box: padding-right 6 (iconlabel.css:14-32). Width is the
+ *  mobile bump — VS Code exact: 16; the glyph is centered with an explicit
+ *  line-height so nothing clips (user: "icon container … getting cut off"). */
+export const ICON_BOX = 20;
+export const ICON_GAP = 6; // exact
+/** Twistie: chevron slot, visually shifted +3px (tree.css:45-55).
+ *  VS Code exact: 16 — scaled with the row. */
+export const TWISTIE_WIDTH = 18;
+export const TWISTIE_TRANSLATE_X = 3; // exact
 /** Tree bottom padding: one extra blank row (explorerView.ts:575). */
-export const TREE_BOTTOM_PADDING = 22;
+export const TREE_BOTTOM_PADDING = ROW_HEIGHT;
 /** codicon twistie glyph — codicon.treeItemExpanded ≡ \uEAB4 (chevron-down shape;
  *  collapsed state rotates it -90°, tree.css:66-68). */
 export const TWISTIE_CODEPOINT = 0xeab4;

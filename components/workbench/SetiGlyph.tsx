@@ -42,10 +42,14 @@ interface SetiGlyphProps {
   height?: number;
 }
 
-/** Seti file icon: 16px box + 6px trailing gap, glyph at 19.5px, theme color. */
+/** Seti file icon: box + trailing gap, glyph at 150% of the label base, theme
+ *  color. The Text carries an explicit lineHeight = row height — a 25px glyph
+ *  font inside a 26px line box centers like VS Code's `line-height: inherit`
+ *  and can NOT be clipped by the row (user: "icon container … getting cut
+ *  off"); the box width is the roomier mobile ICON_BOX. */
 export const SetiGlyph = memo(({ def, boxSize = ICON_BOX, height = ROW_HEIGHT }: SetiGlyphProps) => (
   <View style={[styles.box, { width: boxSize, height, marginRight: ICON_GAP }]}>
-    <Text style={[styles.setiText, { color: def.color }]}>
+    <Text style={[styles.setiText, { color: def.color, lineHeight: height }]}>
       {String.fromCodePoint(def.cp)}
     </Text>
   </View>
@@ -89,6 +93,8 @@ const styles = StyleSheet.create({
     fontFamily: SETI_FONT_FAMILY,
     fontSize: SETI_ICON_FONT_SIZE * SETI_SIZE_RATIO,
     includeFontPadding: false,
+    // lineHeight is injected per-instance (= row height) so the font's tall
+    // line box can never exceed the visible row and get clipped.
   },
   codiconText: {
     fontFamily: CODICON_FONT_FAMILY,

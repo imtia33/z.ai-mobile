@@ -69,8 +69,9 @@ const createStyles = (t: ReturnType<typeof theme>) =>
     segmentRow: { flexDirection: 'row', alignItems: 'center', flexShrink: 1 },
     lastSegment: { flexDirection: 'row', alignItems: 'center', flexShrink: 1 },
     // text colors ride inline — t.muted (segment) / t.foreground (last segment)
-    segmentText: { fontSize: 12, color: t.muted },
+    // 2026-09-23: bumped with the tree's mobile legibility scale (was 12 / 12.5).
+    segmentText: { fontSize: 13, color: t.muted },
     // SetiGlyph carries the 6px trailing gap (VS Code .file-icon::before)
-    lastText: { fontSize: 12.5, fontWeight: '700', color: t.foreground },
+    lastText: { fontSize: 13.5, fontWeight: '700', color: t.foreground },
     chevron: { marginHorizontal: 2 },
   });
