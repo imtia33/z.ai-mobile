@@ -8,6 +8,35 @@
  * handle bar, scenes as Tabs, no Done button, tighter padding, no row
  * icons):
  * iOS inset-grouped settings anatomy on the SAME @expo/ui sheet shell.
+ *
+ * PARITY ROUND (2026-09-23, user):
+ *   - Scene Tabs start with NOTHING selected — no 'General' tab. Unselected
+ *     = General Agent (web parity: web's general agent sends
+ *     flags ["general_agent"], R2 §2). Tapping a focused tab again unselects
+ *     it (heroui Tabs.Trigger always fires onValueChange, even re-tapping the
+ *     active one — verified in lib/module/primitives/tabs/tabs.js — so the
+ *     toggle lives in our onChange). A value matching no Trigger hides the
+ *     indicator (tabs.animation.js renders width/height 0 + opacity 0 when
+ *     the value has no measurement), so 'general_agent' as Tabs value is the
+ *     clean "none focused" state.
+ *   - Every agent sub-section (Writing Mode, Tone & Style, Primary Output,
+ *     Data Insight Mode) is the SAME rounded inset card as the scene picker
+ *     (InsetCard below) — user: "like how agent scene container is rounded,
+ *     we need to round writing mode / primary output / data insight mode
+ *     container".
+ *   - Sheet is AUTO-FIT (user: "the bottom sheet needs to go up auto when
+ *     picked writing or insight, but only the amount the contents needs"):
+ *     no snapPoints → enableDynamicSizing. Verified per platform in
+ *     @expo/ui src/community/bottom-sheet/: iOS = SwiftUI
+ *     .presentationDetents([.height(measuredContentHeight)]) re-computed via
+ *     a GeometryReader preference (BottomSheetView.swift) so the sheet
+ *     animates up/down as cascade cards mount/unmount; Android = Material3
+ *     ModalBottomSheet + RNHostView matchContents; web = vaul with natural
+ *     content height. Content must therefore be INTRINSIC height — no
+ *     flex:1/ScrollView inside the sheet (flex would collapse to 0 in the
+ *     content-sized host). If content exceeds the screen the native sheet
+ *     clamps (SwiftUI caps .height detents) — acceptable: cascade content
+ *     fits every supported device.
  *   - Header: 20/600 title + 13 muted subtitle. NO CloseButton (pan-down +
  *     the native grabber close the sheet; user directive).
  *   - NO custom grabber pill (the native sheet already draws one — the added
@@ -21,7 +50,8 @@
  *     readout, then per-scene cascade cards — Writing: mode segmented control
  *     + Tone & Style check list (heroui ListGroup) + Primary Output;
  *     Data Insight: mode segmented control + attach hint + Primary Output;
- *     Full-Stack / AI Slides: static hint cards.
+ *     Full-Stack / AI Slides: static hint cards. All cascade sections are
+ *     InsetCards matching the scene picker (see PARITY ROUND above).
  *   - NO "Done" button (user: "there should not be any need for done button"
  *     — every change applies live via onChange; pan-down dismisses).
  *   - `disabled` (chat started / existing chat): every onChange is gated —
@@ -82,7 +112,9 @@ import {
     StyleSheet,
     Text,
     useColorScheme,
+    useWindowDimensions,
     View,
+    type ViewStyle,
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
@@ -127,8 +159,11 @@ interface Props {
   disabled?: boolean;
 }
 
+// Focusable scene tabs — 'general_agent' is deliberately NOT a tab:
+// unselected = General Agent (user: "remove the general option — on default
+// agent mode picked general will be selected… unfocus by clicking again",
+// web parity). The tabs therefore only carry scenes WITH cascade options.
 const SCENES: { id: AgentScene; label: string; tab: string }[] = [
-  { id: 'general_agent', label: 'General Agent', tab: 'General' },
   { id: 'web_dev', label: 'Full-Stack', tab: 'Full-Stack' },
   { id: 'write', label: 'Writing', tab: 'Writing' },
   { id: 'analysis', label: 'Data Insight', tab: 'Insight' },
@@ -187,6 +222,39 @@ function SectionLabel({ children, color }: { children: string; color: string }) 
     >
       {children}
     </Text>
+  );
+}
+
+// Rounded inset card — the ONE container treatment for every agent
+// sub-section (scene picker, Writing Mode, Tone & Style, Primary Output,
+// Data Insight Mode). c.background well + hairline border + 12 radius, so
+// all cards read as the same control (user parity round).
+function InsetCard({
+  c,
+  children,
+  style,
+}: {
+  c: ColorPalette;
+  children: React.ReactNode;
+  style?: ViewStyle;
+}) {
+  return (
+    <View
+      style={[
+        {
+          backgroundColor: c.background,
+          borderRadius: 12,
+          borderWidth: HAIRLINE,
+          borderColor: c.border,
+          padding: 12,
+          gap: 10,
+          marginBottom: 12,
+        },
+        style,
+      ]}
+    >
+      {children}
+    </View>
   );
 }
 
@@ -319,6 +387,14 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
     const sheetRef = useRef<BottomSheetMethods>(null);
     const scheme = resolveScheme(useColorScheme());
     const c = theme(scheme);
+    // Auto-fit cap: the sheet fits its content, but never taller than 85% of
+    // the window — beyond that the content SCROLLS inside the sheet instead
+    // of pushing the scene tabs above the top edge (observed on short
+    // viewports: a bottom-anchored sheet clips its TOP, making the tabs
+    // unreachable). A ScrollView with ONLY maxHeight (no flex/height) keeps
+    // the intrinsic-height measuring the dynamic sizing needs: height =
+    // min(content, cap) — no scrolling below the cap, scrolling above it.
+    const windowHeight = useWindowDimensions().height;
 
     useImperativeHandle(ref, () => ({
       present: () => sheetRef.current?.present(),
@@ -355,44 +431,36 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
       backgroundColor: { value: [c.default, c.success] as [string, string] },
     };
 
-    // Primary Output section — STACKED like the other segmented groups
+    // Primary Output card — STACKED like the other segmented groups
     // (user: "the primary output button is flawed — i don't see the 'Docx'
-    // or 'Pdf' text"): header readout with the live format + full-width
-    // heroui Tabs, never a squeezed mini toggle.
-    const renderPrimaryOutputSection = () => (
-      <>
-        <Separator
-          orientation="horizontal"
-          style={{ backgroundColor: c.border }}
+    // or 'Pdf' text"): its own rounded InsetCard (parity round) with header
+    // readout + full-width heroui Tabs, never a squeezed mini toggle.
+    const renderPrimaryOutputCard = () => (
+      <InsetCard c={c}>
+        <InsetHeader label="Primary Output" value={formatLabel} c={c} />
+        <OptionTabs
+          options={FORMATS}
+          value={config.outputFormat}
+          onChange={(f) => change({ outputFormat: f as ChatConfig['outputFormat'] })}
+          c={c}
         />
-        <View
-          style={{
-            backgroundColor: c.background,
-            padding: 12,
-            gap: 10,
-          }}
-        >
-          <InsetHeader label="Primary Output" value={formatLabel} c={c} />
-          <OptionTabs
-            options={FORMATS}
-            value={config.outputFormat}
-            onChange={(f) => change({ outputFormat: f as ChatConfig['outputFormat'] })}
-            c={c}
-          />
-        </View>
-      </>
+      </InsetCard>
     );
 
     return (
       <BottomSheetModal
         ref={sheetRef}
-        snapPoints={['45%', '85%']}
-        enableDynamicSizing={false}
-        enableOverDrag={false}
         enablePanDownToClose={true}
         backgroundStyle={{ backgroundColor: c.overlay }}
       >
-        <BottomSheetView style={{ flex: 1 }}>
+        {/* AUTO-FIT sheet: no snapPoints → enableDynamicSizing (default true).
+            iOS measures the content via a GeometryReader preference and drives
+            a .height() detent, so the sheet grows when Writing/Insight cascade
+            cards mount and shrinks back to the compact General/Full-Stack
+            presentation when they unmount (user directive). Content is
+            intrinsic-height — NO flex:1 / ScrollView in here (flex collapses
+            to 0 inside the content-sized native host). */}
+        <BottomSheetView>
           {/* NO custom grabber pill here — the native sheet already renders
               its own handle; the added pill read as a duplicate handle bar
               (user directive). NO CloseButton — pan-down closes. */}
@@ -410,13 +478,16 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
             </Text>
             <Text style={{ fontSize: 13, color: c.muted, marginTop: 2 }}>
               {isAgentMode
-                ? 'Pick a scene — options cascade like the web platform'
+                ? 'General Agent by default — tap a scene to focus it'
                 : 'Reasoning and web search capabilities'}
             </Text>
           </View>
 
+          {/* Auto-fit content: ScrollView with maxHeight only — intrinsic
+              height below the cap (the sheet hugs the content), internal
+              scroll above it (tabs stay reachable on short viewports). */}
           <ScrollView
-            style={{ flex: 1 }}
+            style={{ maxHeight: Math.round(windowHeight * 0.85) }}
             contentContainerStyle={{
               paddingHorizontal: 16,
               paddingTop: 2,
@@ -490,31 +561,30 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
               <>
                 {/* ── Agent scene segmented control [R5 §7.1] — heroui Tabs
                     (user: "the agent scene should be tabs not custom diy
-                    toggle"); the full scene name rides the header readout. */}
-                <View
-                  style={{
-                    backgroundColor: c.background,
-                    padding: 12,
-                    gap: 10,
-                    borderRadius: 12,
-                    borderWidth: HAIRLINE,
-                    borderColor: c.border,
-                    marginBottom: 12,
-                  }}
-                >
+                    toggle"); NO 'General' tab — nothing focused = General
+                    Agent, tapping the focused tab again unfocuses (web
+                    parity); the full scene name rides the header readout. */}
+                <InsetCard c={c}>
                   <InsetHeader label="Agent Scene" value={sceneLabel} c={c} />
                   <OptionTabs
                     options={SCENES.map((s) => ({ id: s.id, label: s.tab }))}
                     value={config.agentScene}
-                    onChange={(scene) => change({ agentScene: scene as AgentScene })}
+                    onChange={(scene) =>
+                      change({
+                        agentScene:
+                          scene === config.agentScene ? 'general_agent' : (scene as AgentScene),
+                      })
+                    }
                     c={c}
                   />
-                </View>
+                </InsetCard>
 
-                {/* ── Writing cascade [R5 §7.3 options.{modes,styles,formats}] ── */}
+                {/* ── Writing cascade [R5 §7.3 options.{modes,styles,formats}]
+                    — three rounded InsetCards (parity round): Writing Mode,
+                    Tone & Style list, Primary Output. */}
                 {config.agentScene === 'write' && (
-                  <Surface style={{ overflow: 'hidden', marginBottom: 12 }}>
-                    <View style={{ backgroundColor: c.background, padding: 12, gap: 10 }}>
+                  <>
+                    <InsetCard c={c}>
                       <InsetHeader label="Writing Mode" value={writingModeLabel} c={c} />
                       <OptionTabs
                         options={WRITING_MODES}
@@ -522,51 +592,53 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                         onChange={(m) => change({ writingMode: m })}
                         c={c}
                       />
-                    </View>
-                    <Separator
-                      orientation="horizontal"
-                      style={{ backgroundColor: c.border }}
-                    />
-                    <View style={{ paddingHorizontal: 12, paddingTop: 10, paddingBottom: 4 }}>
-                      <SectionLabel color={c.muted}>Tone &amp; Style</SectionLabel>
-                    </View>
-                    <ListGroup variant="transparent">
-                      {WRITING_STYLES.map((style) => {
-                        const selected = config.writingStyle === style.id;
-                        return (
-                          <ListGroup.Item
-                            key={style.id}
-                            onPress={() => change({ writingStyle: style.id })}
-                            style={{ paddingHorizontal: 12, paddingVertical: 10 }}
-                          >
-                            <ListGroup.ItemContent>
-                              <ListGroup.ItemTitle
-                                style={{
-                                  fontSize: 14,
-                                  fontWeight: selected ? '500' : '400',
-                                  color: selected ? c.foreground : c.muted,
-                                }}
-                              >
-                                {style.label}
-                              </ListGroup.ItemTitle>
-                            </ListGroup.ItemContent>
-                            <ListGroup.ItemSuffix>
-                              {selected && (
-                                <Icon name="check" size={19} color={c.chatAccent} />
-                              )}
-                            </ListGroup.ItemSuffix>
-                          </ListGroup.Item>
-                        );
-                      })}
-                    </ListGroup>
-                    {renderPrimaryOutputSection()}
-                  </Surface>
+                    </InsetCard>
+                    <InsetCard c={c} style={{ padding: 0, gap: 0 }}>
+                      <View
+                        style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 2 }}
+                      >
+                        <SectionLabel color={c.muted}>Tone &amp; Style</SectionLabel>
+                      </View>
+                      <ListGroup variant="transparent">
+                        {WRITING_STYLES.map((style) => {
+                          const selected = config.writingStyle === style.id;
+                          return (
+                            <ListGroup.Item
+                              key={style.id}
+                              onPress={() => change({ writingStyle: style.id })}
+                              style={{ paddingHorizontal: 12, paddingVertical: 10 }}
+                            >
+                              <ListGroup.ItemContent>
+                                <ListGroup.ItemTitle
+                                  style={{
+                                    fontSize: 14,
+                                    fontWeight: selected ? '500' : '400',
+                                    color: selected ? c.foreground : c.muted,
+                                  }}
+                                >
+                                  {style.label}
+                                </ListGroup.ItemTitle>
+                              </ListGroup.ItemContent>
+                              <ListGroup.ItemSuffix>
+                                {selected && (
+                                  <Icon name="check" size={19} color={c.chatAccent} />
+                                )}
+                              </ListGroup.ItemSuffix>
+                            </ListGroup.Item>
+                          );
+                        })}
+                      </ListGroup>
+                    </InsetCard>
+                    {renderPrimaryOutputCard()}
+                  </>
                 )}
 
-                {/* ── Data Insight cascade [user observation + R6 file flow] ── */}
+                {/* ── Data Insight cascade [user observation + R6 file flow]
+                    — rounded InsetCards (parity round): mode + attach hint,
+                    then Primary Output. */}
                 {config.agentScene === 'analysis' && (
-                  <Surface style={{ overflow: 'hidden', marginBottom: 12 }}>
-                    <View style={{ backgroundColor: c.background, padding: 12, gap: 10 }}>
+                  <>
+                    <InsetCard c={c}>
                       <InsetHeader label="Data Insight Mode" value={dsModeLabel} c={c} />
                       <OptionTabs
                         options={DS_MODES}
@@ -574,14 +646,12 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                         onChange={(m) => change({ dsMode: m })}
                         c={c}
                       />
-                    </View>
-                    <View style={{ paddingHorizontal: 12, paddingVertical: 10 }}>
                       <Text style={{ fontSize: 12, color: c.muted }}>
                         Attach a data file with the + button to analyze.
                       </Text>
-                    </View>
-                    {renderPrimaryOutputSection()}
-                  </Surface>
+                    </InsetCard>
+                    {renderPrimaryOutputCard()}
+                  </>
                 )}
 
                 {/* ── Static scene hint cards ── */}
