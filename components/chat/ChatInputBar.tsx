@@ -57,6 +57,7 @@ import { AgentIcon } from '@/components/icons/amplify-icons';
 import { ModelPicker } from './ModelPicker';
 import { AttachSheet, type AttachSheetRef } from './AttachSheet';
 import { ConfigSheet, type ChatConfig, type ConfigSheetRef } from './ConfigSheet';
+import { showToast } from '@/lib/toast';
 import type { PickedAsset, UploadedFile } from '@/lib/files';
 import { theme, resolveScheme, alpha, generateAlphaPalette, primitives } from '@/constants/tokens';
 
@@ -516,15 +517,31 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
               )}
             </Pressable>
 
-            {/* Sliders (lucide:sliders-horizontal) → ConfigSheet */}
+            {/* Sliders (lucide:sliders-horizontal) → ConfigSheet. LOCKED
+                once a conversation exists (user directive: "when a chat is
+                started or load into existing chat the configs cannot be
+                changed") — same chatStarted condition as model/mode lock:
+                dimmed, refuses to present, explains via toast. */}
             <Pressable
-              onPress={() => configSheetRef.current?.present()}
+              onPress={() => {
+                if (modeLocked) {
+                  showToast({
+                    variant: 'warning',
+                    label: 'Settings are locked for this conversation',
+                    description: 'Start a new chat to change the configuration.',
+                  });
+                  return;
+                }
+                configSheetRef.current?.present();
+              }}
               hitSlop={3}
               accessibilityRole="button"
               accessibilityLabel="Chat settings"
+              accessibilityState={{ disabled: modeLocked }}
               style={({ pressed }) => [
                 iconBtn(),
                 { backgroundColor: pressed ? `${c.foreground}22` : btnBg },
+                modeLocked && { opacity: 0.45 },
               ]}
             >
               <Icon name="tune-vertical" size={18} color={mutedColor} />
@@ -610,6 +627,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
         isAgentMode={isAgentMode}
         config={config}
         onChange={onConfigChange}
+        disabled={modeLocked}
       />
     </View>
   );

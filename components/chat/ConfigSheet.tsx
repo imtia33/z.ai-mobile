@@ -3,22 +3,30 @@
  * per mode.
  *
  * REDESIGN (user directive: Stitch prototype
- * `stitch_chat_config_bottom_sheet_redesign.zip`, "apple_minimalist" variants):
+ * `stitch_chat_config_bottom_sheet_redesign.zip`, "apple_minimalist" variants;
+ * polish round 2026-09-23 — user: no mode card, no close icon, no duplicate
+ * handle bar, scenes as Tabs, no Done button, tighter padding, no row
+ * icons):
  * iOS inset-grouped settings anatomy on the SAME @expo/ui sheet shell.
- *   - Header: 20/600 title + 13 muted subtitle + heroui CloseButton.
- *   - Grabber pill (36×4) at the sheet's top edge.
- *   - Display-only mode status card (icon tile + "… mode active" + status
- *     dot / READY badge). The prototype's Chat↔Agent segmented control is
- *     deliberately NOT reproduced: mode switching is owned by the composer
- *     toggle (user directive) — the sheet only mirrors `isAgentMode`.
+ *   - Header: 20/600 title + 13 muted subtitle. NO CloseButton (pan-down +
+ *     the native grabber close the sheet; user directive).
+ *   - NO custom grabber pill (the native sheet already draws one — the added
+ *     pill read as a duplicate handle bar) and NO mode status card (mode is
+ *     owned by the composer toggle; the sheet only mirrors `isAgentMode`).
  *   - CHAT: one grouped card for Deep Thinking + inline Reasoning-Effort
- *     segmented control (heroui Tabs), then a Web Search card.
- *   - AGENT: horizontal scene chips (dot + label + check), then per-scene
- *     cascade cards — Writing: mode segmented control + Tone & Style
- *     check list (heroui ListGroup) + Primary Output mini segmented control;
+ *     segmented control (heroui Tabs), then a Web Search card. NO leading
+ *     icon tiles (user directive) — label + description + switch.
+ *   - AGENT: scene picker as a heroui Tabs segmented control (user: "should
+ *     be tabs not custom diy toggle") with the full scene name as the header
+ *     readout, then per-scene cascade cards — Writing: mode segmented control
+ *     + Tone & Style check list (heroui ListGroup) + Primary Output;
  *     Data Insight: mode segmented control + attach hint + Primary Output;
  *     Full-Stack / AI Slides: static hint cards.
- *   - "Done" button closes the sheet (config still applies live via onChange).
+ *   - NO "Done" button (user: "there should not be any need for done button"
+ *     — every change applies live via onChange; pan-down dismisses).
+ *   - `disabled` (chat started / existing chat): every onChange is gated —
+ *     configs cannot change once a conversation exists (user directive; the
+ *     composer's sliders button also refuses to open the sheet then).
  *
  * Prototype → token color mapping (zero hardcoded hex/rgba):
  *   sheet #161618            → theme().overlay            (unchanged)
@@ -26,16 +34,14 @@
  *   hairlines white/[0.06]   → c.border @ StyleSheet.hairlineWidth
  *   muted text #8E8E93       → c.muted
  *   titles white             → c.foreground
- *   iOS blue tiles/checks    → alpha.chatAccent[15] / c.chatAccent
+ *   iOS blue accents         → alpha.chatAccent[15] / c.chatAccent
  *   iOS green switches/dots  → c.success + c.successSoft
  *   active segment #3A3A3C   → c.segment (heroui's segmented-control token)
  *   black/20+black/60 wells  → c.background (deepest depth token)
- *   grabber #636366/60       → c.separator
- *   white Done + black label → c.foreground bg + c.background label
- *     (token inversion — correct contrast in BOTH schemes)
  * Prototype details deliberately NOT adopted:
  *   - Scene dot colors (#BF5AF2 …): the ratified `agentScenes` token map
- *     stays the source of truth for scene identities.
+ *     stays the source of truth for scene identities (rendered by the
+ *     composer's agent chip, not here).
  *   - Plus Jakarta Sans / JetBrains Mono: the app loads no web fonts
  *     (global.css) — system font stack per repo convention.
  *   - "Response Conciseness" row: prototype-only flourish with no backing
@@ -50,12 +56,10 @@
  *                        quick-chat vs insight, format).
  *
  * Per Rule 4.5: @expo/ui community BottomSheet, NEVER HeroUI.
- * Per Rule 4: heroui-native controls (Tabs / Switch / Chip / ListGroup /
- * Surface / Separator / Button / CloseButton) — nothing hand-rolled.
+ * Per Rule 4: heroui-native controls (Tabs / Switch / ListGroup / Surface /
+ * Separator) — nothing hand-rolled.
  */
 import {
-    agentScenes,
-    alpha,
     resolveScheme,
     theme,
     type ColorPalette,
@@ -66,9 +70,6 @@ import {
     type BottomSheetMethods,
 } from '@expo/ui/community/bottom-sheet';
 import {
-    Button,
-    Chip,
-    CloseButton,
     ListGroup,
     Separator,
     Surface,
@@ -120,14 +121,18 @@ interface Props {
   isAgentMode: boolean;
   config: ChatConfig;
   onChange: (patch: Partial<ChatConfig>) => void;
+  /** True once a conversation exists (chat started or an existing chat
+   *  loaded) — every onChange is gated: configs cannot change mid-chat
+   *  (user directive). The composer also refuses to present the sheet. */
+  disabled?: boolean;
 }
 
-const SCENES: { id: AgentScene; label: string; color: string }[] = [
-  { id: 'general_agent', label: 'General Agent', color: agentScenes.general_agent },
-  { id: 'web_dev', label: 'Full-Stack', color: agentScenes.web_dev },
-  { id: 'write', label: 'Writing', color: agentScenes.write },
-  { id: 'analysis', label: 'Data Insight', color: agentScenes.analysis },
-  { id: 'ppt_composer', label: 'AI Slides', color: agentScenes.ppt_composer },
+const SCENES: { id: AgentScene; label: string; tab: string }[] = [
+  { id: 'general_agent', label: 'General Agent', tab: 'General' },
+  { id: 'web_dev', label: 'Full-Stack', tab: 'Full-Stack' },
+  { id: 'write', label: 'Writing', tab: 'Writing' },
+  { id: 'analysis', label: 'Data Insight', tab: 'Insight' },
+  { id: 'ppt_composer', label: 'AI Slides', tab: 'Slides' },
 ];
 
 // Prototype labels ("Research / Fast / Sectioned") — ids unchanged.
@@ -168,33 +173,7 @@ const HAIRLINE = StyleSheet.hairlineWidth;
 // (react-hooks/static-components: components created during render reset
 // their state every render — everything is hoisted to module scope.)
 
-// 32×32 rounded-xl icon tile from the prototype's inset-grouped rows.
-function ModeTile({
-  icon,
-  tileBg,
-  iconColor,
-}: {
-  icon: string;
-  tileBg: string;
-  iconColor: string;
-}) {
-  return (
-    <View
-      style={{
-        width: 32,
-        height: 32,
-        borderRadius: 12, // rounded-xl
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: tileBg,
-      }}
-    >
-      <Icon name={icon} size={18} color={iconColor} />
-    </View>
-  );
-}
-
-// Uppercase micro section label ("AGENT SCENE", "TONE & STYLE", …).
+// Uppercase micro section label ("REASONING EFFORT", "TONE & STYLE", …).
 function SectionLabel({ children, color }: { children: string; color: string }) {
   return (
     <Text
@@ -300,20 +279,15 @@ function OptionTabs({
   );
 }
 
-// Inset-grouped toggle row: icon tile + title/description left, control
-// right (prototype's Deep Thinking / Web Search rows).
+// Inset-grouped toggle row: title/description left, control right — NO
+// leading icon tile (user directive: "remove the deep thinking icon on the
+// left, same for web search").
 function ToggleRow({
-  icon,
-  tileBg,
-  iconColor,
   label,
   description,
   control,
   c,
 }: {
-  icon: string;
-  tileBg: string;
-  iconColor: string;
   label: string;
   description: string;
   control: React.ReactNode;
@@ -325,10 +299,10 @@ function ToggleRow({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 12,
-        padding: 14,
+        paddingVertical: 12,
+        paddingHorizontal: 12,
       }}
     >
-      <ModeTile icon={icon} tileBg={tileBg} iconColor={iconColor} />
       <View style={{ flex: 1, minWidth: 0 }}>
         <Text style={{ fontSize: 15, fontWeight: '500', color: c.foreground }}>
           {label}
@@ -341,7 +315,7 @@ function ToggleRow({
 }
 
 export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
-  ({ isAgentMode, config, onChange }, ref) => {
+  ({ isAgentMode, config, onChange, disabled = false }, ref) => {
     const sheetRef = useRef<BottomSheetMethods>(null);
     const scheme = resolveScheme(useColorScheme());
     const c = theme(scheme);
@@ -357,12 +331,23 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
       forceClose: () => sheetRef.current?.forceClose(),
     }));
 
+    // Chat-started gate (user directive: "when a chat is started or loaded
+    // into existing chat the configs cannot be changed") — every control
+    // routes through here; `disabled` no-ops the patch.
+    const change = (patch: Partial<ChatConfig>) => {
+      if (!disabled) onChange(patch);
+    };
+
     const effortLabel =
       EFFORTS.find((e) => e.id === config.reasoningEffort)?.label ?? 'Medium';
     const writingModeLabel =
       WRITING_MODES.find((m) => m.id === config.writingMode)?.label ?? 'Research';
     const dsModeLabel =
       DS_MODES.find((m) => m.id === config.dsMode)?.label ?? 'Data Insight';
+    const sceneLabel =
+      SCENES.find((s) => s.id === config.agentScene)?.label ?? 'General Agent';
+    const formatLabel =
+      FORMATS.find((f) => f.id === config.outputFormat)?.label ?? 'PDF';
 
     // iOS-green prototype switches, expressed through the library's
     // animation API ([unselected, selected] track colors) — token-pure.
@@ -370,47 +355,32 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
       backgroundColor: { value: [c.default, c.success] as [string, string] },
     };
 
-    const renderDoneButton = () => (
-      // Prototype's inverted "Done" pill: foreground bg + background label
-      // stays contrast-correct in both schemes (token inversion).
-      <Button
-        variant="secondary"
-        size="lg"
-        style={{ backgroundColor: c.foreground, marginTop: 20 }}
-        onPress={() => sheetRef.current?.dismiss()}
-      >
-        <Button.Label style={{ color: c.background, fontSize: 15, fontWeight: '600' }}>
-          Done
-        </Button.Label>
-      </Button>
-    );
-
-    const renderPrimaryOutputRow = () => (
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 12,
-          padding: 14,
-        }}
-      >
-        <View style={{ flex: 1, minWidth: 0 }}>
-          <Text style={{ fontSize: 14, fontWeight: '500', color: c.foreground }}>
-            Primary Output
-          </Text>
-          <Text style={{ fontSize: 12, color: c.muted, marginTop: 2 }}>
-            Default format for compiled artifacts
-          </Text>
-        </View>
-        <OptionTabs
-          options={FORMATS}
-          value={config.outputFormat}
-          onChange={(f) => onChange({ outputFormat: f as ChatConfig['outputFormat'] })}
-          c={c}
-          compact
+    // Primary Output section — STACKED like the other segmented groups
+    // (user: "the primary output button is flawed — i don't see the 'Docx'
+    // or 'Pdf' text"): header readout with the live format + full-width
+    // heroui Tabs, never a squeezed mini toggle.
+    const renderPrimaryOutputSection = () => (
+      <>
+        <Separator
+          orientation="horizontal"
+          style={{ backgroundColor: c.border }}
         />
-      </View>
+        <View
+          style={{
+            backgroundColor: c.background,
+            padding: 12,
+            gap: 10,
+          }}
+        >
+          <InsetHeader label="Primary Output" value={formatLabel} c={c} />
+          <OptionTabs
+            options={FORMATS}
+            value={config.outputFormat}
+            onChange={(f) => change({ outputFormat: f as ChatConfig['outputFormat'] })}
+            c={c}
+          />
+        </View>
+      </>
     );
 
     return (
@@ -423,137 +393,52 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
         backgroundStyle={{ backgroundColor: c.overlay }}
       >
         <BottomSheetView style={{ flex: 1 }}>
-          {/* Grabber pill — prototype's iOS drag affordance. The native
-              sheet gesture still owns dragging; this is display-only. */}
-          <View
-            style={{
-              alignItems: 'center',
-              paddingTop: 8,
-              paddingBottom: 6,
-            }}
-          >
-            <View
-              style={{
-                width: 36,
-                height: 4,
-                borderRadius: 2,
-                backgroundColor: c.separator,
-              }}
-            />
-          </View>
+          {/* NO custom grabber pill here — the native sheet already renders
+              its own handle; the added pill read as a duplicate handle bar
+              (user directive). NO CloseButton — pan-down closes. */}
 
-          {/* Header — title + subtitle left, heroui CloseButton right. */}
+          {/* Header — title + subtitle only. */}
           <View
             style={{
-              paddingHorizontal: 20,
-              paddingTop: 4,
-              paddingBottom: 12,
-              flexDirection: 'row',
-              alignItems: 'flex-start',
-              gap: 12,
+              paddingHorizontal: 16,
+              paddingTop: 2,
+              paddingBottom: 10,
             }}
           >
-            <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 20, fontWeight: '600', color: c.foreground }}>
-                {isAgentMode ? 'Agent Mode Settings' : 'Chat Settings'}
-              </Text>
-              <Text style={{ fontSize: 13, color: c.muted, marginTop: 2 }}>
-                {isAgentMode
-                  ? 'Pick a scene — options cascade like the web platform'
-                  : 'Reasoning and web search capabilities'}
-              </Text>
-            </View>
-            <CloseButton
-              onPress={() => sheetRef.current?.dismiss()}
-              iconProps={{ size: 16, color: c.muted }}
-              style={{ backgroundColor: c.default, marginTop: 2 }}
-            />
+            <Text style={{ fontSize: 20, fontWeight: '600', color: c.foreground }}>
+              {isAgentMode ? 'Agent Mode Settings' : 'Chat Settings'}
+            </Text>
+            <Text style={{ fontSize: 13, color: c.muted, marginTop: 2 }}>
+              {isAgentMode
+                ? 'Pick a scene — options cascade like the web platform'
+                : 'Reasoning and web search capabilities'}
+            </Text>
           </View>
 
           <ScrollView
             style={{ flex: 1 }}
             contentContainerStyle={{
-              paddingHorizontal: 20,
-              paddingTop: 4,
-              paddingBottom: 32,
+              paddingHorizontal: 16,
+              paddingTop: 2,
+              paddingBottom: 24,
             }}
             showsVerticalScrollIndicator={false}
           >
-            {/* Mode status card — display-only mirror of the composer's
-                chat↔agent toggle (user directive: no in-sheet switcher). */}
-            <Surface
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 12,
-                paddingHorizontal: 14,
-                paddingVertical: 12,
-                marginBottom: 16,
-              }}
-            >
-              <ModeTile
-                icon={isAgentMode ? 'robot-outline' : 'chat-processing-outline'}
-                tileBg={isAgentMode ? alpha.chatAccent[15] : c.default}
-                iconColor={isAgentMode ? c.chatAccent : c.foreground}
-              />
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={{ fontSize: 14, fontWeight: '500', color: c.foreground }}>
-                  {isAgentMode ? 'Agent Mode Active' : 'Chat Mode Active'}
-                </Text>
-                <Text style={{ fontSize: 12, color: c.muted, marginTop: 1 }}>
-                  {isAgentMode
-                    ? 'Switch via mode toggle in composer'
-                    : 'Switched from composer toggle'}
-                </Text>
-              </View>
-              {isAgentMode ? (
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <View
-                    style={{
-                      width: 6,
-                      height: 6,
-                      borderRadius: 3,
-                      backgroundColor: c.chatAccent,
-                    }}
-                  />
-                  <Text
-                    style={{
-                      fontSize: 11,
-                      fontWeight: '600',
-                      color: c.chatAccent,
-                      letterSpacing: 0.8,
-                    }}
-                  >
-                    READY
-                  </Text>
-                </View>
-              ) : (
-                <View
-                  style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 4,
-                    backgroundColor: c.success,
-                  }}
-                />
-              )}
-            </Surface>
+            {/* NO mode status card — mode is owned by the composer's chat⇄
+                agent toggle (user directive); the sheet only mirrors it. */}
 
             {!isAgentMode ? (
               <>
                 {/* ── Card 1: Deep Thinking + inline Reasoning Effort [R2 §2] ── */}
-                <Surface style={{ overflow: 'hidden', marginBottom: 16 }}>
+                <Surface style={{ overflow: 'hidden', marginBottom: 12 }}>
                   <ToggleRow
-                    icon="lightbulb-on-outline"
-                    tileBg={alpha.chatAccent[15]}
-                    iconColor={c.chatAccent}
                     label="Deep Thinking"
                     description="Display step-by-step reasoning process before synthesizing answers"
                     c={c}
                     control={
                       <Switch
                         isSelected={config.thinkingEnabled}
-                        onSelectedChange={(v) => onChange({ thinkingEnabled: v })}
+                        onSelectedChange={(v) => change({ thinkingEnabled: v })}
                         animation={switchAnimation}
                       />
                     }
@@ -567,7 +452,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                       <View
                         style={{
                           backgroundColor: c.background,
-                          padding: 14,
+                          padding: 12,
                           gap: 10,
                         }}
                       >
@@ -576,7 +461,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                           options={EFFORTS}
                           value={config.reasoningEffort}
                           onChange={(level) =>
-                            onChange({ reasoningEffort: level as ReasoningEffort })
+                            change({ reasoningEffort: level as ReasoningEffort })
                           }
                           c={c}
                         />
@@ -586,94 +471,55 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                 </Surface>
 
                 {/* ── Card 2: Web Search ── */}
-                <Surface style={{ overflow: 'hidden', marginBottom: 16 }}>
+                <Surface style={{ overflow: 'hidden', marginBottom: 12 }}>
                   <ToggleRow
-                    icon="web"
-                    tileBg={c.successSoft}
-                    iconColor={c.success}
                     label="Web Search"
                     description="Allow searching live internet sources for grounded answers"
                     c={c}
                     control={
                       <Switch
                         isSelected={config.webSearch}
-                        onSelectedChange={(v) => onChange({ webSearch: v })}
+                        onSelectedChange={(v) => change({ webSearch: v })}
                         animation={switchAnimation}
                       />
                     }
                   />
                 </Surface>
-
-                {renderDoneButton()}
               </>
             ) : (
               <>
-                {/* ── Agent scene header + horizontal chip rail [R5 §7.1] ── */}
+                {/* ── Agent scene segmented control [R5 §7.1] — heroui Tabs
+                    (user: "the agent scene should be tabs not custom diy
+                    toggle"); the full scene name rides the header readout. */}
                 <View
                   style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    paddingHorizontal: 4,
-                    marginBottom: 10,
+                    backgroundColor: c.background,
+                    padding: 12,
+                    gap: 10,
+                    borderRadius: 12,
+                    borderWidth: HAIRLINE,
+                    borderColor: c.border,
+                    marginBottom: 12,
                   }}
                 >
-                  <SectionLabel color={c.muted}>Agent Scene</SectionLabel>
-                  <Text style={{ fontSize: 12, color: c.muted }}>
-                    5 active capabilities
-                  </Text>
+                  <InsetHeader label="Agent Scene" value={sceneLabel} c={c} />
+                  <OptionTabs
+                    options={SCENES.map((s) => ({ id: s.id, label: s.tab }))}
+                    value={config.agentScene}
+                    onChange={(scene) => change({ agentScene: scene as AgentScene })}
+                    c={c}
+                  />
                 </View>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={{ gap: 8, paddingRight: 20, marginBottom: 16 }}
-                >
-                  {SCENES.map((scene) => {
-                    const selected = config.agentScene === scene.id;
-                    return (
-                      <Chip
-                        key={scene.id}
-                        size="sm"
-                        variant={selected ? 'secondary' : 'tertiary'}
-                        color={selected ? 'accent' : 'default'}
-                        onPress={() => onChange({ agentScene: scene.id })}
-                      >
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                          <View
-                            style={{
-                              width: 7,
-                              height: 7,
-                              borderRadius: 4,
-                              backgroundColor: scene.color,
-                            }}
-                          />
-                          <Text
-                            style={{
-                              fontSize: 12,
-                              fontWeight: selected ? '600' : '500',
-                              color: selected ? c.foreground : c.muted,
-                            }}
-                          >
-                            {scene.label}
-                          </Text>
-                          {selected && (
-                            <Icon name="check" size={14} color={c.chatAccent} />
-                          )}
-                        </View>
-                      </Chip>
-                    );
-                  })}
-                </ScrollView>
 
                 {/* ── Writing cascade [R5 §7.3 options.{modes,styles,formats}] ── */}
                 {config.agentScene === 'write' && (
                   <Surface style={{ overflow: 'hidden', marginBottom: 12 }}>
-                    <View style={{ backgroundColor: c.background, padding: 14, gap: 10 }}>
+                    <View style={{ backgroundColor: c.background, padding: 12, gap: 10 }}>
                       <InsetHeader label="Writing Mode" value={writingModeLabel} c={c} />
                       <OptionTabs
                         options={WRITING_MODES}
                         value={config.writingMode}
-                        onChange={(m) => onChange({ writingMode: m })}
+                        onChange={(m) => change({ writingMode: m })}
                         c={c}
                       />
                     </View>
@@ -681,7 +527,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                       orientation="horizontal"
                       style={{ backgroundColor: c.border }}
                     />
-                    <View style={{ paddingHorizontal: 14, paddingTop: 12, paddingBottom: 4 }}>
+                    <View style={{ paddingHorizontal: 12, paddingTop: 10, paddingBottom: 4 }}>
                       <SectionLabel color={c.muted}>Tone &amp; Style</SectionLabel>
                     </View>
                     <ListGroup variant="transparent">
@@ -690,8 +536,8 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                         return (
                           <ListGroup.Item
                             key={style.id}
-                            onPress={() => onChange({ writingStyle: style.id })}
-                            style={{ paddingHorizontal: 14, paddingVertical: 12 }}
+                            onPress={() => change({ writingStyle: style.id })}
+                            style={{ paddingHorizontal: 12, paddingVertical: 10 }}
                           >
                             <ListGroup.ItemContent>
                               <ListGroup.ItemTitle
@@ -713,43 +559,35 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                         );
                       })}
                     </ListGroup>
-                    <Separator
-                      orientation="horizontal"
-                      style={{ backgroundColor: c.border }}
-                    />
-                    {renderPrimaryOutputRow()}
+                    {renderPrimaryOutputSection()}
                   </Surface>
                 )}
 
                 {/* ── Data Insight cascade [user observation + R6 file flow] ── */}
                 {config.agentScene === 'analysis' && (
                   <Surface style={{ overflow: 'hidden', marginBottom: 12 }}>
-                    <View style={{ backgroundColor: c.background, padding: 14, gap: 10 }}>
+                    <View style={{ backgroundColor: c.background, padding: 12, gap: 10 }}>
                       <InsetHeader label="Data Insight Mode" value={dsModeLabel} c={c} />
                       <OptionTabs
                         options={DS_MODES}
                         value={config.dsMode}
-                        onChange={(m) => onChange({ dsMode: m })}
+                        onChange={(m) => change({ dsMode: m })}
                         c={c}
                       />
                     </View>
-                    <View style={{ paddingHorizontal: 14, paddingVertical: 12 }}>
+                    <View style={{ paddingHorizontal: 12, paddingVertical: 10 }}>
                       <Text style={{ fontSize: 12, color: c.muted }}>
                         Attach a data file with the + button to analyze.
                       </Text>
                     </View>
-                    <Separator
-                      orientation="horizontal"
-                      style={{ backgroundColor: c.border }}
-                    />
-                    {renderPrimaryOutputRow()}
+                    {renderPrimaryOutputSection()}
                   </Surface>
                 )}
 
                 {/* ── Static scene hint cards ── */}
                 {config.agentScene === 'web_dev' && (
                   <Surface style={{ marginBottom: 12 }}>
-                    <View style={{ padding: 14, gap: 4 }}>
+                    <View style={{ padding: 12, gap: 4 }}>
                       <Text style={{ fontSize: 14, fontWeight: '500', color: c.foreground }}>
                         Full-Stack
                       </Text>
@@ -762,7 +600,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                 )}
                 {config.agentScene === 'ppt_composer' && (
                   <Surface style={{ marginBottom: 12 }}>
-                    <View style={{ padding: 14, gap: 4 }}>
+                    <View style={{ padding: 12, gap: 4 }}>
                       <Text style={{ fontSize: 14, fontWeight: '500', color: c.foreground }}>
                         AI Slides
                       </Text>
@@ -787,8 +625,6 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                     live preview canvas.
                   </Text>
                 )}
-
-                {renderDoneButton()}
               </>
             )}
           </ScrollView>

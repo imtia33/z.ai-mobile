@@ -46,8 +46,21 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { listAccounts, type AccountProfile } from '@/lib/accounts';
 import { showErrorToast, showToast } from '@/lib/toast';
 import { useSession } from '@/lib/session';
+import { api } from '@/lib/api';
 import { useAppTheme } from '@/lib/theme';
 import { theme, dropdownShadowStyle, alpha, type ColorPalette } from '@/constants/tokens';
+
+/** Normalize a profile_image_url for RN <Image>: the web is same-origin so
+ *  it renders chat.z.ai-RELATIVE paths ("/api/v1/files/…") directly — mobile
+ *  must prefix the chat base. Absolute http(s) (the OAuth2 provider identity
+ *  avatar — GitHub/Google/etc) passes through untouched. Returns null for
+ *  the literal default "/user.png" and empty values (glyph fallback). */
+function resolveAvatarUri(raw: string | null | undefined): string | null {
+  const value = raw?.trim();
+  if (!value || value === '/user.png') return null;
+  if (/^https?:\/\//.test(value)) return value;
+  return `${api.chatBaseUrl}${value.startsWith('/') ? '' : '/'}${value}`;
+}
 
 interface Props {
   /** Opens the settings sheet — the screen closes the drawer first. */
@@ -243,13 +256,14 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
     router.replace('/');
   }, [signingOut, signOut, router, closeMenu]);
 
-  // R1 §4.1: only http(s) profile URLs are renderable by <Image>; the rest
-  // falls back to the account glyph tile (same rule as SettingsScreen).
-  const avatarUri = user?.profile_image_url;
-  const isHttpAvatar = !!avatarUri && /^https?:\/\//.test(avatarUri);
+  // R1 §4.1 + OAuth avatar parity (user: "web uses to show actual oauth2
+  // provider identity avatar icon but we dont show it in the mobile app"):
+  // relative chat.z.ai paths now resolve via resolveAvatarUri; only the
+  // literal default "/user.png" / empty falls back to the account glyph.
+  const avatarUri = resolveAvatarUri(user?.profile_image_url);
 
   const renderAvatar = (size: number) =>
-    isHttpAvatar ? (
+    avatarUri ? (
       <Image
         source={{ uri: avatarUri }}
         alt={`${displayName} avatar`}
@@ -272,12 +286,14 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
       </View>
     );
 
-  /** Mini avatar for account rows — same R1 §4.1 http-only rule as the
-   *  identity avatar; non-http URIs fall back to an initial tile. */
-  const renderAccountAvatar = (account: AccountProfile, size: number) =>
-    account.avatar && /^https?:\/\//.test(account.avatar) ? (
+  /** Mini avatar for account rows — the same resolveAvatarUri rule as the
+   *  identity avatar (relative chat.z.ai paths resolve, provider URLs pass
+   *  through); anything else falls back to an initial tile. */
+  const renderAccountAvatar = (account: AccountProfile, size: number) => {
+    const accountAvatarUri = resolveAvatarUri(account.avatar);
+    return accountAvatarUri ? (
       <Image
-        source={{ uri: account.avatar }}
+        source={{ uri: accountAvatarUri }}
         alt={`${account.name || 'Account'} avatar`}
         style={{ width: size, height: size, borderRadius: size / 2 }}
       />
@@ -297,6 +313,7 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
         </Text>
       </View>
     );
+  };
 
   /** HeroUI Menu.Item anatomy — rendered via the module-scope MenuItem
    *  (see top of file); the palette is threaded so it stays scheme-aware. */
@@ -612,8 +629,10 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
           <Text numberOfLines={1} style={{ fontSize: 14, fontWeight: '600', color: textColor }}>
             {displayName}
           </Text>
+          {/* The user's EMAIL (user directive — the old literal
+              "Account · Settings · Sign out" read like a raw i18n key). */}
           <Text numberOfLines={1} style={{ fontSize: 11, color: mutedColor, marginTop: 1 }}>
-            Account · Settings · Sign out
+            {subtitle}
           </Text>
         </View>
         <Icon name={menuOpen ? 'chevron-down' : 'chevron-up'} size={18} color={mutedColor} />
