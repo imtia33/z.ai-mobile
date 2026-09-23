@@ -4,16 +4,16 @@
  *
  * Per Rule 4.5: uses @expo/ui BottomSheet, never HeroUI.
  */
-import { useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
-import { View, Text, useColorScheme, ActivityIndicator } from 'react-native';
-import { WebView, type WebViewNavigation } from 'react-native-webview';
-import {
-  BottomSheetModal,
-  BottomSheetView,
-  type BottomSheetMethods,
-} from '@expo/ui/community/bottom-sheet';
+import { resolveScheme, theme } from '@/constants/tokens';
 import { SecureStore } from '@/lib/secure-store-weak';
-import { theme, resolveScheme } from '@/constants/tokens';
+import {
+    BottomSheetModal,
+    BottomSheetView,
+    type BottomSheetMethods,
+} from '@expo/ui/community/bottom-sheet';
+import { forwardRef, useCallback, useImperativeHandle, useRef } from 'react';
+import { ActivityIndicator, Text, useColorScheme, View } from 'react-native';
+import { WebView, type WebViewNavigation } from 'react-native-webview';
 
 const AUTH_URL = 'https://chat.z.ai/auth';
 
@@ -333,7 +333,7 @@ export const AuthBottomSheet = forwardRef<
           onClose(false);
         }
       }}
-      backgroundStyle={{ backgroundColor: c.background }}
+      backgroundStyle={{ backgroundColor: c.overlay }}
     >
       <BottomSheetView style={{ flex: 1 }}>
         {/* Header */}

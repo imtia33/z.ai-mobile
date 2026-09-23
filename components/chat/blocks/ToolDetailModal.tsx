@@ -24,21 +24,21 @@
  *
  * Shell stays HeroModal (HeroUI v3 Modal slot values).
  */
-import React, { memo, useMemo, useState } from 'react';
-import { Animated, Clipboard, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import { BottomSheetModal, BottomSheetView, type BottomSheetMethods } from '@expo/ui/community/bottom-sheet';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { Animated, Clipboard, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from 'react-native';
 import { Easing } from 'react-native-reanimated';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
-import { HeroModal } from './HeroModal';
-import { ToolIconChip } from './ToolCallCard';
-import { fonts, theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
-import { getToolMeta } from '@/lib/blocks';
 import {
-  AlertCircleIcon,
-  CheckIcon,
-  ChevronDownIcon,
-  LoaderIcon,
+    AlertCircleIcon,
+    CheckIcon,
+    ChevronDownIcon,
+    LoaderIcon,
 } from '@/components/icons/amplify-icons';
+import { fonts, resolveScheme, theme, type ColorPalette } from '@/constants/tokens';
+import { getToolMeta } from '@/lib/blocks';
+import { ToolIconChip } from './ToolCallCard';
 
 export interface ToolDetail {
   name: string;
@@ -525,11 +525,17 @@ function RawJsonDisclosure({
   );
 }
 
-// ─── Modal ───────────────────────────────────────────────────────────────
+// ─── Bottom sheet ────────────────────────────────────────────────────────
 
 function ToolDetailModalImpl({ detail, onClose }: { detail: ToolDetail | null; onClose: () => void }) {
   const colorScheme = useColorScheme();
   const p = theme(resolveScheme(colorScheme));
+  const sheetRef = useRef<BottomSheetMethods>(null);
+
+  useEffect(() => {
+    if (detail) sheetRef.current?.present();
+    else sheetRef.current?.dismiss();
+  }, [detail]);
 
   const argsJson = useMemo(() => pretty(detail?.args), [detail?.args]);
   const resultJson = useMemo(() => pretty(detail?.result), [detail?.result]);
@@ -547,55 +553,69 @@ function ToolDetailModalImpl({ detail, onClose }: { detail: ToolDetail | null; o
   }, [detail?.args]);
 
   return (
-    <HeroModal
-      visible={!!detail}
-      onClose={onClose}
-      title={detail?.label ?? 'Tool'}
-      icon={detail ? <ToolIconChip name={detail.name} tone={tone} size={40} /> : null}
-      dismissLabel="Close tool details"
+    <BottomSheetModal
+      ref={sheetRef}
+      enablePanDownToClose
+      onDismiss={onClose}
+      backgroundStyle={{ backgroundColor: p.overlay }}
     >
-      <View style={styles.gap}>
-        {!!detail?.meta && <Text style={[styles.meta, { color: p.muted }]}>{detail.meta}</Text>}
-
-        {/* status row — Running / Done / Error pill + duration (ms metadata) */}
-        <View style={styles.statusRow}>
-          <StatusPill state={state} p={p} />
-          {typeof detail?.duration === 'number' && Number.isFinite(detail.duration) && (
-            <Text style={[styles.duration, { color: p.elements.textTertiary }]}>{formatDuration(detail.duration)}</Text>
-          )}
+      <BottomSheetView style={styles.sheet}>
+        <View style={styles.sheetHeader}>
+          {detail && <ToolIconChip name={detail.name} tone={tone} size={36} />}
+          <Text style={[styles.sheetTitle, { color: p.foreground }]} numberOfLines={2}>
+            {detail?.label ?? 'Tool'}
+          </Text>
         </View>
 
-        {argsInfo && (
-          <>
-            <Text style={[styles.sectionLabel, { color: p.muted }]}>Inputs</Text>
-            <DetailCard p={p}>
-              {argsInfo.kind === 'entries' ? (
-                <KeyValueEntries entries={argsInfo.entries} p={p} />
-              ) : (
-                <StringValue text={argsInfo.text} p={p} />
+        <ScrollView
+          style={styles.sheetBody}
+          nestedScrollEnabled
+          showsVerticalScrollIndicator
+        >
+          <View style={styles.gap}>
+            {!!detail?.meta && <Text style={[styles.meta, { color: p.muted }]}>{detail.meta}</Text>}
+
+            {/* status row — Running / Done / Error pill + duration (ms metadata) */}
+            <View style={styles.statusRow}>
+              <StatusPill state={state} p={p} />
+              {typeof detail?.duration === 'number' && Number.isFinite(detail.duration) && (
+                <Text style={[styles.duration, { color: p.elements.textTertiary }]}>{formatDuration(detail.duration)}</Text>
               )}
-            </DetailCard>
-          </>
-        )}
+            </View>
 
-        <Text style={[styles.sectionLabel, { color: p.muted }]}>Result</Text>
-        {detail?.result !== undefined ? (
-          <DetailCard p={p} error={detail.isError === true}>
-            <ResultValue result={detail.result} isError={detail.isError === true} p={p} />
-          </DetailCard>
-        ) : (
-          <Text style={[styles.pendingText, { color: p.muted }]}>Still running…</Text>
-        )}
+            {argsInfo && (
+              <>
+                <Text style={[styles.sectionLabel, { color: p.muted }]}>Inputs</Text>
+                <DetailCard p={p}>
+                  {argsInfo.kind === 'entries' ? (
+                    <KeyValueEntries entries={argsInfo.entries} p={p} />
+                  ) : (
+                    <StringValue text={argsInfo.text} p={p} />
+                  )}
+                </DetailCard>
+              </>
+            )}
 
-        <RawJsonDisclosure
-          argsJson={argsJson}
-          resultJson={resultJson}
-          hasResult={detail?.result !== undefined}
-          isError={detail?.isError === true}
-          p={p}
-        />
-      </View>
-    </HeroModal>
+            <Text style={[styles.sectionLabel, { color: p.muted }]}>Result</Text>
+            {detail?.result !== undefined ? (
+              <DetailCard p={p} error={detail.isError === true}>
+                <ResultValue result={detail.result} isError={detail.isError === true} p={p} />
+              </DetailCard>
+            ) : (
+              <Text style={[styles.pendingText, { color: p.muted }]}>Still running…</Text>
+            )}
+
+            <RawJsonDisclosure
+              argsJson={argsJson}
+              resultJson={resultJson}
+              hasResult={detail?.result !== undefined}
+              isError={detail?.isError === true}
+              p={p}
+            />
+          </View>
+        </ScrollView>
+      </BottomSheetView>
+    </BottomSheetModal>
   );
 }
 
@@ -636,6 +656,29 @@ function ResultValue({
 }
 
 const styles = StyleSheet.create({
+  sheet: {
+    width: '100%',
+    paddingHorizontal: 16,
+    paddingTop: 4,
+    paddingBottom: 28,
+  },
+  sheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginBottom: 12,
+    paddingRight: 4,
+  },
+  sheetTitle: {
+    flex: 1,
+    fontSize: 17,
+    fontWeight: '700',
+    lineHeight: 22,
+  },
+  sheetBody: {
+    flexGrow: 0,
+    maxHeight: 520,
+  },
   gap: {
     gap: 6,
   },

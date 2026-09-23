@@ -22,18 +22,18 @@
  * bordered card, hairline-separated rows, 44px rounded icon tiles,
  * generous bottom padding.
  */
-import React, { useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
-import { View, Text, Pressable, useColorScheme } from 'react-native';
-import {
-  BottomSheetModal,
-  BottomSheetView,
-  type BottomSheetMethods,
-} from '@expo/ui/community/bottom-sheet';
-import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-import { getImagePicker, getDocumentPicker } from '@/lib/native-caps';
-import { showToast } from '@/lib/toast';
+import { alpha, resolveScheme, theme } from '@/constants/tokens';
 import type { PickedAsset } from '@/lib/files';
-import { theme, resolveScheme, alpha } from '@/constants/tokens';
+import { getDocumentPicker, getImagePicker } from '@/lib/native-caps';
+import { showToast } from '@/lib/toast';
+import {
+    BottomSheetModal,
+    BottomSheetView,
+    type BottomSheetMethods,
+} from '@expo/ui/community/bottom-sheet';
+import React, { forwardRef, useCallback, useImperativeHandle, useRef } from 'react';
+import { Pressable, Text, useColorScheme, View } from 'react-native';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 export type AttachSource = 'camera' | 'photos' | 'files';
 
@@ -175,7 +175,7 @@ export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onAssets }, ref)
     <BottomSheetModal
       ref={sheetRef}
       enablePanDownToClose={true}
-      backgroundStyle={{ backgroundColor: c.background }}
+      backgroundStyle={{ backgroundColor: c.overlay }}
     >
       <BottomSheetView style={{ width: '100%', paddingHorizontal: 16, paddingBottom: 28, paddingTop: 4 }}>
         {/* Header — HeroUI BottomSheet.Title/Description anatomy */}

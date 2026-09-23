@@ -30,51 +30,50 @@
  *   Data      → R3 §5.1 export shape: GET /api/v1/chats/all/archived → Chat[] → JSON file.
  *   About     → app version, charter statement, R1–R12 research refs.
  */
-import {
-  useCallback,
-  useEffect,
-  useImperativeHandle,
-  useMemo,
-  useRef,
-  useState,
-  forwardRef,
-  type ReactNode,
-} from 'react';
-import {
-  BottomSheetModal,
-  BottomSheetView,
-  type BottomSheetMethods,
-} from '@expo/ui/community/bottom-sheet';
-import {
-  ActivityIndicator,
-  Alert,
-  Image,
-  Linking,
-  Platform,
-  Pressable,
-  ScrollView,
-  Text,
-  useColorScheme,
-  useWindowDimensions,
-  View,
-} from 'react-native';
-import { useRouter } from 'expo-router';
 import { useAppTheme, type ThemePref } from '@/lib/theme';
+import {
+    BottomSheetModal,
+    BottomSheetView,
+    type BottomSheetMethods,
+} from '@expo/ui/community/bottom-sheet';
 import Constants from 'expo-constants';
-import { SecureStore } from '@/lib/secure-store-weak';
+import { useRouter } from 'expo-router';
 import { openBrowserAsync, WebBrowserPresentationStyle } from 'expo-web-browser';
 import { Button } from 'heroui-native';
+import {
+    forwardRef,
+    useCallback,
+    useEffect,
+    useImperativeHandle,
+    useMemo,
+    useRef,
+    useState,
+    type ReactNode,
+} from 'react';
+import {
+    ActivityIndicator,
+    Alert,
+    Image,
+    Linking,
+    Platform,
+    Pressable,
+    ScrollView,
+    Text,
+    useColorScheme,
+    useWindowDimensions,
+    View,
+} from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
-import { useSession } from '@/lib/session';
-import type { SessionUser, AuthMethod } from '@/lib/api';
+import { AuthBottomSheet, type AuthBottomSheetRef, type CapturedAccountProfile } from '@/components/AuthWebView';
+import { alpha, resolveScheme, theme, type ColorPalette } from '@/constants/tokens';
+import { listAccounts, removeAccount, saveAccount, type AccountProfile } from '@/lib/accounts';
+import type { AuthMethod, SessionUser } from '@/lib/api';
 import { api } from '@/lib/api';
 import { fetchModels } from '@/lib/chat-api';
-import type { Model, ModelCapabilities, Chat } from '@/lib/types';
-import { AuthBottomSheet, type AuthBottomSheetRef, type CapturedAccountProfile } from '@/components/AuthWebView';
-import { listAccounts, saveAccount, removeAccount, type AccountProfile } from '@/lib/accounts';
-import { showToast, showErrorToast } from '@/lib/toast';
-import { theme, alpha, resolveScheme, type ColorPalette } from '@/constants/tokens';
+import { useSession } from '@/lib/session';
+import { showErrorToast, showToast } from '@/lib/toast';
+import type { Chat, Model, ModelCapabilities } from '@/lib/types';
 
 // ─── Palette (token-anchored — constants/tokens.ts is the single source) ────
 // theme-fix-F: the hand-written Palette interface + hardcoded palette(isDark)
@@ -1251,7 +1250,7 @@ export const SettingsSheet = forwardRef<SettingsSheetRef>(function SettingsSheet
       enableDynamicSizing={false}
       enableOverDrag={false}
       enablePanDownToClose={true}
-      backgroundStyle={{ backgroundColor: c.background }}
+      backgroundStyle={{ backgroundColor: c.overlay }}
     >
       <BottomSheetView style={{ flex: 1 }}>
         <SettingsScreen onClose={() => sheetRef.current?.close()} />

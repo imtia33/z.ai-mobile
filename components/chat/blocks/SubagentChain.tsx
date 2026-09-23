@@ -60,28 +60,27 @@
  */
 import React, { memo, useMemo, useState } from 'react';
 import { Animated, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from 'react-native';
-import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 import Reanimated, { Easing, FadeIn, FadeOut, useAnimatedStyle, useDerivedValue, withTiming } from 'react-native-reanimated';
+import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
-import type { ContentBlock } from '@/lib/types';
+import { AgentIcon, BrainIcon, ZapIcon } from '@/components/icons/amplify-icons';
+import { resolveScheme, theme } from '@/constants/tokens';
 import {
-  describeToolCall,
-  extractAskUserAnswers,
-  extractAskUserQuestions,
-  getToolMeta,
-  isCallLoading,
-  isDelegateCall,
-  isTodoToolName,
-  isToolCallsBlock,
-  parseArgs,
-  resultAt,
-  type ToolCallsBlock,
+    describeToolCall,
+    extractAskUserAnswers,
+    extractAskUserQuestions,
+    getToolMeta,
+    isCallLoading,
+    isDelegateCall,
+    isTodoToolName,
+    isToolCallsBlock,
+    parseArgs,
+    resultAt,
+    type ToolCallsBlock,
 } from '@/lib/blocks';
-import { AgentIcon, ZapIcon } from '@/components/icons/amplify-icons';
+import type { ContentBlock } from '@/lib/types';
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer';
-import { theme, resolveScheme } from '@/constants/tokens';
 import { Shimmer } from '../markdown/ThinkingPanel';
-import { ToolStatusGlyph } from './ToolCallCard';
 import { AskUserQuestionCard } from './AskUserQuestionCard';
 import { DelegateBody } from './DelegateRow';
 import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
@@ -182,6 +181,7 @@ const CHEVRON_TIMING = { duration: 200, easing: Easing.out(Easing.cubic) };
 // off-screen when the accordion opens. (The reasoning-ONLY ThoughtProcess
 // panel already caps its own scroll at 306 — ThinkingPanel.)
 const REASONING_MAX_HEIGHT = 220;
+const CHAIN_MAX_HEIGHT = 306;
 
 function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSubmit }: SubagentChainProps) {
   const colorScheme = useColorScheme();
@@ -237,7 +237,7 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
       accessibilityRole="button"
       accessibilityLabel={isOpen ? 'Collapse tool activity' : 'Expand tool activity'}
       onPress={() => setUserOpen(!isOpen)}
-      style={styles.headerButton}
+      style={[styles.headerButton, subagentSerial == null && styles.toolSessionHeader]}
       hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
     >
       {/* Round 40 (user: "something is indicating some consecutive tool
@@ -250,7 +250,7 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
         {subagentSerial != null ? (
           <AgentIcon size={20} color={p.muted} />
         ) : (
-          <MaterialCommunityIcons name="tools" size={18} color={p.muted} />
+          <ZapIcon size={20} color={p.accent} />
         )}
       </View>
       {active ? (
@@ -270,16 +270,30 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
   const lastStep = steps.length - 1;
 
   return (
-    <View style={styles.root}>
+    <View
+      style={[
+        styles.root,
+        subagentSerial == null && [styles.toolSessionCard, { backgroundColor: p.elements.bgDepth2, borderColor: p.border }],
+      ]}
+    >
       {header}
 
       {isOpen && (
-        <Reanimated.View entering={FadeIn.duration(200)} exiting={FadeOut.duration(150)}>
-          {/* the curved elbow connector (ThinkingBox ::after) */}
-          <View style={[styles.elbow, { borderColor: p.border }]} />
+        <Reanimated.View
+          entering={FadeIn.duration(200)}
+          exiting={FadeOut.duration(150)}
+          style={subagentSerial == null && styles.toolSessionBody}
+        >
+          <ScrollView
+            style={styles.chainScroll}
+            nestedScrollEnabled
+            showsVerticalScrollIndicator
+          >
+            {/* the curved elbow connector (ThinkingBox ::after) */}
+            <View style={[styles.elbow, { borderColor: p.border }]} />
 
-          <View style={styles.list}>
-            {steps.map((step, i) => {
+            <View style={styles.list}>
+              {steps.map((step, i) => {
               const isFirst = i === 0;
               const isLast = i === lastStep;
               if (step.kind === 'reasoning') {
@@ -289,7 +303,7 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                     {!isFirst && <View style={[styles.lineTop, { backgroundColor: p.border }]} />}
                     {!isLast && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
                     <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
-                      <MaterialCommunityIcons name="book-open" size={20} color={p.muted} />
+                      <BrainIcon size={20} color={p.muted} />
                     </View>
                     <View style={styles.reasoningBody}>
                       {/* Round 37: max-height cap — long reasoning scrolls
@@ -313,8 +327,8 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
               const name = call?.function?.name ?? '';
               const args = parseArgs(call);
               const result = resultAt(step.block, step.index);
-              const loading = isCallLoading(step.block, step.index, messageDone);
               const isError = result?.status === 'error';
+              const isComplete = result?.status === 'completed';
               const label = name ? describeToolCall(name, args) : 'Working…';
               // Round 38-b: a DELEGATE call is a SPECIAL CASE of a tool —
               // the subagent row (web Oo.Task.view = u4e): dispatch label,
@@ -345,7 +359,10 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                   {!isFirst && <View style={[styles.lineTop, { backgroundColor: p.border }]} />}
                   {!isLast && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
                   <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
-                    <Glyph size={20} color={isError ? p.elements.iconError : p.muted} />
+                    <Glyph
+                      size={20}
+                      color={isError ? p.elements.iconError : isComplete ? p.success : p.muted}
+                    />
                   </View>
                   <View style={styles.toolBody}>
                     {isDelegate ? (
@@ -358,33 +375,31 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                         border={p.border}
                       />
                     ) : (
-                      <Text style={[styles.toolLabel, { color: p.muted }]} numberOfLines={1}>
+                      <Text style={[styles.toolLabel, { color: p.muted }]}>
                         {label}
                       </Text>
                     )}
                   </View>
-                  <View style={styles.glyph}>
-                    <ToolStatusGlyph loading={loading} status={result?.status} />
-                  </View>
                 </Pressable>
               );
-            })}
+              })}
 
-            {/* i-ph:spinner-gap "Working…" row while the chain is active */}
-            {active && (
-              <View style={styles.stepRow}>
-                {steps.length > 0 && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
-                <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
-                  <SpinningIcon color={p.muted} />
+              {/* i-ph:spinner-gap "Working…" row while the chain is active */}
+              {active && (
+                <View style={styles.stepRow}>
+                  {steps.length > 0 && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
+                  <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
+                    <SpinningIcon color={p.muted} />
+                  </View>
+                  <View style={styles.toolBody}>
+                    <Shimmer duration={1}>
+                      <Text style={[styles.workingLabel, { color: p.muted }]}>Working…</Text>
+                    </Shimmer>
+                  </View>
                 </View>
-                <View style={styles.toolBody}>
-                  <Shimmer duration={1}>
-                    <Text style={[styles.workingLabel, { color: p.muted }]}>Working…</Text>
-                  </Shimmer>
-                </View>
-              </View>
-            )}
-          </View>
+              )}
+            </View>
+          </ScrollView>
         </Reanimated.View>
       )}
 
@@ -413,6 +428,12 @@ const styles = StyleSheet.create({
   root: {
     // .chatThinkingBox margin-bottom 14px — round-36 "reduce vertical line space" supersedes: 14→10
     marginBottom: 10,
+    marginTop: 8,
+  },
+  toolSessionCard: {
+    borderRadius: 12,
+    borderWidth: 1,
+    overflow: 'hidden',
   },
   // headerButton: inline-flex align-center gap-6px, 14px label
   headerButton: {
@@ -420,6 +441,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingVertical: 4,
+  },
+  toolSessionHeader: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  toolSessionBody: {
+    paddingHorizontal: 12,
+    paddingBottom: 10,
+  },
+  chainScroll: {
+    maxHeight: CHAIN_MAX_HEIGHT,
   },
   headerLabel: {
     fontSize: 14,
@@ -445,6 +477,7 @@ const styles = StyleSheet.create({
   },
   list: {
     marginLeft: 5,
+    marginTop: -12,
   },
   stepRow: {
     position: 'relative',

@@ -24,23 +24,23 @@
  * header, rounded field card, hairline borders, generous padding,
  * pressable feedback.
  */
-import React, { forwardRef, useImperativeHandle, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View, useColorScheme } from 'react-native';
+import { resolveScheme, theme } from '@/constants/tokens';
+import { copyText } from '@/lib/native-caps';
+import { showErrorToast, showMiniToast, showToast } from '@/lib/toast';
 import {
-  BottomSheetModal,
-  BottomSheetView,
-  type BottomSheetMethods,
+    BottomSheetModal,
+    BottomSheetView,
+    type BottomSheetMethods,
 } from '@expo/ui/community/bottom-sheet';
+import { forwardRef, useImperativeHandle, useRef, useState } from 'react';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, TextInput, View, useColorScheme } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import {
-  deployWorkspace,
-  generateDeploymentId,
-  listDeployments,
-  validateDeploymentName,
+    deployWorkspace,
+    generateDeploymentId,
+    listDeployments,
+    validateDeploymentName,
 } from './workspace-api';
-import { copyText } from '@/lib/native-caps';
-import { showToast, showErrorToast, showMiniToast } from '@/lib/toast';
-import { resolveScheme, theme } from '@/constants/tokens';
 
 /** Imperative handle — the workbench only needs present/close/dismiss. */
 export type PublishSheetRef = Pick<BottomSheetMethods, 'present' | 'close' | 'dismiss'>;
@@ -71,7 +71,6 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
   const mutedColor = t.muted;
   const cardBg = t.surfaceSecondary;
   const separatorColor = t.border;
-  const sheetBg = t.background;
   const accent = t.chatAccent;
 
   const reset = () => {
@@ -164,7 +163,7 @@ export const PublishSheet = forwardRef<PublishSheetRef, Props>(({ chatId, worksp
     <BottomSheetModal
       ref={sheetRef}
       enablePanDownToClose={!busy}
-      backgroundStyle={{ backgroundColor: sheetBg }}
+      backgroundStyle={{ backgroundColor: t.overlay }}
     >
       <BottomSheetView style={styles.content}>
         {phase === 'success' ? (

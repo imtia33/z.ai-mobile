@@ -15,23 +15,22 @@
  */
 
 import {
-  createContext,
-  useContext,
-  useEffect,
-  useState,
-  type ReactNode,
+    createContext,
+    useContext,
+    useEffect,
+    useState,
+    type ReactNode,
 } from 'react';
-import { Platform } from 'react-native';
-import { api, type SessionUser, type AuthMethod } from './api';
 import {
-  saveAccount,
-  getAccount,
-  getAccountToken,
-  touchLastUsed,
-  markAccountStale,
+    getAccount,
+    getAccountToken,
+    markAccountStale,
+    saveAccount,
+    touchLastUsed,
 } from './accounts';
-import { clearJar } from './cookie-jar';
+import { api, type AuthMethod, type SessionUser } from './api';
 import { invalidateCaptchaTokenCache } from './captcha-session';
+import { clearJar } from './cookie-jar';
 import { extractUserIdFromToken } from './signature';
 
 function log(...args: unknown[]) {
@@ -169,26 +168,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         log('No stored token — skipping validation');
       }
 
-      // Step 4: Fall back to guest session
-      log('Falling back to guest session...');
-      try {
-        const guest = await api.getSession();
-        log('Guest session:', guest ? `role=${guest.role} token=${guest.token?.substring(0, 20)}...` : 'null');
-
-        if (guest && guest.token) {
-          await api.storeToken(guest.token);
-          await api.storeAuthMethod('guest');
-          setUser(guest);
-          setToken(guest.token);
-          setAuthMethodState('guest');
-          log('boot() DONE — guest session');
-        } else {
-          log('boot() DONE — no session (guest failed)');
-        }
-      } catch (err) {
-        log('Guest session FAILED:', err instanceof Error ? err.message : String(err));
-        log('boot() DONE — no session (network error?)');
-      }
+      // No stored credentials: leave the user unauthenticated so the router
+      // can show the sign-in/guest choice instead of silently creating a guest.
+      log('boot() DONE — no stored session');
     } catch (err) {
       log('boot() ERROR:', err instanceof Error ? err.message : String(err));
     } finally {

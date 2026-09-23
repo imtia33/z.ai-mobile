@@ -6,15 +6,15 @@
  * The captcha WebView sits inside a native bottom sheet (SwiftUI on iOS,
  * Material3 on Android). Sleek, native gestures, system-backed.
  */
-import { useRef, useCallback, forwardRef, useImperativeHandle } from 'react';
-import { View, Text, useColorScheme } from 'react-native';
-import { WebView } from 'react-native-webview';
+import { resolveScheme, theme } from '@/constants/tokens';
 import {
-  BottomSheetModal,
-  BottomSheetView,
-  type BottomSheetMethods,
+    BottomSheetModal,
+    BottomSheetView,
+    type BottomSheetMethods,
 } from '@expo/ui/community/bottom-sheet';
-import { theme, resolveScheme } from '@/constants/tokens';
+import { forwardRef, useCallback, useImperativeHandle, useRef } from 'react';
+import { Text, useColorScheme, View } from 'react-native';
+import { WebView } from 'react-native-webview';
 
 // ─── Captcha config (from z.ai's auth page _page-D0ub1gMA.js) ───────────
 
@@ -182,7 +182,7 @@ export const CaptchaBottomSheet = forwardRef<
       enableOverDrag={false}
       enablePanDownToClose={true}
       onClose={() => onClose(null)}
-      backgroundStyle={{ backgroundColor: c.surface }}
+      backgroundStyle={{ backgroundColor: c.overlay }}
     >
       <BottomSheetView style={{ flex: 1 }}>
         {/* Header */}

@@ -28,23 +28,23 @@
  * hairline separator, then the scrollable body. Over-drag is disabled so the
  * top detent behaves like the example's capped scroll sheet.
  */
-import React, { useRef, forwardRef, useImperativeHandle } from 'react';
-import { View, Text, ScrollView, Pressable, useColorScheme } from 'react-native';
 import {
-  BottomSheetModal,
-  BottomSheetView,
-  type BottomSheetMethods,
+    agentScenes,
+    alpha,
+    resolveScheme,
+    theme,
+    type ColorPalette,
+    type SchemeName,
+} from '@/constants/tokens';
+import {
+    BottomSheetModal,
+    BottomSheetView,
+    type BottomSheetMethods,
 } from '@expo/ui/community/bottom-sheet';
 import { Chip, Switch } from 'heroui-native';
+import React, { forwardRef, useImperativeHandle, useRef } from 'react';
+import { ScrollView, Text, useColorScheme, View } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-import {
-  theme,
-  resolveScheme,
-  alpha,
-  agentScenes,
-  type ColorPalette,
-  type SchemeName,
-} from '@/constants/tokens';
 
 export type AgentScene = 'general_agent' | 'web_dev' | 'write' | 'analysis' | 'ppt_composer';
 export type ReasoningEffort = 'low' | 'medium' | 'high' | 'max';
@@ -228,11 +228,10 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
         enableDynamicSizing={false}
         enableOverDrag={false}
         enablePanDownToClose={true}
-        backgroundStyle={{ backgroundColor: c.background }}
+        backgroundStyle={{ backgroundColor: c.overlay }}
       >
         <BottomSheetView style={{ flex: 1 }}>
-          {/* Header — HeroUI scrollable-sheet anatomy: Title + Close on one
-              row, hairline separator, scrollable body below. */}
+            {/* Header — title row, hairline separator, scrollable body below. */}
           <View
             style={{
               paddingHorizontal: 16,
@@ -253,23 +252,6 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                   : 'Reasoning, thinking and web search (R2 contract)'}
               </Text>
             </View>
-            <Pressable
-              onPress={() => sheetRef.current?.close()}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              accessibilityRole="button"
-              accessibilityLabel="Close settings"
-              style={({ pressed }) => ({
-                width: 30,
-                height: 30,
-                borderRadius: 15,
-                alignItems: 'center',
-                justifyContent: 'center',
-                backgroundColor: c.default,
-                opacity: pressed ? 0.6 : 1,
-              })}
-            >
-              <Icon name="close" size={17} color={mutedColor} />
-            </Pressable>
           </View>
           <View
             style={{
