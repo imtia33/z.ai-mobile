@@ -319,15 +319,27 @@ export default function ChatScreen() {
     isStreamingRef.current = next;
     setIsStreamingState(next);
   }, []);
-  // Task 31: windowed rendering + chat-switch loading surface. Round 43
-  // (inverted demand render): windowStart is the FIRST RENDERED index of the
-  // oldest→newest `messages` array. The open swap parks the fetch behind the
-  // newest INITIAL_TAIL rows; older rows page in on demand at the visual top
-  // (PAGE_OLDER per onEndReached hit). Kept IN LOCKSTEP with `messages` by
-  // the single writer applyMessages (same commit — see its comment) and by
-  // the urgent-batched open swap — a full list can never render with a stale
-  // windowStart=0 again (that race was the "[chat] window backstop" warn).
-  const [windowStart, setWindowStart] = useState(0);
+  // Task 31: windowed rendering + chat-switch loading surface. Round 43-b
+  // (user spec — the double gate): TWO data variables with a hard transfer
+  // boundary between them:
+  //   • STORE — `messages` / `messagesRef`: the full fetched conversation
+  //     (persistence, stream writes, request history — full fidelity, never
+  //     touched by rendering).
+  //   • PROVIDER — `visibleMessages`: the ONLY array the FlatList ever
+  //     receives, derived as the LAST `windowCount` rows of the store
+  //     (reversed for the inverted list). `windowCount` is a TRANSFER
+  //     BUDGET: it starts at INITIAL_TAIL on open and grows ONLY through
+  //     explicit transfers (handleEndReached +PAGE_OLDER) or the store
+  //     writer's bounded rules — so data.length = min(n, windowCount) is a
+  //     STRUCTURAL cap. Even if the FlatList (or anything else) "bugs out
+  //     and wants to render all of them", the rows simply are not in the
+  //     provider — the tail-anchored slice math cannot express a full
+  //     history without windowCount itself being ≥ n, which only the
+  //     deliberate read-to-top latch (pagedToTop) sets.
+  // The budget is moved by the single writer applyMessages IN THE SAME
+  // COMMIT as every store write (it can never lag the store — the race
+  // that produced the old "[chat] window backstop" warn).
+  const [windowCount, setWindowCount] = useState(0);
   const [chatLoading, setChatLoading] = useState(false);
   // Round 40 (user: "messages appear one after another like streaming —
   // render all then load"): a freshly swapped history mounts its rows in
@@ -520,7 +532,7 @@ export default function ChatScreen() {
     }
     // Older-history paging lives in handleEndReached (onEndReached) — not
     // here: synthetic y≈0 events and iOS bounce can't fabricate it, and the
-    // handler stays windowStart-independent (stable identity, no per-page
+    // handler stays windowCount-independent (stable identity, no per-page
     // churn of the FlatList's scroll handler prop).
   }, []);
   const handleContentSize = useCallback((_contentW: number, contentH: number) => {
@@ -702,42 +714,44 @@ export default function ChatScreen() {
   }, []);
   useEffect(() => { applyModelPreference('chat'); }, [applyModelPreference]);
 
-  /** Visible slice — inverted demand render (Round 43): the newest
-   *  INITIAL_TAIL rows at open (they are data[0..2] of the inverted list —
-   *  exactly RN's forced initial render region), older rows END-APPENDED on
-   *  demand via onEndReached. `messages` stays oldest→newest (persistence,
-   *  stream writes, parent-walk order unchanged); only this derivation
-   *  reverses. Backstop: a pure canary — windowing is atomic with every
-   *  messages write now (applyMessages) and the open swap is urgent-batched,
-   *  so windowStart can no longer lag a full-list render. If it ever fires,
-   *  a populate path bypassed open/restore/pages/handleEndReached. */
+  /** PROVIDER (Round 43-b, the double gate): the LAST `windowCount` rows of
+   *  the STORE (`messages`, oldest→newest), reversed for the inverted list.
+   *  This memo is the ONLY array the FlatList ever receives as `data`.
+   *  Tail-anchored by construction: data.length = min(n, windowCount) — the
+   *  provider CANNOT express "the whole history" unless windowCount ≥ n,
+   *  which only the deliberate read-to-top latch (pagedToTop) or an
+   *  explicit transfer reaching the top can produce. No head-index
+   *  arithmetic exists to go stale, and a shrink below the budget simply
+   *  yields the whole remaining conversation (never blank rows — the old
+   *  RC3 clamp class is structurally gone). */
   const visibleMessages = useMemo(() => {
     const n = messages.length;
-    // RC3: a stale windowStart must never point past the list (blank rows).
-    let start = Math.min(windowStart, Math.max(0, n - INITIAL_TAIL));
-    if (start === 0 && n > MESSAGE_WINDOW && !pagedToTop) {
-      // Clamp only — the warn-once canary lives in the effect below (the
-      // React purity rules forbid module-flag writes / console side effects
-      // during render; the memo stays a pure derivation).
-      start = n - MESSAGE_WINDOW;
+    let count = Math.min(windowCount, n);
+    // Last-resort clamp (canary state — unreachable by the writer): an
+    // unlatched full provider beyond the cap still never mounts more than
+    // the MESSAGE_WINDOW tail. The warn-once canary lives in the effect
+    // below (React purity: no console side effects during render).
+    if (count >= n && n > MESSAGE_WINDOW && !pagedToTop) {
+      count = MESSAGE_WINDOW;
     }
     // slice() copies before reverse() — `messages` is never mutated.
-    return messages.slice(start).reverse();
-  }, [messages, windowStart, pagedToTop]);
+    return messages.slice(n - count).reverse();
+  }, [messages, windowCount, pagedToTop]);
 
-  // Round 43 canary: windowing is atomic with every messages write
-  // (applyMessages) and the open swap is urgent-batched, so the backstop
-  // state below is a CONTRACT VIOLATION signal — it means a populate path
-  // bypassed open/restore/pages/handleEndReached. Warn ONCE per session
-  // (Round 42: repeated warns during live streaming were spam; the flag is
-  // a ref, written in an effect — never during render).
+  // Round 43-b canary: the double-gate contract is — the provider holds the
+  // full conversation ONLY via the deliberate read-to-top latch (pagedToTop)
+  // or while a small chat is still under the MESSAGE_WINDOW cap (full mode,
+  // budgeted by the store writer). An UNLATCHED full provider beyond the
+  // cap means a populate path bypassed open/restore/transfer — warn ONCE
+  // per session (Round 42: repeated warns during live streaming were spam;
+  // the flag is a ref, written in an effect — never during render).
   const backstopWarnedRef = useRef(false);
-  const backstopActive = windowStart === 0 && messages.length > MESSAGE_WINDOW && !pagedToTop;
+  const backstopActive = windowCount >= messages.length && messages.length > MESSAGE_WINDOW && !pagedToTop;
   useEffect(() => {
     if (backstopActive && !backstopWarnedRef.current) {
       backstopWarnedRef.current = true;
       console.warn(
-        '[chat] window backstop: unwindowed full history reached the list (windowStart=0) — clamped to the newest tail. Windowing is atomic with every messages write (applyMessages); this firing means a populate path bypassed open/restore/pages and needs a fix.',
+        '[chat] window backstop: the provider holds the full history without the read-to-top latch (windowCount >= n) — clamped to the MESSAGE_WINDOW tail. windowCount is moved only by applyMessages/transfer; this firing means a populate path bypassed open/restore/pages and needs a fix.',
       );
     }
   }, [backstopActive]);
@@ -801,31 +815,64 @@ export default function ChatScreen() {
   // "owns" minting). Clear it on unmount.
   useEffect(() => () => setModalActive(false), []);
 
-  // Single writer for messages — keeps messagesRef in sync synchronously.
-  // Round 43 (the window-backstop root-cause fix): this writer ALSO moves
-  // windowStart, queued in the SAME state commit as the messages write —
-  // the window can never lag the list again. Two rules, in priority order:
-  //   1. AUTO-WINDOW (was the Round 42 effect): an unwindowed, un-paged
-  //      session that grew past MESSAGE_WINDOW opens the window in the
-  //      same commit that grew it (fresh chats streaming past 10 rows —
-  //      the old effect fired one render LATE, which is exactly when the
-  //      render-time backstop memo saw the full list and warned).
-  //   2. CLAMP (was the scattered RC3 lines in rollback/discard/retry):
-  //      a shrunken list must never keep windowStart pointing past it —
-  //      messages.slice(windowStart) would blank the rows.
-  // Explicit setWindowStart calls that follow an applyMessages in the same
+  // Single writer for the STORE — keeps messagesRef in sync synchronously.
+  // Round 43-b (the transfer budget): this writer ALSO moves windowCount,
+  // queued in the SAME state commit as the store write — the budget can
+  // never lag the store (that lag was the original "[chat] window
+  // backstop" race). Rules, in priority order:
+  //   1. PAGED-TO-TOP: the reader deliberately transferred the whole
+  //      conversation in — the full view stays full and grows with it.
+  //   2. FULL MODE, SMALL (fresh chats and any provider that held the whole
+  //      ≤ MESSAGE_WINDOW conversation): stay full while small; the FIRST
+  //      write that grows the conversation past the cap converts to the
+  //      sliding window (budget = MESSAGE_WINDOW) in the same commit —
+  //      fresh chats streaming past 10 rows can never hand the FlatList an
+  //      unbounded array (was the Round 42 effect, one render late).
+  //   3. WINDOWED, READER FOLLOWING (at/near the newest end): the budget
+  //      HOLDS — appends slide the tail-anchored window (the new turn
+  //      enters at data[0]; the dropped row is the oldest visible, at the
+  //      visual top, off-screen). The provider stays bounded for the whole
+  //      stream.
+  //   4. WINDOWED, READER BROWSING (scrolled up, followBottomRef cleared):
+  //      the budget GROWS with appends — the oldest transferred row stays
+  //      anchored so a reader mid-history never has rows yanked out from
+  //      under them mid-stream. Bounded by actual reading, not by accident.
+  //   5. SHRINK (rollback / discard / retry): clamp to the conversation —
+  //      with tail-anchoring this is just min(); a chat smaller than the
+  //      budget legitimately shows everything (never blank rows — the RC3
+  //      clamp class is structural now).
+  // Content-only writes (stream flushes into an existing row) keep the
+  // budget untouched — only length changes move it.
+  // Explicit setWindowCount calls that follow an applyMessages in the same
   // synchronous block (the open swap, the restore) queue AFTER this
-  // functional update and therefore win — the open's INITIAL_TAIL park
-  // overrides the auto-window value, as intended.
+  // functional update and therefore win — the open's INITIAL_TAIL budget
+  // overrides rule 2's value, as intended.
   const applyMessages = useCallback((fn: (prev: Message[]) => Message[]) => {
-    const next = fn(messagesRef.current);
+    const prevList = messagesRef.current;
+    const prevN = prevList.length;
+    const next = fn(prevList);
     messagesRef.current = next;
     setMessages(next);
-    setWindowStart(prevStart => {
-      if (prevStart === 0 && !pagedToTopRef.current && next.length > MESSAGE_WINDOW) {
-        return next.length - MESSAGE_WINDOW;
+    const n = next.length;
+    // Captured at WRITE time — the updater below must stay pure (React may
+    // invoke it during render); these refs only change on user scrolls /
+    // latches, never mid-commit, so the snapshot is exact.
+    const pagedToTop = pagedToTopRef.current;
+    const following = followBottomRef.current;
+    setWindowCount(prevCount => {
+      if (pagedToTop) return n; // 1. deliberate full view
+      const wasFull = prevCount >= prevN; // provider held the whole conversation
+      if (wasFull && prevCount <= MESSAGE_WINDOW) {
+        // 2. small full mode: grow with n until the cap, then slide ONCE
+        //    into windowed (the growth commit itself caps — atomic).
+        return n > MESSAGE_WINDOW ? MESSAGE_WINDOW : n;
       }
-      return Math.min(prevStart, Math.max(0, next.length - INITIAL_TAIL));
+      if (n < prevCount) return n; // 5. shrink: whole remaining conversation
+      if (following) {
+        return Math.min(prevCount, n); // 3. following: hold the budget (slide)
+      }
+      // 4. browsing: grow with appends (anchor-stable), clamp to n.
+      return Math.min(n, prevCount + Math.max(0, n - prevN));
     });
   }, []);
 
@@ -1211,24 +1258,33 @@ export default function ChatScreen() {
   // MESSAGE_WINDOW) was removed — it was fighting the same batch renderer it
   // fed, its prepends shifted the bottom-anchored reader off the newest end,
   // and virtualization already mounts what the viewport needs. Older rows
-  // page in ONLY on demand:
+  // transfer from the STORE to the PROVIDER ONLY on demand:
   //   • the reader scrolls toward the visual top (data end) → onEndReached;
   //   • the mounted window doesn't fill the viewport → onEndReached fires
   //     from the content-size change (VirtualizedList calls it whenever the
   //     last cell is rendered and the end is within the threshold — short
   //     chats auto-fill their screen without any timer).
+  // TRANSFER (user spec — "when we need more we just transfer some more
+  // data from the fetched store to the flatlist provider"): the budget
+  // grows by PAGE_OLDER per hit, capped at the store's length; reaching
+  // the cap latches pagedToTop (the ONLY unlatched-full-forbidden state —
+  // the read-to-top end state is legitimate and final). messagesRef is the
+  // store's synchronous truth — the transfer never fetches, never
+  // normalizes, never rebuilds: the rows are already in memory, the budget
+  // just admits them into the provider.
   const handleEndReached = useCallback(() => {
-    if (windowStart <= 0) return; // nothing older is parked / already paged
+    const total = messagesRef.current.length; // store size (synchronous truth)
+    if (windowCount >= total) return; // nothing older parked / already paged
     if (loadingOlderRef.current) return; // a page is already landing
     if (Date.now() < topLoadReadyAtRef.current) return; // swap/mount cooldown
     loadingOlderRef.current = true;
     setLoadingOlder(true);
     {
-      const next = Math.max(0, windowStart - PAGE_OLDER);
-      setWindowStart(next);
-      // Latch the legitimate read-to-top end state — the visibleMessages
-      // invariant allows the full array ONLY through this path.
-      if (next === 0) setPagedToTopSync(true);
+      const next = Math.min(total, windowCount + PAGE_OLDER);
+      setWindowCount(next);
+      // Latch the legitimate read-to-top end state — the provider may hold
+      // the FULL conversation ONLY through this path (or staying small).
+      if (next >= total) setPagedToTopSync(true);
     }
     topLoadReadyAtRef.current = Date.now() + PAGE_GATE_MS;
     if (olderLoadTimerRef.current) clearTimeout(olderLoadTimerRef.current);
@@ -1237,7 +1293,7 @@ export default function ChatScreen() {
       loadingOlderRef.current = false;
       setLoadingOlder(false);
     }, 250);
-  }, [windowStart, setPagedToTopSync]);
+  }, [windowCount, setPagedToTopSync]);
 
   // v2 STORAGE (web Kr → Hr → hse parity, worklog Task 24): GET returns only
   // ID-STUBS in chat.history.messages (no content) and an empty messages
@@ -1267,8 +1323,8 @@ export default function ChatScreen() {
     // swapped-in history no longer competes with the old rows' teardown).
     const prevMessages = messagesRef.current;
     setChatLoading(true);
-    applyMessages(() => []); // the atomic clamp inside resets windowStart to 0
-    setWindowStart(0);
+    applyMessages(() => []); // the writer's shrink rule clamps the budget to 0
+    setWindowCount(0);
     setPagedToTopSync(false); // a fresh open re-parks at the tail
     armListReveal(0); // clear any stale mask from a previous open
     // Task 39-3: attachments are a DRAFT for the current target chat — they
@@ -1428,31 +1484,35 @@ export default function ChatScreen() {
       // NO LONGER wrapped in React.startTransition. The transition was the
       // root cause of the "[chat] window backstop" warn: applyMessages wrote
       // messagesRef.current = full list SYNCHRONOUSLY, but setMessages /
-      // setWindowStart landed at TRANSITION priority — so the first URGENT
+      // the window state landed at TRANSITION priority — so the first URGENT
       // applyMessages that followed in the same synchronous block (the
       // auto-attach's done:false patch, stream flush timers, the running-task
       // probe) re-enqueued the FULL list at urgent priority, and React's
-      // urgent render skipped the pending windowStart transition → the full
-      // list rendered with windowStart=0 → backstop clamp → the 10-row
+      // urgent render skipped the pending window transition → the full
+      // list rendered with an open window → backstop clamp → the 10-row
       // forced mount (initialNumToRender was MESSAGE_WINDOW) → grower
       // prepend fights → "not at the absolute end". The first commit is now
       // only the INITIAL_TAIL rows (inverted forced region), small enough
-      // that batching it URGENTLY with windowStart and the attach patch is
-      // both atomic AND fast — taps stay responsive, the window can never
-      // lag the list.
+      // that batching it URGENTLY with the windowCount and the attach patch
+      // is both atomic AND fast — taps stay responsive, the budget can never
+      // lag the store.
       //
-      // Task 31: the swap renders ONLY the newest INITIAL_TAIL rows (the
-      // inverted data's head — RN's forced initial render region); anything
-      // older pages in on demand via handleEndReached (PAGE_OLDER per hit).
+      // Task 31 → Round 43-b (the transfer): the swap puts the WHOLE fetched
+      // conversation in the STORE (persistence / stream writes / request
+      // history all need full fidelity) but hands the PROVIDER a budget of
+      // only the newest INITIAL_TAIL rows (the inverted data's head — RN's
+      // forced initial render region). Anything older waits in the store and
+      // transfers in on demand via handleEndReached (PAGE_OLDER per hit).
       // The prewarm loop stays GONE (JS parseCache the native path never
       // reads — pure critical-path stall).
       applyMessages(() => list);
-      const nextWindowStart = Math.max(0, list.length - INITIAL_TAIL);
-      setWindowStart(nextWindowStart); // queued after the writer's — wins, as intended
+      // Explicit transfer of the initial budget — queued AFTER the writer's
+      // functional update, so it wins over rule 2's cap, as intended.
+      setWindowCount(Math.min(list.length, INITIAL_TAIL));
       // Round 40: the swapped history mounts BEHIND the spinner — the mask
-      // lifts when every TAIL row has mounted (or the content fills the
-      // viewport / safety timeout). Tail-sized, so it lifts fast.
-      armListReveal(list.length - nextWindowStart);
+      // lifts when every TRANSFERRED row has mounted (or the content fills
+      // the viewport / safety timeout). Tail-sized, so it lifts fast.
+      armListReveal(Math.min(list.length, INITIAL_TAIL));
       // Inverted list: the fresh populated mount STARTS at offset 0 — the
       // newest end. No landing latch, no scrollToEnd: the open lands at the
       // absolute chat end by construction.
@@ -1500,12 +1560,12 @@ export default function ChatScreen() {
         // Restore the previous conversation — a failed open must not leave
         // the screen empty after the optimistic unrender.
         if (prevMessages.length > 0) {
-          const restoreWindowStart = Math.max(0, prevMessages.length - INITIAL_TAIL);
+          // Explicit transfer of the initial budget (mirror of the open swap).
           applyMessages(() => prevMessages);
-          setWindowStart(restoreWindowStart);
+          setWindowCount(Math.min(prevMessages.length, INITIAL_TAIL));
           setPagedToTopSync(false); // the restore re-parks at the tail
           // Round 40: the restored list also mounts behind the mask.
-          armListReveal(prevMessages.length - restoreWindowStart);
+          armListReveal(Math.min(prevMessages.length, INITIAL_TAIL));
           // Inverted: the repopulated mount starts at offset 0 (the newest
           // end) — the restore lands at the absolute bottom by construction.
           followBottomRef.current = true;
@@ -1532,7 +1592,7 @@ export default function ChatScreen() {
     titleRef.current = 'New Chat';
     setChatTitle('New Chat');
     applyMessages(() => []);
-    setWindowStart(0);
+    setWindowCount(0);
     setPagedToTopSync(false);
     armListReveal(0);
     setChatLoading(false);
@@ -1565,7 +1625,7 @@ export default function ChatScreen() {
     titleRef.current = 'New Chat';
     setChatTitle('New Chat');
     applyMessages(() => []);
-    setWindowStart(0);
+    setWindowCount(0);
     setPagedToTopSync(false);
     armListReveal(0);
     setChatLoading(false);
@@ -1795,7 +1855,7 @@ export default function ChatScreen() {
         ),
     );
     // RC3 clamp is now atomic inside applyMessages (the single writer) — a
-    // shrunken list can never keep a stale windowStart past its end.
+    // shrunken list can never keep a stale budget past its end.
     // Restore the unsent text AND its files into the composer (web: "restore
     // user input to chat box") and focus it so a retry is one tap away.
     inputBarRef.current?.setText(spec.text);
