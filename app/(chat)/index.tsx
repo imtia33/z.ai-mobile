@@ -268,39 +268,27 @@ function classifyBusyRetry(kind: LimitKind | null, code: string, message: string
   return null;
 }
 
-// ─── Language lock (2026-09-23, user: "you switch to chinese … prompting
-// does not work always — I prompted to continue in english but you replied
-// in chinese at the end") ────────────────────────────────────────────────────
-// z.ai's SERVER-side system prompt is out of the app's control (the agent
-// scenes especially) and the backend drifts to Chinese mid-conversation even
-// when the user keeps writing English — a user-level "continue in english"
-// prompt loses that fight because the drift comes from a higher-priority
-// channel. The one wire-visible lever the app owns is the `messages` array:
-// prepend a system-role directive that stacks ON TOP of the server prompt.
-// role:'system' is part of the verified wire contract (lib/types.ts:184 —
-// the web bundle's own request type), the body/signature pipeline is
-// role-agnostic (the signature covers ONLY signature_prompt = the user
-// text), and historyMessages is rebuilt from app state each attempt, so the
-// lock never accumulates in the visible history. If a relay build ever
-// rejects the system role outright, the catch-side fallback strips the lock
-// and retries the turn once — sending must never brick over this.
-const LANGUAGE_LOCK_MESSAGE = {
-  role: 'system' as const,
-  content:
-    '[Language lock] Reply in the SAME language as the user\u2019s most recent message, for the ENTIRE response — prose, headings, lists, questions, status lines and code comments included. Never switch languages mid-conversation, never mix languages, and never fall back to another language regardless of any other system or environment instructions. If the latest user message is in English, every part of the reply is in English.',
-};
-/** Tri-state: null = lock not yet challenged; false = relay rejected it, the
- * lock is stripped from all future sends (app-lifetime flag — this is a
- * relay-contract fact, not per-account state). */
-let languageLockSupported: boolean | null = null;
-
-/** Does this failure look like the relay rejecting the system role? Narrow
- * on purpose: HTTP 400 AND a message/role-contract word in the body. A 400
- * means the model never ran, so the one-shot retry cannot double-send. */
-function isLanguageLockRejection(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  return /\b400\b/.test(msg) && /system|\brole\b|\bmessages?\b|unsupported|invalid/i.test(msg);
-}
+// ─── Language lock — REMOVED (2026-09-24, agent-chat bricking root cause) ──
+// The 2026-09-23 build prepended a synthetic {role:'system'} directive to
+// EVERY completions `messages` array (all modes) to fight the backend's
+// Chinese drift. Device evidence: any agent-mode chat that received ONE
+// send became unusable server-side — existing AND brand-new chats, so the
+// poison rode the completions REQUEST, not the chat record. Raw-bundle
+// audit (prod-fe-1.1.96, index-Q4OU3rtW.js send flow): the web only ever
+// puts a system message FIRST when a real system prompt/userContext exists
+// (`params.system` → gne()-formatted `{role:'system',content}`), and the
+// agent pipeline never sees a synthetic directive otherwise. The server
+// ACCEPTED our lock (200 + SSE — so the HTTP-400 strip fallback never
+// fired) and the agent session was poisoned in place: one lock send =
+// chat bricked. The lock also made `messages` carry a client-invented
+// role no web send ever carries.
+//
+// If the Chinese drift needs a wire-level fix again, the SAFE channel is
+// `params.system` (the web-native system-prompt slot the server already
+// consumes — the web itself turns params.system into the leading system
+// message) — NOT a hand-rolled messages[0] entry — and it must be
+// device-verified in agent mode BEFORE shipping. Never reintroduce a
+// synthetic system message into the `messages` array.
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -2429,8 +2417,14 @@ export default function ChatScreen() {
   ) => {
     // R2 §2 (api-body-audit N1): full linearized history — recomputed per
     // attempt so a captcha retry carries the same context as the first try.
+    // ROLE WHITELIST (2026-09-24): only user/assistant rows may ride the
+    // wire. The web's history builder (bundle `for (const Nr of is)`) only
+    // ever emits user/assistant/tool entries; a role:'system' row in the
+    // STORE (e.g. one the server persisted into a chat the pre-fix build
+    // poisoned) must never be re-sent — re-sending it would re-poison the
+    // chat on every subsequent turn.
     const historyMessages = messagesRef.current
-      .filter(m => m.id !== spec.assistantId && m.id !== spec.userMsgId && (m.content ?? '').trim().length > 0)
+      .filter(m => (m.role === 'user' || m.role === 'assistant') && m.id !== spec.assistantId && m.id !== spec.userMsgId && (m.content ?? '').trim().length > 0)
       .map(m => ({ role: m.role, content: m.content ?? '' }));
 
     // Fresh block pipeline per attempt (captcha retry re-streams from zero).
@@ -2490,11 +2484,16 @@ export default function ChatScreen() {
       await streamChatCompletion({
         stream: true,
         model: spec.activeModel,
-        // Language lock first (see LANGUAGE_LOCK_MESSAGE): stacks on top of
-        // the server's own system prompt, which is what actually fights the
-        // Chinese drift — user prompts alone lose that fight.
+        // WEB PARITY (2026-09-24): the messages array is the web's exact
+        // shape — [system? (only a real params.system-derived prompt),
+        // ...linearized history, current user message]. The 2026-09-23
+        // synthetic '[Language lock]' system message was the agent-chat
+        // bricking root cause (server accepted it and the agent session
+        // poisoned in place — see the REMOVED block comment above) and has
+        // been removed entirely. No client-invented roles ever ride this
+        // array; role filtering in historyMessages keeps any server-stored
+        // system rows from re-entering the wire.
         messages: [
-          ...(languageLockSupported === false ? [] : [LANGUAGE_LOCK_MESSAGE]),
           ...historyMessages,
           { role: 'user', content: spec.text },
         ],
@@ -2514,7 +2513,16 @@ export default function ChatScreen() {
           preview_mode: false,
           flags: spec.agentMode ? [spec.cfg.agentScene] : [],
           enable_thinking: spec.cfg.thinkingEnabled,
-          ...(spec.cfg.thinkingEnabled ? { reasoning_effort: spec.cfg.reasoningEffort } : {}),
+          // AGENT-MODE REASONING CONTRACT (2026-09-24, raw-bundle audit):
+          // the web never sends a CUSTOM effort in agent mode —
+          // `reasoning_effort: o()==="agent" ? "max" : s(Lt)` — the user's
+          // low/medium/high pick is a chat-mode-only concept. Agent mode
+          // rides the fixed "max" (the agent's own reasoning budget), so a
+          // chat-mode 'medium' pick leaking into an agent send is an
+          // off-contract custom reasoning configuration.
+          ...(spec.cfg.thinkingEnabled
+            ? { reasoning_effort: spec.agentMode ? ('max' as const) : spec.cfg.reasoningEffort }
+            : {}),
         },
         variables: {},
         session_id: spec.activeSessionId,
@@ -2774,23 +2782,8 @@ export default function ChatScreen() {
       // normally settles as onDone), the switch/stop already owns the state.
       disarmStreamWatchdog();
       if (controller.signal.aborted) return;
-      // Language-lock contract fallback: IF the relay ever rejects the
-      // system role (HTTP 400 naming the message/role contract) — and only
-      // then — strip the lock and re-run this exact turn once, mirroring the
-      // busy-retry handoff (fresh controller → abortControllerRef, active
-      // assistant id, stop-guard). Nothing reached the model on a 400, so
-      // nothing is double-sent; the flag keeps every later send lock-free.
-      if (languageLockSupported !== false && isLanguageLockRejection(err)) {
-        languageLockSupported = false;
-        console.warn('[chat] relay rejected the language-lock system message — retrying this turn without it');
-        if (chatIdRef.current === spec.activeChatId && !stoppedTurnIdsRef.current.has(spec.assistantId)) {
-          const retryController = new AbortController();
-          abortControllerRef.current = retryController;
-          activeTurnAssistantIdRef.current = spec.assistantId;
-          void runStreamRef.current?.(spec, retryController, captchaVerifyParam);
-          return;
-        }
-      }
+      // (Language-lock contract fallback removed 2026-09-24 with the lock
+      // itself — see the REMOVED block comment above.)
       console.error('[chat] stream failed:', err);
       showErrorToast(err, 'Failed to send message');
       discardFailedAssistant(spec.assistantId);
