@@ -84,6 +84,12 @@ import {
 } from '@/lib/files';
 import type { Message, MessageFile, Model } from '@/lib/types';
 import { buildSceneExtra } from '@/lib/scene-cfg';
+// AGENT-MODE "Internal error" fix (2026-09-25): the chat send flow must run
+// the workspace-up gate before EVERY agent-scene completions — the web never
+// sends general_agent/web_dev completions without it (wire fn `px.includes`
+// gate → vy() → POST /api/v1/web-dev/workspaces/up). The up client existed
+// (workspace-api.ts) but only the workbench IDE ever called it.
+import { upWorkspace, WORKSPACE_SCENES } from '@/components/workbench/workspace-api';
 
 // Task 31 (incremental chat loading) → Round 43 (inverted demand render):
 // the full server history lands in `messages`, but the FlatList is INVERTED
@@ -289,6 +295,32 @@ function classifyBusyRetry(kind: LimitKind | null, code: string, message: string
 // message) — NOT a hand-rolled messages[0] entry — and it must be
 // device-verified in agent mode BEFORE shipping. Never reintroduce a
 // synthetic system message into the `messages` array.
+
+/**
+ * WEB-PARITY completions `variables` (raw-bundle mne(), byte ~199311): the
+ * web ALWAYS sends these 7 prompt-template variables — the server substitutes
+ * {{USER_NAME}}/{{CURRENT_DATETIME}}/… in chat AND agent prompt templates
+ * from this map. An empty `variables: {}` is an off-contract body that the
+ * default chat runtime happens to tolerate; matching the web exactly removes
+ * the asymmetry. Value formats are the web's exact helpers
+ * (QB/eH/vne/tH/_C, bundle ~200860-201370).
+ */
+function buildTemplateVariables(userName?: string | null): Record<string, string> {
+  const now = new Date();
+  const currentDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const currentTime = now.toTimeString().split(' ')[0];
+  const weekday = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][now.getDay()];
+  return {
+    ...(userName && userName.trim().length > 0 ? { '{{USER_NAME}}': userName } : {}),
+    '{{USER_LOCATION}}': 'Unknown',
+    '{{CURRENT_DATETIME}}': `${currentDate} ${currentTime}`,
+    '{{CURRENT_DATE}}': currentDate,
+    '{{CURRENT_TIME}}': currentTime,
+    '{{CURRENT_WEEKDAY}}': weekday,
+    '{{CURRENT_TIMEZONE}}': Intl.DateTimeFormat().resolvedOptions().timeZone,
+    '{{USER_LANGUAGE}}': 'en-US',
+  };
+}
 
 export default function ChatScreen() {
   const router = useRouter();
@@ -2056,6 +2088,10 @@ export default function ChatScreen() {
      * token-less). A token-less attempt regenerates turn ids before the
      * verified retry (Task 11 hypothesis #1: half-registered server state). */
     sentWithParam: boolean;
+    /** WEB PARITY (2026-09-25): true when this is the chat's FIRST turn —
+     * the web sends `background_tasks` on turn 1 only (wire gate
+     * `Os.length==1 || (2 && system+user)`); later turns never carry it. */
+    isFirstTurn: boolean;
   }
 
   /**
@@ -2471,11 +2507,60 @@ export default function ChatScreen() {
     // Ke()/Ft(): Tn.scene_option = {scene, options}; item ids are
     // SERVER-GENERATED and resolved from /api/v1/scene-cfg/ by label —
     // lib/scene-cfg.ts). Resolved BEFORE the watchdog arms so its own
-    // network latency can never eat the stream's silence budget. Chat mode
-    // and unresolvable picks send NO extra — the exact pre-serialization body.
+    // network latency can never eat the stream's silence budget. NOTE: the
+    // `extra` KEY itself always rides the body now (web wire fn defaults
+    // extra to {} and never omits it) — see the completions body below.
     const sceneExtra = spec.agentMode ? await buildSceneExtra(spec.cfg) : null;
 
     try {
+      // ── AGENT WORKSPACE PREP — the "Internal error" ROOT CAUSE (2026-09-25) ──
+      // The web NEVER sends an agent-scene completions without first bringing
+      // the chat's sandbox workspace up: wire fn `const Us=a()[0];
+      // if (px.includes(Us)) { await vy({data:{chatId:jt,flags:a(),…}}) }`
+      // with px=["general_agent","write","analysis","web_dev","intern",
+      // "ppt_agent"] (bundle byte ~86156). The general_agent runtime EXECUTES
+      // inside that workspace — with no live workspace the run dies
+      // server-side and the SSE returns {"code":"INTERNAL_ERROR","detail":
+      // "Oops, something went wrong…"} on EVERY agent send (general agent
+      // AND full stack), while chat mode (no workspace) kept working. This
+      // app HAD the full up client (workspace-api.ts) but only the workbench
+      // IDE ever called it — the chat send flow never did. Parity: run the
+      // same gate here on EVERY agent-scene turn (not just the first — the
+      // web does it every send; the server answers "existing" in ~1 RTT once
+      // the sandbox is warm), BEFORE completions.
+      if (spec.agentMode && WORKSPACE_SCENES.includes(spec.cfg.agentScene)) {
+        let upError: Error | null = null;
+        await upWorkspace(
+          spec.activeChatId,
+          [spec.cfg.agentScene], // web `flags:a()` — flags[0] IS the scene
+          {
+            onMessage: (evt) => {
+              // initializing/existing/success → keep waiting for the stream
+              // to end (upWorkspace resolves on clean stream close). A
+              // non-429 error event fails the turn BEFORE completions (web:
+              // Sr.error={content}, return null — completions never sent).
+              if (evt.status === 'error') {
+                upError = new Error(evt.message || 'Workspace preparation failed');
+              }
+            },
+            // 429 workspace-limit: the web opens a release-workspace modal.
+            // v1: NO auto-release (silently killing another chat's sandbox
+            // is destructive) — the server's message surfaces via onMessage
+            // and the turn fails; the user stops another agent chat and
+            // retries.
+            onWorkspaceLimit: async () => false,
+            onError: (err) => {
+              // Don't clobber a more specific server message from onMessage.
+              if (!upError) upError = err;
+            },
+            maxRecoveryAttempts: 0,
+          },
+          undefined, // workspace_id: intern-only on the web; regular agent sends none
+          controller.signal,
+        );
+        if (upError) throw upError;
+      }
+
       // Liveness watchdog (100%-detection invariant): any byte — token,
       // status, heartbeat — resets it; silence past the thresholds aborts
       // the controller and the quiet-close machinery below re-attaches. A
@@ -2505,13 +2590,22 @@ export default function ChatScreen() {
         ...(spec.files.length > 0 ? { files: spec.files } : {}),
         // Scene sub-option picks (write → ai-writing logics/styles/formats,
         // analysis → data-insight modes) — web body field order: after files.
-        ...(sceneExtra ? { extra: sceneExtra } : {}),
+        // WEB PARITY (2026-09-25): the web's wire fn destructures
+        // `extra:xr={}` and ALWAYS rides the key ({} minimum) — omitting it
+        // entirely is an off-contract shape.
+        extra: sceneExtra ?? {},
         features: {
           image_generation: false,
           web_search: false,
           auto_web_search: spec.cfg.webSearch,
           preview_mode: false,
           flags: spec.agentMode ? [spec.cfg.agentScene] : [],
+          // WEB PARITY (wire fn Wo spread — non-VLM values): the web ALWAYS
+          // spreads the vlm trio into features (Ys=false ⇒ all false);
+          // absence is an off-contract body.
+          vlm_tools_enable: false,
+          vlm_web_search_enable: false,
+          vlm_website_mode: false,
           enable_thinking: spec.cfg.thinkingEnabled,
           // AGENT-MODE REASONING CONTRACT (2026-09-24, raw-bundle audit):
           // the web never sends a CUSTOM effort in agent mode —
@@ -2524,16 +2618,21 @@ export default function ChatScreen() {
             ? { reasoning_effort: spec.agentMode ? ('max' as const) : spec.cfg.reasoningEffort }
             : {}),
         },
-        variables: {},
+        // WEB PARITY (wire fn mne()): the web ALWAYS sends the 7 prompt
+        // template variables — the server substitutes {{USER_NAME}} /
+        // {{CURRENT_DATETIME}} / … in chat AND agent prompt templates from
+        // this map; an empty object is an off-contract body.
+        variables: buildTemplateVariables(user?.name),
         session_id: spec.activeSessionId,
         chat_id: spec.activeChatId,
         id: spec.assistantId,
         current_user_message_id: spec.userMsgId,
         current_user_message_parent_id: spec.userMsgParentId,
-        background_tasks: {
-          title_generation: true,
-          tags_generation: false,
-        },
+        // WEB PARITY (wire fn gate): background_tasks rides TURN 1 ONLY
+        // (`Os.length==1 || (2 && system+user)` — later turns never send it).
+        ...(spec.isFirstTurn
+          ? { background_tasks: { title_generation: true, tags_generation: false } }
+          : {}),
       }, {
         onActivity: resetStreamWatchdog,
         onToken: (delta, phase) => {
@@ -2792,7 +2891,7 @@ export default function ChatScreen() {
       // vanish — nothing error-marked is ever written).
       await persistTurn();
     }
-  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant, attachLiveStream, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer, clearBusyRetry, scheduleBusyRetry, turnHasAssistantContent, armStreamWatchdog, resetStreamWatchdog, disarmStreamWatchdog, setIsStreaming]);
+  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant, attachLiveStream, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer, clearBusyRetry, scheduleBusyRetry, turnHasAssistantContent, armStreamWatchdog, resetStreamWatchdog, disarmStreamWatchdog, setIsStreaming, user]);
 
   // Publish the latest park/runStream for the busy auto-retry (ref avoids
   // the scheduleBusyRetry → parkTurnForCaptcha/runStream declaration cycle).
@@ -3120,6 +3219,7 @@ export default function ChatScreen() {
         agentMode: isAgentMode,
         cfg,
         sentWithParam: !!captchaToken,
+        isFirstTurn: firstSend,
       };
       // Task 39-3: the spec captured the chips — NOW the composer clears
       // them (mirror of the text clearing; from here the files live on the
