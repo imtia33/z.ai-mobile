@@ -3033,13 +3033,54 @@ export default function ChatScreen() {
         // type=agent filter matches on this, so WITHOUT it agent-mode chats
         // land in the default bucket and the agent history listing is empty
         // (the "agent chat history fetch is missing" root cause).
+        //
+        // AGENT-MODE "Internal error" ROOT CAUSE (2026-09-25, raw-bundle
+        // audit offset 2834624 + 2853329): the web creates the chat with the
+        // NEW USER MESSAGE ALREADY INSIDE history —
+        //   `er && Ye.messages[Ye.currentId].parentId===null → rr(Ye,Tn)`
+        //   rr body: {…, history: jt (clone of Ye), …} — Ye.messages[Mr] is
+        //   the just-added user stub. v2 storage keys message ROWS off these
+        //   history.messages stubs (see e5e7522: hydration is
+        //   "POST /chats/{id}/messages/batch keyed by history.messages
+        //   stubs"), so the row exists BEFORE completions is sent and
+        //   `current_user_message_id` resolves server-side. This app created
+        //   the chat with an EMPTY history — the completions' user-message id
+        //   referenced a row that DID NOT EXIST. The default (chat) runtime
+        //   ingests the raw messages array and never anchors on the row, so
+        //   chat mode kept working; the general_agent runtime anchors the run
+        //   on current_user_message_id → unhandled 500 {"detail":"Internal
+        //   error"} on EVERY send, new chat included (the turn never
+        //   persists, so retries stay poisoned — the "still bricked" report).
+        // Fix: create with the web-exact user stub
+        // {id, parentId, childrenIds, role:'user', content, timestamp(sec),
+        //  models:[model], files?} + currentId = userMsg.id (offset 2834468:
+        //  xr={id:Mr,parentId:…,childrenIds:[],role:"user",content:Ye,
+        //  files:…,timestamp:Math.floor(Date.now()/1e3),models:s(ke)}).
+        // childrenIds rides the LOCAL backlink ([assistantId]); the web's
+        // create-time stub has [] (the assistant is tree-linked post-stream)
+        // but a backlink on a user row is inert server-side and keeps the
+        // on-device shape identical to the persisted turn.
         const chat = await createChat({
           title: 'New Chat',
           models: [activeModel],
           messages: [],
           params: {},
-          currentId: null,
-          history: { currentId: null, messages: {} },
+          currentId: userMsg.id,
+          history: {
+            currentId: userMsg.id,
+            messages: {
+              [userMsg.id]: {
+                id: userMsg.id,
+                parentId: userMsg.parentId,
+                childrenIds: userMsg.childrenIds,
+                role: 'user',
+                content: userMsg.content,
+                timestamp: userMsg.timestamp,
+                models: [activeModel],
+                ...(turnFiles.length > 0 ? { files: turnFiles } : {}),
+              },
+            },
+          },
           files: [],
           ...(isAgentMode
             ? { type: 'general_agent', flags: [cfg.agentScene], timestamp: Date.now() }
