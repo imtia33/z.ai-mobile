@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import {
   View,
   StatusBar,
+  Platform,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -102,7 +103,20 @@ function RootShell() {
               backgroundColor="transparent"
               barStyle={isDark ? 'light-content' : 'dark-content'}
             />
-            <Stack screenOptions={{ headerShown: false }}>
+            {/* FABRIC CRASH FIX (2026-09-26, reanimated #9785): RN 0.86 +
+                reanimated 4.5.x + worklets 0.10.x + Fabric crashes with
+                java.lang.AssertionError in SurfaceMountingManager when a
+                stack transition runs on Android (default AND named
+                animations). The startup index -> replace('/(auth)|/(chat)')
+                navigation is the FIRST transition — the app died before the
+                first screen appeared. Workaround per the issue: no stack
+                animations on Android. iOS keeps them. */}
+            <Stack
+              screenOptions={{
+                headerShown: false,
+                animation: Platform.OS === 'android' ? 'none' : 'default',
+              }}
+            >
               <Stack.Screen name="index" />
               <Stack.Screen name="(auth)" />
               <Stack.Screen name="(chat)" />
