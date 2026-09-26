@@ -64,7 +64,8 @@
           "savePhotosPermission": "Allow Zai to save generated images and videos to your gallery"
         }
       ],
-      "expo-sqlite"
+      "expo-sqlite",
+      "./plugins/withFbjniPin.cjs"
     ],
     "experiments": {
       "typedRoutes": true,

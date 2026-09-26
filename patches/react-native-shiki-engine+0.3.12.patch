@@ -1,0 +1,30 @@
+diff --git a/node_modules/react-native-shiki-engine/android/build.gradle b/node_modules/react-native-shiki-engine/android/build.gradle
+index 767eb43..801623b 100644
+--- a/node_modules/react-native-shiki-engine/android/build.gradle
++++ b/node_modules/react-native-shiki-engine/android/build.gradle
+@@ -111,7 +111,24 @@ dependencies {
+   //noinspection GradleDynamicVersion
+   implementation "com.facebook.react:react-native:+"
+   implementation "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version"
+-  implementation "com.facebook.fbjni:fbjni:+"
++  // ─── PATCHED (see patches/react-native-shiki-engine+0.3.12.patch) ──────
++  // Was: implementation "com.facebook.fbjni:fbjni:+"
++  // The `+` is a dynamic Maven version. fbjni 0.8.0/0.8.1 were published
++  // 2026-09-25 built against NDK r28c; their libfbjni.so references
++  // __cxa_init_primary_exception which RN 0.86's NDK 27.1 libc++_shared.so
++  // lacks → app crashes on launch (skiniks/react-native-shiki-engine#273,
++  // pingdotgg/t3code#13710). Pinned to 0.7.0 = the version
++  // com.facebook.react:react-android:0.86.3 ships and was built against.
++  //
++  // WHEN TO UPDATE THIS PIN:
++  //   - When React Native bumps its own fbjni dep (check
++  //     node_modules/react-native/gradle/libs.versions.toml → `fbjni = "..."`)
++  //     and/or NDK to r28+ (facebook/react-native#58650), bump this to match.
++  //   - When react-native-shiki-engine ships a release that drops the
++  //     dynamic `+` declaration upstream (issue #273 fixed), this patch can
++  //     be removed entirely — delete patches/react-native-shiki-engine+*.patch.
++  // Defense-in-depth: also see plugins/withFbjniPin.cjs (app-level force).
++  implementation "com.facebook.fbjni:fbjni:0.7.0"
+ }
+ 
+ if (isNewArchitectureEnabled()) {
