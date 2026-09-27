@@ -82,6 +82,11 @@ import {
   MAX_ATTACHMENTS,
   type PickedAsset,
 } from '@/lib/files';
+// File-delivery fallback (user directive, 2026-09-27): when a turn carries
+// uploaded files, the outgoing message appends per-file download URLs so the
+// receiving agent can fetch the bytes itself when the platform's upload→
+// workspace delivery fails (see lib/file-fallback.ts for the evidence).
+import { buildFileFallbackNote } from '@/lib/file-fallback';
 import type { Message, MessageFile, Model } from '@/lib/types';
 import { buildSceneExtra } from '@/lib/scene-cfg';
 // AGENT-MODE "Internal error" fix (2026-09-25): the chat send flow must run
@@ -2343,6 +2348,12 @@ export default function ChatScreen() {
     activeSessionId: string;
     activeModel: string;
     text: string;
+    /** The WIRE content — text + the file-fallback note (lib/file-fallback.ts).
+     *  Rides the completions body (both v1/v2 paths), the signature_prompt
+     *  (R2 §2: the signed string must be the outgoing content) and the
+     *  persisted/echoed user row. `text` stays the ORIGINAL draft so the
+     *  rollback restore puts the clean text back into the composer. */
+    wireText: string;
     /** Task 39-3: the turn's uploaded files (R6 FileItem wire mapping) —
      *  carried into the completions body AND the user message record. */
     files: MessageFile[];
@@ -2904,10 +2915,10 @@ export default function ChatScreen() {
       // (declared above the try — the catch path's persist gate uses it)
       const wireMessages =
         protocol === '2'
-          ? [{ role: 'user' as const, content: spec.text }]
+          ? [{ role: 'user' as const, content: spec.wireText }]
           : [
               ...historyMessages,
-              { role: 'user' as const, content: spec.text },
+              { role: 'user' as const, content: spec.wireText },
             ];
       // V1 model_item (web `za[1]`): the full Model record for the active
       // model — only ever sent on the v1 endpoint. Best-effort: the catalog
@@ -2933,7 +2944,7 @@ export default function ChatScreen() {
         // historyMessages keeps any server-stored system rows from
         // re-entering the wire.
         messages: wireMessages,
-        signature_prompt: spec.text,
+        signature_prompt: spec.wireText,
         params: {},
         // Task 39-3 (R6 §4d, bundle L2168): the standard chat-input flow
         // serializes the uploaded files as-is into the body; empty files is
@@ -3439,6 +3450,20 @@ export default function ChatScreen() {
     // URI-encoded, full server FileResponse under `file`).
     const turnFiles: MessageFile[] = uploadedChips.map(a => toMessageFile(a.uploadedFile!));
 
+    // File-delivery fallback (user directive, 2026-09-27): append the
+    // per-file download URLs (meta.cdn_url signed CDN first, then the
+    // id-based /files/{id}/content route) to the outgoing text so the
+    // receiving agent can fetch the files itself when the platform's
+    // upload→workspace delivery drops them. Plain text turns never get a
+    // note. spec.text keeps the ORIGINAL draft (rollback restore);
+    // wireText is what rides the wire and the user bubble.
+    const fallbackNote = buildFileFallbackNote(turnFiles, { token });
+    const outgoingText = fallbackNote
+      ? text
+        ? `${text}\n\n${fallbackNote}`
+        : fallbackNote
+      : text;
+
     // Model is stamped per turn; once messages exist it is locked in the UI
     // (user directive — matches z.ai web behavior).
     const activeModel = modelRef.current;
@@ -3457,7 +3482,7 @@ export default function ChatScreen() {
       parentId: messages.length > 0 ? messages[messages.length - 1].id : null,
       childrenIds: [assistantId],
       role: 'user',
-      content: text,
+      content: outgoingText,
       timestamp: Math.floor(Date.now() / 1000),
       done: true,
       ...(turnFiles.length > 0 ? { files: turnFiles } : {}),
@@ -3617,6 +3642,7 @@ export default function ChatScreen() {
         activeSessionId: activeSessionId!,
         activeModel,
         text,
+        wireText: outgoingText,
         files: turnFiles,
         composerAttachments,
         userMsgId: userMsg.id,
@@ -3673,7 +3699,7 @@ export default function ChatScreen() {
       // Persist the surviving messages — a failed turn must not break the chat.
       await persistTurn();
     }
-  }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream, parkTurnForCaptcha, discardFailedAssistant, attachLiveStream, probeRunningTasks, setIsStreaming]);
+  }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream, parkTurnForCaptcha, discardFailedAssistant, attachLiveStream, probeRunningTasks, setIsStreaming, token]);
 
   const handleStop = useCallback(() => {
     // Which turn is live? Attach mode listens by message id; an own turn by

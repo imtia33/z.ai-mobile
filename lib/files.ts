@@ -70,7 +70,7 @@ export interface UploadedFile {
   raw: FileResponse;
 }
 
-/** Server response shape — R6 §2a. */
+/** Server response shape — R6 §2a (+ cdn_url, 2026-09-27 bundle audit). */
 interface FileResponse {
   id: string;
   filename: string;
@@ -78,6 +78,11 @@ interface FileResponse {
     collection_name?: string;
     size?: number;
     content_type?: string;
+    /** Server-generated SIGNED CDN URL (z-cdn-media.chatglm.cn/...
+     * ?auth_key=...) — public but time-limited; the ONLY url-ish field the
+     * upload endpoint returns. Read by lib/file-fallback.ts from the raw
+     * response riding MessageFile.file. */
+    cdn_url?: string;
     [key: string]: unknown;
   };
   [key: string]: unknown;
