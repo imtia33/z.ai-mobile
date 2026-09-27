@@ -244,7 +244,10 @@ export function useWorkspace(paramsChatId?: string, paramsWorkspaceId?: string):
               onWorkspaceLimit: async () => {
                 setLimitPrompting(true);
                 try {
-                  return await showWorkspaceLimitModal('user_limit_reached');
+                  // 429 = sandbox CONCURRENCY limit → the release dashboard
+                  // (not the hourly-quota popup — that's error_type
+                  // user_limit_reached/rate_limit_short on error events).
+                  return await showWorkspaceLimitModal('concurrency');
                 } finally {
                   setLimitPrompting(false);
                 }

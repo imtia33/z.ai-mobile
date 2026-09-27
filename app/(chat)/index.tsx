@@ -90,6 +90,7 @@ import { buildSceneExtra } from '@/lib/scene-cfg';
 // gate → vy() → POST /api/v1/web-dev/workspaces/up). The up client existed
 // (workspace-api.ts) but only the workbench IDE ever called it.
 import { upWorkspace, WORKSPACE_SCENES } from '@/components/workbench/workspace-api';
+import { showWorkspaceLimitModal } from '@/components/workbench/limit-modal';
 
 // Task 31 (incremental chat loading) → Round 43 (inverted demand render):
 // the full server history lands in `messages`, but the FlatList is INVERTED
@@ -2856,20 +2857,29 @@ export default function ChatScreen() {
               // non-429 error event fails the turn BEFORE completions (web:
               // Sr.error={content}, return null — completions never sent).
               if (evt.status === 'error') {
+                // Web parity — the error_type limit family gets its dedicated
+                // popup (gy "Cycle management": personal hourly quota) or a
+                // toast (global_limit_reached); the turn itself still fails.
+                if (
+                  evt.error_type === 'user_limit_reached' ||
+                  evt.error_type === 'rate_limit_short' ||
+                  evt.error_type === 'global_limit_reached'
+                ) {
+                  void showWorkspaceLimitModal(evt.error_type);
+                }
                 upError = new Error(evt.message || 'Workspace preparation failed');
               }
             },
-            // 429 workspace-limit: the web opens a release-workspace modal.
-            // v1: NO auto-release (silently killing another chat's sandbox
-            // is destructive) — the server's message surfaces via onMessage
-            // and the turn fails; the user stops another agent chat and
-            // retries.
-            onWorkspaceLimit: async () => false,
+            // 429 workspace-limit: the web opens the "Limit Sandbox
+            // Concurrency" DASHBOARD (release a workspace → the same up
+            // request is re-issued, vy ≤30 attempts). Resolves true only
+            // after a successful release — the destructive choice (which
+            // sandbox dies) always belongs to the user.
+            onWorkspaceLimit: async () => await showWorkspaceLimitModal('concurrency'),
             onError: (err) => {
               // Don't clobber a more specific server message from onMessage.
               if (!upError) upError = err;
             },
-            maxRecoveryAttempts: 0,
           },
           undefined, // workspace_id: intern-only on the web; regular agent sends none
           controller.signal,

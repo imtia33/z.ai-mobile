@@ -369,9 +369,14 @@ export async function upWorkspace(
           continue; // partial / heartbeat
         }
         if (evt.error_code === 429) {
-          // R8 §2.6: wrapper forces status='error' + triggers the limit modal
+          // R8 §2.6 / live bundle vy(): the 429 event takes the INTERNAL limit
+          // path — status forced to 'error', then the wrapper early-returns
+          // BEFORE the user's onMessage runs. Forwarding the mutated event to
+          // onMessage would surface it as a turn-fatal error even after the
+          // user releases a workspace and the retry succeeds (web parity fix).
           evt.status = 'error';
           rateLimited = true;
+          continue;
         }
         if (evt.code === 403) stop = true;
         handlers.onMessage(evt);

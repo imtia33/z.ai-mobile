@@ -17,6 +17,7 @@ import { BottomSheetModalProvider } from '@expo/ui/community/bottom-sheet';
 import { SessionProvider } from '@/lib/session';
 import { ThemeProvider as AppThemeProvider, useAppTheme } from '@/lib/theme';
 import { ToastHost } from '@/lib/toast';
+import { WorkspaceLimitHost } from '@/components/workbench/limit-modal';
 import { theme } from '@/constants/tokens';
 
 SplashScreen.preventAutoHideAsync();
@@ -95,6 +96,11 @@ function RootShell() {
   return (
     <HeroUINativeProvider config={{ devInfo: { stylingPrinciples: false } }}>
       <ToastHost />
+      {/* Workspace limit dashboard host — renders the module-level limit
+          modal (429 → release dashboard → up-retry; usage-quota popup).
+          Mounted at the ROOT so the chat screen's workspace up-gate, the
+          workbench hook AND the settings pane can all drive it. */}
+      <WorkspaceLimitHost />
       <BottomSheetModalProvider>
         <ThemeProvider value={isDark ? navDark : navLight}>
           <View style={{ flex: 1, width: '100%', backgroundColor: c.background }}>

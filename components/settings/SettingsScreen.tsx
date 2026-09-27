@@ -38,7 +38,6 @@ import {
 } from '@expo/ui/community/bottom-sheet';
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
-import { openBrowserAsync, WebBrowserPresentationStyle } from 'expo-web-browser';
 import { Button } from 'heroui-native';
 import {
     forwardRef,
@@ -54,7 +53,6 @@ import {
     ActivityIndicator,
     Alert,
     Image,
-    Linking,
     Platform,
     Pressable,
     ScrollView,
@@ -66,6 +64,7 @@ import {
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { AuthBottomSheet, type AuthBottomSheetRef, type AuthSheetMode, type CapturedAccountProfile } from '@/components/AuthWebView';
+import { WorkspaceDashboardBody } from '@/components/workbench/WorkspaceDashboard';
 import { alpha, resolveScheme, theme, type ColorPalette } from '@/constants/tokens';
 import { listAccounts, getAccountToken, removeAccount, saveAccount, type AccountProfile } from '@/lib/accounts';
 import { resolveAvatarSource } from '@/lib/avatar';
@@ -156,15 +155,6 @@ function formatDate(iso: string): string {
     return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   } catch {
     return iso;
-  }
-}
-
-/** Open a URL in the in-app browser; fall back to the OS (expo-web-browser is installed). */
-async function openExternal(url: string): Promise<void> {
-  try {
-    await openBrowserAsync(url, { presentationStyle: WebBrowserPresentationStyle.AUTOMATIC });
-  } catch {
-    Linking.openURL(url).catch(() => {});
   }
 }
 
@@ -556,35 +546,22 @@ function WorkspacePane({ t }: { t: Palette }) {
           t={t}
         />
         <SettingsRow
-          label="Live preview"
-          description="deploymentUrl is streamed to the client during runs (R8)."
-          control={<ValueText value="Streaming URL" t={t} />}
-          t={t}
-        />
-        <SettingsRow
-          label="Concurrency quota"
-          description="A per-user sandbox limit exists; the exact count is server-side and is not exposed in R1–R12."
-          control={<ValueText value="Unknown" t={t} />}
-          t={t}
-        />
-        <SettingsRow
           label="When the limit is hit"
-          description='SSE error_type "user_limit_reached" (or rate_limit_short / global_limit_reached) -> "Limit Sandbox Concurrency" modal -> release a workspace -> the client auto-retries (R8 §2.3–2.6).'
-          last
-          control={<ValueText value="Modal + retry" t={t} />}
+          description="429 → release dashboard → auto-retry (≤30); personal hourly quota and global limits surface their own popup/toast (web vy parity)."
+          control={<ValueText value="Dashboard + retry" t={t} />}
           t={t}
         />
       </SectionCard>
 
-      <SectionCard title="Dashboard" icon="open-in-new" t={t}>
-        <SettingsRow
-          label="See dashboard"
-          description="chat.z.ai workspace dashboard on the web — not wired natively yet (container count is a server-side unknown)."
-          last
-          onPress={() => void openExternal('https://chat.z.ai')}
-          control={<Icon name="chevron-right" size={20} color={t.muted} />}
-          t={t}
-        />
+      {/* Live active-workspace dashboard — the web's "Active workspace
+          management" panel, natively: GET /workspaces/user-fc list with
+          Last Conversation / TTL columns and per-row Release (DELETE
+          /workspaces/{id}). Releases free a sandbox slot so a new agent
+          chat can start (the 3-concurrent sandbox limit). */}
+      <SectionCard title="Active workspaces" icon="open-in-new" t={t}>
+        <View style={{ paddingBottom: 4 }}>
+          <WorkspaceDashboardBody />
+        </View>
       </SectionCard>
     </>
   );
