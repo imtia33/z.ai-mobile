@@ -1085,6 +1085,22 @@ export default function ChatScreen() {
         // Unknown (network error / guest 403 handled inside) ⇒ leave it
         // un-done — the 30s poller keeps probing and settles or re-attaches
         // when truth arrives.
+        //
+        // WEDGED-TASK RECOVERY (2026-09-27): the probe may answer "a task
+        // is still listed for this chat" — but the retry loop just spent
+        // MAX_ATTACH_RETRIES continue-listens on it and got ZERO bytes. A
+        // live z.ai task is never byte-silent for that window (the SSE
+        // carries ~30s heartbeats even during long tool runs, and a
+        // continue on a live task replays the buffered events
+        // immediately). Listed-but-forever-silent = the task record is
+        // WEDGED server-side (the "web shows streaming but nothing
+        // streams" bricked state). Leaving it listed keeps the send guard
+        // blocked ("Still generating") with no listener and no pause
+        // button — an unrecoverable chat. Recovery: register the turn as
+        // stopped (the poller must never resurrect it), tell the SERVER to
+        // clear the task (stopTask — the same call the pause button
+        // makes), settle the bubble and refresh the running map so the
+        // composer unblocks immediately.
         void (async () => {
           const tasks = await fetchRunningTasks();
           if (tasks === null) {
@@ -1093,6 +1109,19 @@ export default function ChatScreen() {
           const chat = chatIdRef.current;
           const running = tasks.some(t => t.chat_id && t.chat_id === chat);
           if (running) {
+            console.warn(
+              '[chat] attach retry exhausted while /api/tasks/running still lists this chat — clearing the wedged task',
+            );
+            stoppedTurnIdsRef.current.add(attachId);
+            try {
+              await stopTask(attachId);
+            } catch {
+              // best-effort: the 30s poller re-probes.
+            }
+            runningChatIdsRef.current = new Set(
+              [...runningChatIdsRef.current].filter(id => id !== chat),
+            );
+            applyMessages(prev => prev.map(m => (m.id === attachId ? { ...m, done: true } : m)));
             return;
           }
           applyMessages(prev => prev.map(m => (m.id === attachId ? { ...m, done: true } : m)));
@@ -2665,6 +2694,39 @@ export default function ChatScreen() {
     let answerBuf = '';
     let thinkingBuf = '';
 
+    // ── SETTLE-CLASS PERSIST GATE (2026-09-27 — the mid-stream-switch
+    // bricking root cause, same fix as the Windows port) ────────────────
+    // The z.ai server is the SOLE authoritative writer of a chat record
+    // while its task runs (it persists the unfinished assistant row, the
+    // tool/subagent rows and the completion; /api/chat/continue replays
+    // them). A client full-replace (persistTurn → POST /api/v1/chats/{id})
+    // that lands in that window races the server's own writes: the
+    // optimistic partial (done:false) replaces the in-flight rows and
+    // rewires currentId mid-run — the task can wedge (listed in
+    // /api/tasks/running forever: the web shows "streaming" with no bytes)
+    // and every reopen finds the new turn missing or unlinked. The old
+    // "persist on EVERY settle (also covers abort)" is exactly this poison
+    // on a mid-stream chat switch / stop / quiet-close. Settle classes:
+    //   'completed'       phase:done — server finished writing; safe mirror.
+    //   'failed-clean'    rejected before any task started / nothing
+    //                     streamed — nothing to clobber.
+    //   'failed-midstream' transport died after content streamed — the
+    //                     server owns the partial; skip.
+    //   'live'            (default) quiet-close / mid-stream switch / stop —
+    //                     the server task is still running. NEVER write.
+    //   'pending-retry'   captcha park / busy resend — a retry owns it.
+    let settleKind:
+      | 'completed'
+      | 'live'
+      | 'pending-retry'
+      | 'failed-clean'
+      | 'failed-midstream' = 'live';
+    const classifyTransportFailure = () => {
+      settleKind = turnHasAssistantContent(spec.assistantId) ? 'failed-midstream' : 'failed-clean';
+    };
+    const turnSettlePersist = () =>
+      settleKind === 'completed' || settleKind === 'failed-clean';
+
     /** Push the accumulator snapshot into the streaming bubble. */
     const syncBlocks = () => {
       const acc = blockAccumulatorRef.current;
@@ -2905,6 +2967,7 @@ export default function ChatScreen() {
           flushStreamWriteNow();
           if (completed) {
             // Real completion (phase:"done") — settle exactly as before.
+            settleKind = 'completed';
             applyMessages(prev => prev.map(m =>
               m.id === spec.assistantId ? { ...m, done: true } : m
             ));
@@ -2951,6 +3014,11 @@ export default function ChatScreen() {
         onCaptchaRequired: (code, message) => {
           console.warn('[chat] captcha required:', code, message);
           disarmStreamWatchdog();
+          // PERSIST GATE: the parked turn is owned by the verified retry —
+          // its own settle persists. (The >3 give-up below is terminal: a
+          // captcha rejection is a pre-model gate, no task ever started —
+          // its explicit persistTurn() stays.)
+          settleKind = 'pending-retry';
           captchaAttemptsRef.current += 1;
           // FIX 2 (retry hygiene): abort THE outstanding stream of THIS turn
           // before parking it — abort() settles the transport synchronously
@@ -2998,6 +3066,7 @@ export default function ChatScreen() {
             // Keep isStreaming TRUE: the message is still ours to answer —
             // the send-guard must keep blocking sends into this chat and
             // the pause button must stay (100%-detection invariant).
+            settleKind = 'pending-retry'; // the 7 s resend owns the turn
             controller.abort();
             abortControllerRef.current = null;
             scheduleBusyRetry(spec, message);
@@ -3005,6 +3074,9 @@ export default function ChatScreen() {
           }
           // Terminal (quota / 1-hour / unknown-limit): stop any pending
           // resend and roll the turn back to the pre-send state.
+          // PERSIST GATE: a limit rejection means NO server task ever
+          // started for this turn — the rolled-back view is safe to write.
+          settleKind = 'failed-clean';
           if (busyClass === 'terminal') {
             showToast({
               variant: 'warning',
@@ -3025,7 +3097,7 @@ export default function ChatScreen() {
           // on this transport: every aborter owns its own state transition —
           // never toast or touch global state from here.
           disarmStreamWatchdog();
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted) return; // settleKind stays 'live'
           console.error('[chat] stream error:', error);
           flushStreamWriteNow();
           // Busy-text failures with no machine code ("Model is currently at
@@ -3034,23 +3106,38 @@ export default function ChatScreen() {
           // busy (no partial answer yet; a mid-stream failure with content
           // keeps the partial as the outcome).
           if (classifyBusyRetry(null, '', error.message) === 'busy' && !turnHasAssistantContent(spec.assistantId)) {
+            settleKind = 'pending-retry'; // the 7 s resend owns the turn
             abortControllerRef.current = null;
             scheduleBusyRetry(spec, error.message);
             return;
           }
+          // PERSIST GATE: content already streamed means the server task
+          // started — it may STILL be running (our transport died, the
+          // worker did not). The server's own record + the continue replay
+          // are the recovery; never full-replace over them.
+          classifyTransportFailure();
           showErrorToast(error, 'Stream error');
           discardFailedAssistant(spec.assistantId);
           setIsStreaming(false);
         },
       }, controller.signal, captchaVerifyParam);
 
-      // Persist the completed turn to the server (also covers abort: the
-      // SSE reader surfaces AbortError as onDone).
-      await persistTurn();
+      // Post-settle persistence: GATED (2026-09-27). The old unconditional
+      // call — "also covers abort: the SSE reader surfaces AbortError as
+      // onDone" — was the mid-stream-switch bricking root cause: a
+      // mid-stream switch/stop/quiet-close settle leaves the turn LIVE
+      // server-side, and a client full-replace in that window races the
+      // server's own writes for the same record. persistTurn now runs only
+      // for a TERMINAL settle (completed / clean failure). The server
+      // persists the running turn itself; /api/chat/continue replays it on
+      // return, and the next completed turn's persist re-syncs the record.
+      if (turnSettlePersist()) {
+        await persistTurn();
 
-      // Server-side background title generation lands shortly after the
-      // stream — surface the generated chat name in the header (R2 §5.4).
-      scheduleTitleSync(spec.activeChatId);
+        // Server-side background title generation lands shortly after the
+        // stream — surface the generated chat name in the header (R2 §5.4).
+        scheduleTitleSync(spec.activeChatId);
+      }
 
     } catch (err) {
       // Belt-and-braces: if an abort ever THROWS on some transport (it
@@ -3060,12 +3147,18 @@ export default function ChatScreen() {
       // (Language-lock contract fallback removed 2026-09-24 with the lock
       // itself — see the REMOVED block comment above.)
       console.error('[chat] stream failed:', err);
+      classifyTransportFailure();
       showErrorToast(err, 'Failed to send message');
       discardFailedAssistant(spec.assistantId);
       setIsStreaming(false);
-      // Persist the surviving messages (partial answers stay; empty failures
-      // vanish — nothing error-marked is ever written).
-      await persistTurn();
+      // Persist the surviving messages (partial answers stay; empty
+      // failures vanish — nothing error-marked is ever written) — but ONLY
+      // a clean failure (nothing streamed). A mid-stream failure leaves
+      // the server task possibly running: the server's records own the
+      // partial; a full-replace here races them.
+      if (turnSettlePersist()) {
+        await persistTurn();
+      }
     }
   }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant, attachLiveStream, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer, clearBusyRetry, scheduleBusyRetry, turnHasAssistantContent, armStreamWatchdog, resetStreamWatchdog, disarmStreamWatchdog, setIsStreaming, user]);
 

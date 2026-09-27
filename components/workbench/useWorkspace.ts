@@ -55,14 +55,34 @@ async function loadChat(chatId: string): Promise<{ chat: Chat; flags: string[] }
   return { chat, flags };
 }
 
+/** A chat "has started" when it carries at least one message row — the user
+ *  sent the first turn. An agent chat's sandbox workspace is created by the
+ *  SEND-side workspace-up gate (runStream), so a chat with zero messages
+ *  has NO workspace to view — the workbench must never try to access (let
+ *  alone BOOT) one for it (user report 2026-09-27: "if chat is yet to start,
+ *  then there should be no workspace"). */
+function chatHasStarted(chat: Chat): boolean {
+  const cd = chat.chat;
+  return (
+    (Array.isArray(cd?.messages) ? cd.messages.length : 0) > 0 ||
+    Object.keys(cd?.history?.messages ?? {}).length > 0
+  );
+}
+
 /**
- * R3 §1.1 L1 discovery — agent chats live under `type=agent`, default chats under
- * `type=default`. Workspace scenes are agent scenes (R8 §1.2), so the agent list is
- * queried first. Falls back to the default list (a web_dev chat can be re-opened as
- * default type in edge cases).
+ * R3 §1.1 L1 discovery — agent chats live under `type=general_agent`, default
+ * chats under `type=default`. Workspace scenes are agent scenes (R8 §1.2), so the
+ * agent list is queried first. Falls back to the default list (a web_dev chat
+ * can be re-opened as default type in edge cases).
+ *
+ * LIVE-BUNDLE CORRECTION (worklog Task 24, ported 2026-09-27): the web's agent
+ * sidebar query is `type=general_agent` — the doc's `type=agent` value returns
+ * [] on the live API, so discovery must use the live param or the agent list is
+ * always empty here and discovery falls through to default chats. Only STARTED
+ * chats are candidates: a chat with zero messages has no workspace yet.
  */
 async function discoverWorkspaceChat(): Promise<{ chat: Chat; flags: string[] } | null> {
-  for (const listType of ['agent', 'default'] as const) {
+  for (const listType of ['general_agent', 'default'] as const) {
     let summaries;
     try {
       summaries = await fetchChats(1, listType);
@@ -73,6 +93,8 @@ async function discoverWorkspaceChat(): Promise<{ chat: Chat; flags: string[] } 
     for (const summary of candidates) {
       try {
         const loaded = await loadChat(summary.id);
+        // Not-yet-started chats have no workspace — skip (never boot one).
+        if (!chatHasStarted(loaded.chat)) continue;
         // R8 §1.2: workspace scenes; web_dev preferred → check it first
         if (loaded.flags.includes('web_dev')) return loaded;
         if (loaded.flags.some((f) => WORKSPACE_SCENES.includes(f))) return loaded;
@@ -155,6 +177,24 @@ export function useWorkspace(paramsChatId?: string, paramsWorkspaceId?: string):
 
       if (cancelled) return;
       if (!candidate) {
+        setResolution({ phase: 'no-workspace' });
+        return;
+      }
+
+      // ── STARTED GATE (2026-09-27, user report: "if chat is yet to start,
+      // then there should be no workspace") ──
+      // The agent sandbox workspace is created by the SEND-side workspace-up
+      // gate (runStream). A chat with zero message rows has never run a
+      // turn: no workspace exists. Show the empty state — do NOT
+      // status-check, and above all do NOT POST /workspaces/up (booting a
+      // sandbox for a chat that never started burns the user's workspace
+      // quota for nothing).
+      if (!chatHasStarted(candidate.chat)) {
+        setChatId(null);
+        setWorkspaceId(undefined);
+        setTitle(null);
+        setFlags([]);
+        setArtifacts([]);
         setResolution({ phase: 'no-workspace' });
         return;
       }
