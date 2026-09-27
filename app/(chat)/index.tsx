@@ -56,7 +56,7 @@ import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/histo
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
 import { notifyListScroll } from '@/lib/viewport-signal';
-import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, fetchChatSubagents, fetchRunningTasks, stopTask, normalizeServerMessage, type LimitKind } from '@/lib/chat-api';
+import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, fetchChatSubagents, fetchRunningTasks, stopTask, normalizeServerMessage, fetchServerCompletionProtocol, getCachedCompletionProtocol, type LimitKind, type CompletionProtocol } from '@/lib/chat-api';
 import {
   createBlockAccumulator,
   decorateWithSubagentRecords,
@@ -710,6 +710,25 @@ export default function ChatScreen() {
   /** /api/models catalog cache — resolves a chat's model NAME from its id
    * when opening history (server records carry no modelName). */
   const modelCatalogRef = useRef<Model[] | null>(null);
+  // ── V2 COMPLETION PROTOCOL (2026-09-27 research, worklog R1-R10) ─────────
+  // The z.ai server rolled out a global `completion_version` flag
+  // (GET /api/config → "2" live). For "2" (v2) chats the SERVER owns message
+  // persistence: the web NEVER full-replaces content via POST /chats/{id}
+  // (its `vr` gate: completion_version !== "2"; no switch-away persist at
+  // all) and TRIMS the completions `messages` array to [system?, current
+  // user] — the server rebuilds context from its own rows. The app's v1-era
+  // writes (persistTurn/persistBeforeClear full-replaces + full-history
+  // sends) were off-contract for v2 chats: 401s (the "permission family"),
+  // clobbered server rows (done:false leaf → the web's re-attach loop shows
+  // "streaming" forever), and turns vanishing on re-entry (history + context
+  // loss). This ref tracks the ACTIVE chat's protocol: per-chat record field
+  // ?? global config ?? '2'.
+  const completionVersionRef = useRef<CompletionProtocol>(getCachedCompletionProtocol());
+  useEffect(() => {
+    void fetchServerCompletionProtocol().then(v => {
+      if (completionVersionRef.current !== v) completionVersionRef.current = v;
+    });
+  }, []);
   const ensureModelCatalog = useCallback(async () => {
     if (modelCatalogRef.current) return;
     try {
@@ -1234,6 +1253,14 @@ export default function ChatScreen() {
               abortControllerRef.current = null;
               setIsStreaming(false);
             }
+            // V1-only completeness (worklog R8 gap): a re-attached turn that
+            // completes on a LEGACY (completion_version "1") chat still needs
+            // the client full-replace — the v1 record is client-owned. v2
+            // chats skip (the server already wrote its rows; the internal
+            // gate enforces it).
+            if (completionVersionRef.current === '1' && chatIdRef.current) {
+              void persistTurn();
+            }
             return;
           }
           // Silent close WITHOUT phase:done — the server-side agent is very
@@ -1473,6 +1500,22 @@ export default function ChatScreen() {
       capturedModel: string,
     ) => {
       if (!capturedChatId || capturedMessages.length === 0) return;
+      // ── V2 PERSIST GATE (2026-09-27, worklog R3/R4 — THE root-cause fix) ──
+      // For completion_version "2" chats the server owns the in-flight turn
+      // completely: the running task writes the user/assistant rows itself
+      // (anchored on current_user_message_id), and the web performs NO
+      // switch-away persist AT ALL. The old pre-clear full-replace here wrote
+      // the optimistic partial (done:false leaf) straight into the server
+      // record MID-STREAM — racing the task's own writes and leaving the
+      // bricked state (web: "streaming" forever; all platforms: turn gone on
+      // re-entry). Skipping is web-parity: on the user's return,
+      // fetchChat + messages/batch show the server's rows, and the
+      // lost-bubble-recovery / auto-attach machinery re-links a still-live
+      // stream.
+      if (completionVersionRef.current === '2') {
+        console.log('[chat] persistBeforeClear skipped: completion_version 2 (server-owned in-flight turn)');
+        return;
+      }
       // Serialized through the SAME chain so a later persistTurn (the
       // detached transport's settle) cannot interleave. The captured
       // values are SNAPSHOTs — chatIdRef etc may have moved on by the
@@ -1617,6 +1660,14 @@ export default function ChatScreen() {
     try {
       const chat = await fetchChat(id);
       if (seq !== openSeqRef.current) return; // a newer open superseded this one
+      // V2 protocol resolution: the chat record's own completion_version
+      // wins (defensive — the web reads the GLOBAL /api/config flag; records
+      // may carry a per-chat field), else the cached global value.
+      const recordProtocol =
+        chat.completion_version === '1' || chat.completion_version === '2'
+          ? chat.completion_version
+          : getCachedCompletionProtocol();
+      completionVersionRef.current = recordProtocol;
       const cd = chat.chat;
       const map: Record<string, Message> = { ...(cd.history?.messages ?? {}) };
       // Batch-fetch the real content for v2 chats (R3 M1). v1 inline chats
@@ -2170,12 +2221,34 @@ export default function ChatScreen() {
   // after the FIRST updateChat 401 — to distinguish chat-record ownership
   // divergence from an endpoint-level gate (see TODO in persistTurn).
   const updateChatProbeDoneRef = useRef(false);
-  const persistTurn = useCallback(async () => {
+  const persistTurn = useCallback(async (capture?: { chatId?: string; protocol?: CompletionProtocol }) => {
     const run = async () => {
-      const activeChatId = chatIdRef.current;
+      // WRONG-CHAT WRITE RACE FIX (worklog R8 gap 2): a detached runStream
+      // can settle 'completed' AFTER the user switched to another chat —
+      // chatIdRef then points at the NEW chat while messagesRef holds the
+      // NEW chat's rows. The callers that own a spec pass its chatId + the
+      // protocol captured at send time; bare calls (same-chat paths) keep
+      // the live refs.
+      const activeChatId = capture?.chatId ?? chatIdRef.current;
       if (!activeChatId) return;
       const msgs = messagesRef.current;
       if (msgs.length === 0) return;
+
+      // ── V2 PERSIST GATE (2026-09-27, worklog R3/R4/R9 — THE root-cause fix) ──
+      // The z.ai server rolled out completion_version "2": the server is the
+      // SOLE content owner for v2 chats. The web NEVER full-replaces content
+      // for them (bundle `vr` gate: `completion_version !== "2"`), and there
+      // is no switch-away or unload persist at all. Our old full-replace
+      // here was the off-contract write behind the "updateChat 401
+      // permission family", the clobbered server rows (done:false leaf → the
+      // web's an() re-attach loop = "streaming forever" bricking) and the
+      // last-message-vanishing-on-re-entry. The turn's rows are written by
+      // the server task itself (anchored on current_user_message_id); the
+      // title lives in the record (scheduleTitleSync re-reads it).
+      if ((capture?.protocol ?? completionVersionRef.current) === '2') {
+        console.log('[chat] persistTurn skipped: completion_version 2 (server-owned persistence)');
+        return;
+      }
 
       const history: Record<string, Message> = {};
       for (const m of msgs) history[m.id] = m;
@@ -2749,6 +2822,11 @@ export default function ChatScreen() {
     // `extra` KEY itself always rides the body now (web wire fn defaults
     // extra to {} and never omits it) — see the completions body below.
     const sceneExtra = spec.agentMode ? await buildSceneExtra(spec.cfg) : null;
+    // V2 protocol snapshot (worklog R1-R10): read ONCE per attempt so the
+    // stream body, the endpoint fork AND the catch-path persist gate all
+    // agree on the chat's completion_version — declared OUTSIDE the try so
+    // the settle/catch paths can reference it.
+    const protocol = completionVersionRef.current;
 
     try {
       // ── AGENT WORKSPACE PREP — the "Internal error" ROOT CAUSE (2026-09-25) ──
@@ -2804,28 +2882,54 @@ export default function ChatScreen() {
       // the controller and the quiet-close machinery below re-attaches. A
       // wedged completions request can never stick isStreaming forever.
       armStreamWatchdog(controller);
+      // ── V2 COMPLETION PROTOCOL FORK (worklog R1/R4, web bundle A5/za maps) ──
+      // v2 (completion_version "2" — the live server default): the messages
+      // array is TRIMMED to [current user message] — the server rebuilds the
+      // conversation context from its OWN rows and anchors the run on
+      // current_user_message_id/_parent_id + id. Sending the full client
+      // history is off-contract (R4: web `Yr = {currentId, messages:{user,
+      // assistantStub}}` → tf flatten → [system?, user]).
+      // v1 (legacy chats): the full linearized history rides the wire to the
+      // /api/chat/completions endpoint + `model_item` (the web's za map).
+      // (declared above the try — the catch path's persist gate uses it)
+      const wireMessages =
+        protocol === '2'
+          ? [{ role: 'user' as const, content: spec.text }]
+          : [
+              ...historyMessages,
+              { role: 'user' as const, content: spec.text },
+            ];
+      // V1 model_item (web `za[1]`): the full Model record for the active
+      // model — only ever sent on the v1 endpoint. Best-effort: the catalog
+      // may not be warm on the very first send (the web's r() is its global
+      // model store; a missing item is a degraded-but-valid v1 body).
+      const modelItem =
+        protocol === '1'
+          ? modelCatalogRef.current?.find(m => m.id === spec.activeModel) ?? undefined
+          : undefined;
+      // V2 PARITY (worklog R1): every file is stamped ref_user_msg_id — the
+      // server links uploaded files to the user row it creates for the turn.
+      const wireFiles =
+        spec.files.length > 0
+          ? spec.files.map(f => ({ ...f, ref_user_msg_id: spec.userMsgId }))
+          : undefined;
       await streamChatCompletion({
         stream: true,
         model: spec.activeModel,
-        // WEB PARITY (2026-09-24): the messages array is the web's exact
-        // shape — [system? (only a real params.system-derived prompt),
-        // ...linearized history, current user message]. The 2026-09-23
-        // synthetic '[Language lock]' system message was the agent-chat
-        // bricking root cause (server accepted it and the agent session
-        // poisoned in place — see the REMOVED block comment above) and has
-        // been removed entirely. No client-invented roles ever ride this
-        // array; role filtering in historyMessages keeps any server-stored
-        // system rows from re-entering the wire.
-        messages: [
-          ...historyMessages,
-          { role: 'user', content: spec.text },
-        ],
+        // WEB PARITY: v2 → [current user message] ONLY (server-owned context,
+        // worklog R4); v1 → [system? (only a real params.system-derived
+        // prompt), ...linearized history, current user message]. No
+        // client-invented roles ever ride this array; role filtering in
+        // historyMessages keeps any server-stored system rows from
+        // re-entering the wire.
+        messages: wireMessages,
         signature_prompt: spec.text,
         params: {},
         // Task 39-3 (R6 §4d, bundle L2168): the standard chat-input flow
         // serializes the uploaded files as-is into the body; empty files is
-        // OMITTED (web: `files: undefined` is dropped).
-        ...(spec.files.length > 0 ? { files: spec.files } : {}),
+        // OMITTED (web: `files: undefined` is dropped). ref_user_msg_id
+        // stamps each file with the turn's user message id (v2 parity, R1).
+        ...(wireFiles ? { files: wireFiles } : {}),
         // Scene sub-option picks (write → ai-writing logics/styles/formats,
         // analysis → data-insight modes) — web body field order: after files.
         // WEB PARITY (2026-09-25): the web's wire fn destructures
@@ -2864,12 +2968,21 @@ export default function ChatScreen() {
         session_id: spec.activeSessionId,
         chat_id: spec.activeChatId,
         id: spec.assistantId,
-        current_user_message_id: spec.userMsgId,
-        current_user_message_parent_id: spec.userMsgParentId,
+        // V2 id trio (web za[2]): ONLY on the v2 protocol. v1 carries
+        // model_item instead (below) and no current_user_* ids.
+        ...(protocol === '2'
+          ? {
+              current_user_message_id: spec.userMsgId,
+              current_user_message_parent_id: spec.userMsgParentId,
+            }
+          : {}),
+        ...(protocol === '1' && modelItem ? { model_item: modelItem } : {}),
         // WEB PARITY (wire fn gate): background_tasks rides TURN 1 ONLY
         // (`Os.length==1 || (2 && system+user)` — later turns never send it).
+        // V2 PARITY (worklog R1): the web's tags_generation default is TRUE
+        // (`autoTags ?? !0`) — the app's old `false` inverted it.
         ...(spec.isFirstTurn
-          ? { background_tasks: { title_generation: true, tags_generation: false } }
+          ? { background_tasks: { title_generation: true, tags_generation: true } }
           : {}),
       }, {
         onActivity: resetStreamWatchdog,
@@ -3039,7 +3152,7 @@ export default function ChatScreen() {
             clearCaptchaFallback();
             showErrorToast(new Error(`${code}: ${message}`), 'Verification failed');
             discardFailedAssistant(spec.assistantId);
-            void persistTurn();
+            void persistTurn({ chatId: spec.activeChatId, protocol });
             return;
           }
 
@@ -3120,7 +3233,7 @@ export default function ChatScreen() {
           discardFailedAssistant(spec.assistantId);
           setIsStreaming(false);
         },
-      }, controller.signal, captchaVerifyParam);
+      }, controller.signal, captchaVerifyParam, protocol);
 
       // Post-settle persistence: GATED (2026-09-27). The old unconditional
       // call — "also covers abort: the SSE reader surfaces AbortError as
@@ -3131,8 +3244,13 @@ export default function ChatScreen() {
       // for a TERMINAL settle (completed / clean failure). The server
       // persists the running turn itself; /api/chat/continue replays it on
       // return, and the next completed turn's persist re-syncs the record.
+      // V2 (worklog R3/R4): for completion_version "2" chats even the
+      // terminal-settle write is OFF-CONTRACT — the web's `vr` gate skips
+      // ALL content full-replaces (the server's own task writes are the
+      // record). persistTurn's internal v2 gate enforces that; the title
+      // sync below still runs (read-only).
       if (turnSettlePersist()) {
-        await persistTurn();
+        await persistTurn({ chatId: spec.activeChatId, protocol });
 
         // Server-side background title generation lands shortly after the
         // stream — surface the generated chat name in the header (R2 §5.4).
@@ -3157,7 +3275,7 @@ export default function ChatScreen() {
       // the server task possibly running: the server's records own the
       // partial; a full-replace here races them.
       if (turnSettlePersist()) {
-        await persistTurn();
+        await persistTurn({ chatId: spec.activeChatId, protocol });
       }
     }
   }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant, attachLiveStream, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer, clearBusyRetry, scheduleBusyRetry, turnHasAssistantContent, armStreamWatchdog, resetStreamWatchdog, disarmStreamWatchdog, setIsStreaming, user]);
@@ -3450,6 +3568,10 @@ export default function ChatScreen() {
             },
           },
           files: [],
+          // V2 PARITY (web `rr`, worklog R10): the web always rides
+          // message_version: 1 on /chats/new (st=Ce(1) default — the
+          // server-side storage-row version marker).
+          message_version: 1,
           ...(isAgentMode
             ? { type: 'general_agent', flags: [cfg.agentScene], timestamp: Date.now() }
             : { type: 'default', timestamp: Date.now() }),
@@ -3459,6 +3581,12 @@ export default function ChatScreen() {
         chatIdRef.current = activeChatId;
         setChatId(activeChatId);
         setSessionId(activeSessionId);
+        // V2 protocol resolution for the NEW record: per-chat field ?? the
+        // global config (the server stamps new chats per its rollout flag).
+        completionVersionRef.current =
+          chat.completion_version === '1' || chat.completion_version === '2'
+            ? chat.completion_version
+            : getCachedCompletionProtocol();
       }
 
       // Stream the completion (features per R2 §2; agent scene per R5 §7.1).

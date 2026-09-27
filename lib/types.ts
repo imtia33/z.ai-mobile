@@ -124,6 +124,10 @@ export interface ChatData {
   flags?: string[];
   /** Create timestamp (web sends Date.now() — ms). */
   timestamp?: number;
+  /** V2 PROTOCOL PARITY (web `rr` create payload, worklog R10): the web
+   * always rides `message_version: 1` (from the st=Ce(1) default) on
+   * /api/v1/chats/new — the server-side storage-row version marker. */
+  message_version?: number;
 }
 
 export interface Chat {
@@ -139,6 +143,14 @@ export interface Chat {
   meta: ChatMeta;
   folder_id: string | null;
   message_version: number;
+  // V2 COMPLETION PROTOCOL (2026-09-27 research, worklog R3/R4/R10): the
+  // server rolled out a global `completion_version` flag (GET /api/config →
+  // "2" live). The web forks its WRITE path on it: for "2" chats the SERVER
+  // is the sole content owner (client full-replaces are off-contract — the
+  // "updateChat 401 / bricked chat" root cause). The web reads the GLOBAL
+  // config value, but records may also carry a per-chat field — read it
+  // defensively and fall back to the global flag.
+  completion_version?: string;
   type: 'default' | 'intern' | 'general_agent';
   im_context: unknown | null;
 }
@@ -248,6 +260,11 @@ export interface ChatCompletionRequest {
   id: string;
   current_user_message_id?: string;
   current_user_message_parent_id?: string | null;
+  // V1 fork (web `za` map, worklog R1/R4): for completion_version "1" chats
+  // the web sends `model_item` (the full Model record) instead of the
+  // current_user_* id pair. Only ever sent on the v1 endpoint
+  // (/api/chat/completions, no /v2).
+  model_item?: unknown;
   background_tasks?: {
     title_generation: boolean;
     tags_generation: boolean;

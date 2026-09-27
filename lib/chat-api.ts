@@ -321,11 +321,58 @@ export interface SSECallbacks {
   onLimitHit?: (kind: LimitKind, code: string, message: string) => void;
 }
 
+// ─── V2 completion protocol detection (2026-09-27 research, worklog R3/R4/R10) ──
+//
+// The server rolled out a GLOBAL `completion_version` flag (GET /api/config,
+// anonymous, live value "2"). The web's send flow forks on it (bundle A5/za
+// maps):  v1 → POST /api/chat/completions + `model_item` + full history +
+// client-owned persistence;  v2 → POST /api/v2/chat/completions +
+// current_user_message_id/_parent_id + TRIMMED messages ([system?, current
+// user]) + SERVER-owned persistence (the client NEVER full-replaces content
+// — the "updateChat 401 / bricked chats / history loss" root cause).
+// Cached at module level: one config fetch per app session (the web fetches
+// it once in index.html too).
+export type CompletionProtocol = '1' | '2';
+
+let serverCompletionVersion: CompletionProtocol | null = null;
+
+export async function fetchServerCompletionProtocol(): Promise<CompletionProtocol> {
+  if (serverCompletionVersion) return serverCompletionVersion;
+  try {
+    const res = await api.getConfig() as { completion_version?: string } | null;
+    const v = res?.completion_version === '1' ? '1' : res?.completion_version === '2' ? '2' : null;
+    if (v) {
+      serverCompletionVersion = v;
+      return v;
+    }
+  } catch {
+    // config unreachable — fall through to the live default
+  }
+  // Default: '2' — the live server value (rolling out since 2026-09-24).
+  // A wrong guess toward '2' only means we skip legacy client persists
+  // (the server writes anyway); a wrong guess toward '1' would keep writing
+  // the off-contract full-replaces that brick v2 records. '2' is the safe
+  // side of the asymmetry.
+  serverCompletionVersion = '2';
+  return '2';
+}
+
+/** Synchronous read of the cached protocol (pre-resolved by the chat screen
+ *  at mount/open/create; falls back to the '2' default before the first
+ *  resolve — matching the live server). */
+export function getCachedCompletionProtocol(): CompletionProtocol {
+  return serverCompletionVersion ?? '2';
+}
+
 export async function streamChatCompletion(
   body: ChatCompletionRequest,
   callbacks: SSECallbacks,
   signal?: AbortSignal,
   captchaVerifyParam?: string | Record<string, unknown>,
+  /** V1/V2 endpoint fork (web A5 map): '1' → /api/chat/completions with
+   *  model_item in the body; '2' (default) → /api/v2/chat/completions with
+   *  the current_user_* id pair. The caller owns the messages-array trim. */
+  completionProtocol: CompletionProtocol = '2',
 ): Promise<void> {
   const token = await api.getToken();
   if (!token) throw new Error('No auth token');
@@ -358,7 +405,11 @@ export async function streamChatCompletion(
   const signature = computeXSignature(sortedPayload, prompt, ts);
 
   const query = buildCompletionsQuery({ ts, requestId, userId, token });
-  const url = `${BASE}/api/v2/chat/completions?${query}`;
+  // A5 map parity (worklog R1): v1 → /api/chat/completions, v2 →
+  // /api/v2/chat/completions.
+  const completionsPath =
+    completionProtocol === '1' ? '/api/chat/completions' : '/api/v2/chat/completions';
+  const url = `${BASE}${completionsPath}?${query}`;
 
   // Single idempotent termination (review-4b W5): multiple fire paths —
   // stream end, phase:"done", abort — must fire onDone once.

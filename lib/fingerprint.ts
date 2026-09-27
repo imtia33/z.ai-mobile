@@ -109,7 +109,11 @@ export function buildFingerprintParams(input: FingerprintInput): Record<string, 
     language: locale,
     languages: locale,
     timezone: getTimezone(),
-    timezone_offset: String(-now.getTimezoneOffset()),
+    // V2 PARITY (worklog R1): the web sends the RAW getTimezoneOffset() value
+    // (e.g. "-480" at UTC+8). The previous negation produced "+480", which
+    // contradicts the `timezone` name (Asia/Shanghai) — a risk-signal
+    // inconsistency the server can flag.
+    timezone_offset: String(now.getTimezoneOffset()),
     local_time: formatLocalTime(now),
     utc_time: now.toUTCString(),
     // Parity (working clients): the web reports navigator.cookieEnabled —

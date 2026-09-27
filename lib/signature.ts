@@ -29,7 +29,7 @@
 import { sha256 } from 'js-sha256';
 
 /** Validated BEFORE signature validation (R2 §9.2) — min required 1.0.91. */
-export const ZAI_FE_VERSION = 'prod-fe-1.1.95';
+export const ZAI_FE_VERSION = 'prod-fe-1.1.96';
 
 /** Bundle-extracted HMAC key constant (Uc(151, "tllz") — R2 §3). Rotate here only. */
 const HMAC_KEY = 'key-@@@@)))()((9))-xxxx&&&%%%%%';
