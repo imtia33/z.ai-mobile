@@ -820,6 +820,15 @@ function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: (viaPh
 export interface RunningTask {
   task_kind: 'normal' | 'cron' | 'long_term_task';
   chat_id: string;
+  /** The task's own id — the ASSISTANT MESSAGE UUID (R5 §16 invariant 1:
+   *  task_id == the completions body's `id`). Used by the
+   *  LOST-BUBBLE RECOVERY in probeRunningTasks to fabricate the optimistic
+   *  assistant message a mid-stream chat switch threw away before
+   *  persistTurn could write it to the server. Some relay builds name it
+   *  `id` or `assistant_id` — all three read defensively. */
+  task_id?: string;
+  id?: string;
+  assistant_id?: string;
   title?: string;
   flags?: string[];
 }
@@ -837,7 +846,17 @@ export async function fetchRunningTasks(): Promise<RunningTask[] | null> {
       if (!Array.isArray(list)) continue;
       for (const t of list) {
         if (t && typeof t === 'object' && typeof (t as RunningTask).chat_id === 'string') {
-          flat.push(t as RunningTask);
+          // Normalize the task id across the field names relay builds use
+          // (task_id / id / assistant_id) into `task_id` so the
+          // lost-bubble-recovery has ONE canonical field to read.
+          const raw = t as RunningTask & { task_id?: unknown; id?: unknown; assistant_id?: unknown };
+          const normalized: RunningTask = { ...(t as RunningTask) };
+          const tid =
+            typeof raw.task_id === 'string' ? raw.task_id :
+            typeof raw.id === 'string' ? raw.id :
+            typeof raw.assistant_id === 'string' ? raw.assistant_id : undefined;
+          if (tid) normalized.task_id = tid;
+          flat.push(normalized);
         }
       }
     }

@@ -1268,7 +1268,17 @@ export default function ChatScreen() {
     try {
       const tasks = await fetchRunningTasks();
       const ids = new Set<string>();
-      for (const t of tasks ?? []) if (t.chat_id) ids.add(t.chat_id);
+      // task_id-by-chat map — R5 §16 invariant 1: task_id == the assistant
+      // message UUID. Used by the LOST-BUBBLE RECOVERY below to fabricate
+      // the optimistic assistant message that a mid-stream chat switch
+      // threw away before persistTurn could write it to the server.
+      const taskIdByChat = new Map<string, string>();
+      for (const t of tasks ?? []) {
+        if (!t.chat_id) continue;
+        ids.add(t.chat_id);
+        const tid = t.task_id ?? t.id ?? t.assistant_id;
+        if (tid) taskIdByChat.set(t.chat_id, tid);
+      }
       runningChatIdsRef.current = ids;
       runningTasksKnownRef.current = tasks !== null;
       const chat = chatIdRef.current;
@@ -1284,7 +1294,54 @@ export default function ChatScreen() {
         // listening (app restart, transport death, web-started turn) —
         // 100%-detection recovery: re-attach to the last assistant turn,
         // unless the user explicitly stopped it.
-        const last = [...messagesRef.current].reverse().find(m => m.role === 'assistant');
+        const messages = messagesRef.current;
+        const last = [...messages].reverse().find(m => m.role === 'assistant');
+        // LOST-BUBBLE RECOVERY (chat-switch-mid-stream fix, 2026-09-27):
+        // When the user switched chats mid-stream, the optimistic assistant
+        // bubble (and the new user message) were discarded from local
+        // memory BEFORE persistTurn could write them to the server. The
+        // server-side task kept running with the SAME assistant id (R5 §16
+        // invariant 1: task_id == assistant message UUID). The server
+        // reports that id here via /api/tasks/running. If that id is NOT
+        // in local messages, fabricate an empty unfinished assistant
+        // bubble with it (parented to the local last user message if any,
+        // so the tree links survive a later persistTurn) and ATTACH to it
+        // — streamChatContinue replays the buffered events into it.
+        const runningTaskId = taskIdByChat.get(chat);
+        const localHasRunning =
+          !!runningTaskId && messages.some(m => m.id === runningTaskId);
+        if (
+          !localHasRunning &&
+          runningTaskId &&
+          !stoppedTurnIdsRef.current.has(runningTaskId) &&
+          activeAttachIdRef.current !== runningTaskId
+        ) {
+          const localLastUser = [...messages].reverse().find(m => m.role === 'user');
+          const parentId = localLastUser?.id ?? null;
+          applyMessages(prev => {
+            if (prev.some(m => m.id === runningTaskId)) return prev;
+            const withBacklink = parentId
+              ? prev.map(m =>
+                  m.id === parentId && !m.childrenIds.includes(runningTaskId)
+                    ? { ...m, childrenIds: [...m.childrenIds, runningTaskId] }
+                    : m,
+                )
+              : prev;
+            const fabricated: Message = {
+              id: runningTaskId,
+              parentId,
+              childrenIds: [],
+              role: 'assistant',
+              content: '',
+              timestamp: Math.floor(Date.now() / 1000),
+              done: false,
+            };
+            return [...withBacklink, fabricated];
+          });
+          attachTriedRef.current.delete(runningTaskId);
+          void attachLiveStream(runningTaskId);
+          return;
+        }
         if (
           last &&
           !last.error &&
@@ -1362,6 +1419,89 @@ export default function ChatScreen() {
     }, 250);
   }, [windowCount, setPagedToTopSync]);
 
+  // ── Pre-clear persistence (chat-switch-mid-stream fix, 2026-09-27) ────────
+  // When the user clicks "New chat" or switches to another chat WHILE a
+  // stream is in flight (the optimistic user message + empty assistant bubble
+  // are still local-only and have NOT been written to the server via
+  // updateChat — persistTurn fires AFTER the SSE settles, but detach() nulled
+  // chatIdRef so persistTurn's early-return takes the void), the optimistic
+  // turn vanished from local memory and the server's chat record never saw
+  // it. Coming back to this chat showed the OLD state — the "bricking" bug.
+  // FIX: capture (chatId, messages, title, model) SYNCHRONOUSLY before
+  // clearing chatIdRef + applyMessages(() => []) and fire off a background
+  // updateChat to write the optimistic turn to the server. The server-side
+  // task keeps running with the SAME assistant id (R5 §16 invariant 1:
+  // task_id == assistant message UUID); on the return visit, fetchChat
+  // returns the persisted optimistic turn + handleOpenChat's auto-attach /
+  // probeRunningTasks's lost-bubble-recovery wires the live stream back in.
+  // Declared BEFORE handleOpenChat/handleNewChat so its closure can ride
+  // those handlers' dep arrays (TDZ-safe).
+  const persistBeforeClear = useCallback(
+    (
+      capturedChatId: string,
+      capturedMessages: Message[],
+      capturedTitle: string,
+      capturedModel: string,
+    ) => {
+      if (!capturedChatId || capturedMessages.length === 0) return;
+      // Serialized through the SAME chain so a later persistTurn (the
+      // detached transport's settle) cannot interleave. The captured
+      // values are SNAPSHOTs — chatIdRef etc may have moved on by the
+      // time this fires.
+      const run = async () => {
+        const msgs = capturedMessages;
+        const history: Record<string, Message> = {};
+        for (const m of msgs) history[m.id] = m;
+        const last = msgs[msgs.length - 1];
+        let writeLeafId = last.id;
+        let writeLeafTs = typeof last.timestamp === 'number' ? last.timestamp : 0;
+        let writeLeafRole = last.role;
+        for (const m of msgs) {
+          const t = typeof m.timestamp === 'number' ? m.timestamp : 0;
+          if (t > writeLeafTs || (t > 0 && t === writeLeafTs && m.role === 'assistant' && writeLeafRole !== 'assistant')) {
+            writeLeafTs = t;
+            writeLeafId = m.id;
+            writeLeafRole = m.role;
+          }
+        }
+        // Title-clobber guard — same shape as persistTurn's. Best-effort
+        // fetch-merge of the server's already-generated title.
+        let writeTitle = capturedTitle;
+        if (writeTitle === 'New Chat') {
+          try {
+            const rec = await fetchChat(capturedChatId);
+            const serverTitle = (rec.title || '').trim();
+            if (serverTitle && serverTitle !== 'New Chat') {
+              writeTitle = serverTitle;
+            }
+          } catch {
+            /* unreadable — proceed with the captured title */
+          }
+        }
+        try {
+          await updateChat(capturedChatId, {
+            title: writeTitle,
+            models: [capturedModel],
+            messages: msgs,
+            params: {},
+            currentId: writeLeafId,
+            history: { currentId: writeLeafId, messages: history },
+            files: [],
+          });
+        } catch (e) {
+          // Non-fatal — the turn still rides the server's running task; the
+          // chat just won't have the optimistic message persisted. The
+          // lost-bubble-recovery in probeRunningTasks catches this case.
+          console.warn(
+            `[chat] persistBeforeClear failed: status ${String((e as { status?: unknown } | null)?.status ?? 'unknown')} (${e instanceof Error ? e.message : String(e)})`,
+          );
+        }
+      };
+      persistChainRef.current = persistChainRef.current.then(run).catch(() => {});
+    },
+    [],
+  );
+
   // v2 STORAGE (web Kr → Hr → hse parity, worklog Task 24): GET returns only
   // ID-STUBS in chat.history.messages (no content) and an empty messages
   // array — content arrives exclusively via POST /chats/{id}/messages/batch
@@ -1377,10 +1517,28 @@ export default function ChatScreen() {
     // full open below (chatIdRef points at the OTHER chat then). The
     // drawer has already closed itself by the time this runs.
     if (id === chatIdRef.current) return;
+    // CHAT-SWITCH-MID-STREAM FIX (2026-09-27): capture the optimistic turn
+    // of the chat we are LEAVING BEFORE detachStream() + applyMessages(() =>
+    // []) throws it away. Symmetric with handleNewChat. Only fires when a
+    // real turn is in flight (the server-side task keeps running; on the
+    // user's return to this chat, fetchChat shows the persisted optimistic
+    // turn + probeRunningTasks's lost-bubble-recovery re-links the live
+    // stream).
+    const leavingChatId = chatIdRef.current;
+    const leavingMessages = messagesRef.current.length > 0 ? [...messagesRef.current] : [];
+    const leavingTitle = titleRef.current;
+    const leavingModel = modelRef.current;
+    const hadLiveTurn =
+      !!leavingChatId &&
+      leavingMessages.length > 0 &&
+      (isStreamingRef.current || abortControllerRef.current !== null || quietCloseTimerRef.current !== null);
     // Mid-stream switch (streaming must never block navigation): detach the
     // local listener — the turn keeps generating server-side (R2 §6.5) and
     // the auto-attach below re-links when the user returns to this chat.
     detachStream();
+    if (hadLiveTurn) {
+      persistBeforeClear(leavingChatId!, leavingMessages, leavingTitle, leavingModel);
+    }
     // Stale-open guard: two rapid chat selections must not interleave —
     // only the LATEST open may write messages/chat state.
     const seq = ++openSeqRef.current;
@@ -1643,7 +1801,7 @@ export default function ChatScreen() {
       }
       showErrorToast(e, 'Could not open chat');
     }
-  }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream, armListReveal, probeRunningTasks, setPagedToTopSync]);
+  }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream, armListReveal, probeRunningTasks, setPagedToTopSync, persistBeforeClear]);
 
   // ── Manual SYNC (Round 45, user spec 2026-09-23) ─────────────────────────
   // When a chat exists the composer's agent/chat toggle is REPLACED by a
@@ -1890,11 +2048,29 @@ export default function ChatScreen() {
   // Amplify ProjectSidebar empty-chat guard: reset in place, never push a
   // second empty chat; no-op when the current chat is already empty.
   const handleNewChat = useCallback(() => {
+    // CHAT-SWITCH-MID-STREAM FIX (2026-09-27): capture the optimistic turn
+    // BEFORE detachStream() nulls chatIdRef + applyMessages(() => []) throws
+    // it away. The server-side task keeps running; on return, fetchChat
+    // will show the persisted optimistic turn and probeRunningTasks's
+    // lost-bubble-recovery re-links the live stream. Without this, the
+    // optimistic user message + empty assistant bubble vanished from BOTH
+    // local memory and the server record — the "bricking" symptom.
+    const capturedChatId = chatIdRef.current;
+    const capturedMessages = messagesRef.current.length > 0 ? [...messagesRef.current] : [];
+    const capturedTitle = titleRef.current;
+    const capturedModel = modelRef.current;
+    const hadLiveTurn =
+      !!capturedChatId &&
+      capturedMessages.length > 0 &&
+      (isStreamingRef.current || abortControllerRef.current !== null || quietCloseTimerRef.current !== null);
     // Streaming never blocks a new chat (same mid-stream detach contract as
     // handleOpenChat): the turn keeps generating server-side and can be
     // re-attached from the drawer later.
     detachStream();
-    if (messagesRef.current.length === 0 && !chatIdRef.current) return;
+    if (capturedMessages.length === 0 && !capturedChatId) return;
+    if (hadLiveTurn) {
+      persistBeforeClear(capturedChatId!, capturedMessages, capturedTitle, capturedModel);
+    }
     chatIdRef.current = null;
     setChatId(null);
     setSessionId(null);
@@ -1910,7 +2086,7 @@ export default function ChatScreen() {
     setAttachments([]);
     // Fresh chat — restore the mode's remembered model (lib/model-prefs).
     void applyModelPreference(isAgentMode ? 'agent' : 'chat');
-  }, [detachStream, applyMessages, isAgentMode, applyModelPreference, armListReveal, setPagedToTopSync]);
+  }, [detachStream, applyMessages, isAgentMode, applyModelPreference, armListReveal, setPagedToTopSync, persistBeforeClear]);
 
   // Task 39-3 (39-2 wiring): sessionEpoch bumps on boot/signIn/signOut/
   // switchAccount. The FIRST epoch after mount is the baseline — any LATER
