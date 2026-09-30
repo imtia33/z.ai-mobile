@@ -326,7 +326,7 @@ export async function upWorkspace(
   workspaceId?: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const maxAttempts = handlers.maxRecoveryAttempts ?? 30;
+  const maxAttempts = handlers.maxRecoveryAttempts ?? 20;
   let attempts = 0;
 
   while (!(signal?.aborted)) {

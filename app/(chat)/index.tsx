@@ -27,6 +27,7 @@ import {
   FlatList,
   KeyboardAvoidingView,
   Platform,
+  Alert,
   AppState,
   StyleSheet,
   useColorScheme,
@@ -253,6 +254,16 @@ const STREAM_IDLE_TIMEOUT_MS = 75_000;
  *  for 7 seconds and resend the message again and again. But if it hits the
  *  1 hour wait error then the retry mechanism should stop." */
 const BUSY_RETRY_DELAY_MS = 7_000;
+/**
+ * Maximum consecutive busy auto-retries before the mechanism pauses (user
+ * spec): after this many attempts the hook stops resending, rolls the turn
+ * back (text → composer) and shows an Alert — hammering a busy endpoint
+ * indefinitely risks the account being flagged as a bot, which could revoke
+ * chat access entirely. The counter resets on a successful turn completion,
+ * stop, chat switch and terminal failure, so 20 = 20 CONSECUTIVE busy
+ * failures for one logical attempt, not a session-wide total.
+ */
+const MAX_BUSY_RETRIES = 20;
 
 /**
  * Classify a send failure for the busy auto-retry.
@@ -340,6 +351,14 @@ export default function ChatScreen() {
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [isStreaming, setIsStreamingState] = useState(false);
+  // Workspace gate (user report: "load the workspace after there is at least a
+  // character of response from the AI"): the "</>" workspace button may only
+  // appear once the AI has streamed its first byte for THIS chat. Seeded true
+  // when opening an existing chat that already carries an assistant answer;
+  // flipped live by the first `phase: 'answer'` delta in either stream path.
+  // Reset to false on new chat / chat switch / identity change.
+  const [chatHasAnswered, setChatHasAnswered] = useState(false);
+  const chatHasAnsweredRef = useRef(false);
   /**
    * Synchronous truth for the streaming flag (100%-detection invariant):
    * the send guard, the running-task poller and the watchdog read
@@ -1172,6 +1191,10 @@ export default function ChatScreen() {
             return;
           }
           if (phase === 'answer') {
+            if (!chatHasAnsweredRef.current) {
+              chatHasAnsweredRef.current = true;
+              setChatHasAnswered(true);
+            }
             answerBuf = replayAnswerStarted ? answerBuf + delta : delta;
             replayAnswerStarted = true;
           } else if (phase === 'thinking') {
@@ -1820,6 +1843,20 @@ export default function ChatScreen() {
       // Explicit transfer of the initial budget — queued AFTER the writer's
       // functional update, so it wins over rule 2's cap, as intended.
       setWindowCount(Math.min(list.length, INITIAL_TAIL));
+      // Workspace gate seed (user report: "load the workspace after there is
+      // at least a character of response from the AI"): an existing chat that
+      // already carries an assistant answer may show its workspace button
+      // immediately — the answer is already in history. A chat with no
+      // assistant content yet keeps the button hidden until the live stream
+      // flips it on the first answer byte.
+      const hasAssistantAnswer = list.some(
+        (m) =>
+          m.role === 'assistant' &&
+          (((m.content ?? '').trim().length > 0) ||
+            (m.content_blocks?.length ?? 0) > 0),
+      );
+      chatHasAnsweredRef.current = hasAssistantAnswer;
+      setChatHasAnswered(hasAssistantAnswer);
       // Round 40: the swapped history mounts BEHIND the spinner — the mask
       // lifts when every TRANSFERRED row has mounted (or the content fills
       // the viewport / safety timeout). Tail-sized, so it lifts fast.
@@ -2167,6 +2204,8 @@ export default function ChatScreen() {
     setPagedToTopSync(false);
     armListReveal(0);
     setChatLoading(false);
+    chatHasAnsweredRef.current = false;
+    setChatHasAnswered(false);
     // Task 39-3: a new chat = a new draft — attachments do not carry over
     // (web clears on chat switch/new chat).
     setAttachments([]);
@@ -2202,6 +2241,8 @@ export default function ChatScreen() {
     setChatLoading(false);
     setIsStreaming(false);
     setAttachments([]);
+    chatHasAnsweredRef.current = false;
+    setChatHasAnswered(false);
     // 100%-detection hygiene: nothing carries across identities — the old
     // account's running tasks and stopped turns are not this account's.
     runningChatIdsRef.current = new Set();
@@ -2545,6 +2586,26 @@ export default function ChatScreen() {
     if (busyRetryRef.current) clearTimeout(busyRetryRef.current.timer);
     const attempt = busyRetryAttemptRef.current + 1;
     busyRetryAttemptRef.current = attempt;
+    // CAP (user spec): after MAX_BUSY_RETRIES consecutive busy failures, STOP
+    // retrying. Hammering a busy/capacity endpoint indefinitely risks the
+    // account being flagged as a bot (which can revoke chat access entirely).
+    // Roll the turn back (text → composer) and show an Alert. clearBusyRetry
+    // resets the counter so the next manual send starts a fresh episode.
+    if (attempt > MAX_BUSY_RETRIES) {
+      clearBusyRetry();
+      setIsStreaming(false);
+      Alert.alert(
+        'Auto-retry paused',
+        'To prevent the account from being flagged as a bot, we have paused the automatic retry method for a bit — otherwise the chat may no longer be accessible to you.\n\nYour message was put back in the input. Please wait a moment for the model to free up, then send it again manually.',
+        [{ text: 'OK' }],
+      );
+      rollbackFailedTurn(
+        spec,
+        'rate',
+        'Auto-retry paused after 20 attempts to prevent the account from being flagged as a bot.',
+      );
+      return;
+    }
     // Remove the dead attempt's EMPTY assistant bubble (mirror of
     // discardFailedAssistant) — the user bubble stays: the message IS sent,
     // the answer is merely pending.
@@ -2606,7 +2667,7 @@ export default function ChatScreen() {
       })();
     }, BUSY_RETRY_DELAY_MS);
     busyRetryRef.current = { timer, chatId: spec.activeChatId, assistantId: spec.assistantId };
-  }, [applyMessages, discardFailedAssistant, setIsStreaming]);
+  }, [applyMessages, discardFailedAssistant, setIsStreaming, clearBusyRetry, rollbackFailedTurn]);
 
   /**
    * Chat-title sync (R2 §5.4 web parity). The server generates the chat
@@ -3018,6 +3079,10 @@ export default function ChatScreen() {
             return;
           }
           if (phase === 'answer') {
+            if (!chatHasAnsweredRef.current) {
+              chatHasAnsweredRef.current = true;
+              setChatHasAnswered(true);
+            }
             answerBuf += delta;
           } else if (phase === 'thinking') {
             // Reasoning-channel accumulation (R2 §5.3) — closes the
@@ -3102,6 +3167,11 @@ export default function ChatScreen() {
           if (completed) {
             // Real completion (phase:"done") — settle exactly as before.
             settleKind = 'completed';
+            // A successful turn ends any busy-retry episode: reset the
+            // consecutive-failure counter so the next busy streak starts
+            // fresh (MAX_BUSY_RETRIES counts CONSECUTIVE failures, not a
+            // session total).
+            clearBusyRetry();
             applyMessages(prev => prev.map(m =>
               m.id === spec.assistantId ? { ...m, done: true } : m
             ));
@@ -3945,7 +4015,7 @@ export default function ChatScreen() {
           historyDrawerRef.current?.refresh();
           historyDrawerRef.current?.present();
         }}
-        showWorkspace={isAgentMode && !!chatId}
+        showWorkspace={isAgentMode && !!chatId && chatHasAnswered}
         onWorkspacePress={() =>
           router.push({
             pathname: '/(chat)/workspace',

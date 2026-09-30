@@ -798,7 +798,13 @@ function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: (viaPh
       // routing so consumers see tool_call/tool_response events that have
       // no delta_content.
       callbacks.onCompletion?.(data);
-      if (data?.delta_content) {
+      // Gate onToken on non-subagent scope: subagent-scoped answer/thinking
+      // deltas are routed to the per-task subagent store via onCompletion →
+      // pushSubagent. Calling onToken here too would leak them into the
+      // parent message accumulator as top-level text/reasoning blocks
+      // (Windows: spawns many heavy iframes via RichContent → crash;
+      // mobile: leaks but tolerates due to lighter NativeMarkdown renderer).
+      if (data?.delta_content && data?.scope !== 'subagent') {
         callbacks.onToken(data.delta_content, data.phase || 'answer');
       }
       if (data?.phase === 'done') {

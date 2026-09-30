@@ -161,7 +161,7 @@ export function DelegateBody({
           <View style={[styles.elbow, { borderColor: border }]} />
           {visible.map((sub, i) => (
             <SubToolRow
-              key={sub.id}
+              key={`${sub.id}-${i}`}
               sub={sub}
               isFirst={i === 0}
               isLast={i === visible.length - 1}

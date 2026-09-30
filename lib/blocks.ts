@@ -1099,7 +1099,7 @@ export function createBlockAccumulator(): BlockAccumulator {
     } else if (p === 'thinking' && lastBlock?.type === 'think') {
       lastBlock.think += delta;
     } else if (p === 'tool_call') {
-      if (data.delta_name && subCallId) {
+      if (data.delta_name && subCallId && !findCall(subCallId)) {
         startCall(subCallId, data.delta_name); // sibling call, same span
       } else if (lastBlock?.type === 'tool_call') {
         const call = findCall(lastBlock.id);
