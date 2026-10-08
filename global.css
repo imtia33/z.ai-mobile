@@ -74,6 +74,20 @@
      token resolves from heroui-native/styles variables.css. */
   :root {
     @variant dark {
+      /* ---- HeroUI overlay elevation (W58 dark-overlay parity) ----
+         Dark lifts the overlay surface clearly off the 12%-lightness page
+         background: HeroUI dark --overlay (oklch 21.03% = #18181B) is
+         nearly identical to --background (#060607), so dialogs/sheets/
+         toasts merged with the page. #2e2e31 = HeroUI dark overlay mixed
+         12% toward snow — tokens.ts colors.dark.overlay mirrors this
+         exact value for the JS-token inline-styled surfaces. HeroUI's dark
+         --overlay-shadow is only a 1px inset hairline (no drop shadow);
+         give every HeroUI overlay slot a real drop shadow (structure
+         mirrors the light default). */
+      --overlay: #2e2e31;
+      --overlay-shadow: 0 2px 8px 0 #000000f0, 0 -6px 12px 0 #00000080,
+        0 16px 48px 0 #000000cc;
+
       /* ---- amplify-elements compat layer → HeroUI default tokens ---- */
       --amplify-elements-borderColor: var(--border);
       --amplify-elements-borderColorActive: var(--focus);
@@ -199,6 +213,16 @@
     @variant light {
       /* Same variable NAME SET as the dark block (uniwind hard requirement);
          base tokens below resolve from HeroUI's light palette. */
+
+      /* ---- HeroUI overlay — name-symmetry twins of the dark block's
+         elevation override (uniwind: both @variant blocks must declare
+         the SAME variable names). Values are HeroUI 1.0.9's own light
+         defaults re-declared VERBATIM (variables.css) — light rendering
+         is byte-identical to stock. */
+      --overlay: var(--white);
+      --overlay-shadow: 0 2px 8px 0 rgba(0, 0, 0, 0.02),
+        0 -6px 12px 0 rgba(0, 0, 0, 0.01), 0 14px 28px 0 rgba(0, 0, 0, 0.03);
+
       --amplify-elements-borderColor: var(--border);
       --amplify-elements-borderColorActive: var(--focus);
 

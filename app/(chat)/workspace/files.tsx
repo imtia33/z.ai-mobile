@@ -25,6 +25,7 @@ import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
+import { GitIcon } from '@/components/icons/amplify-icons';
 import { PressableFeedback } from 'heroui-native';
 import { pressScaleIcon } from '@/lib/motion';
 import { ScreenContainer } from '@/components/ScreenContainer';
@@ -279,7 +280,7 @@ export default function WorkbenchScreen() {
           accessibilityLabel="Version history"
           accessibilityState={{ selected: versionOpen }}
         >
-          <Icon name="source-branch" size={20} color={versionOpen ? c.workbenchAccent : c.muted} />
+          <GitIcon size={20} color={versionOpen ? c.workbenchAccent : c.muted} />
         </PressableFeedback>
 
         {view === 'code' ? (
@@ -332,7 +333,7 @@ export default function WorkbenchScreen() {
       {versionOpen && (
         <View style={styles.sheet}>
           <View style={styles.sheetHead}>
-            <Icon name="source-branch" size={14} color={c.muted} />
+            <GitIcon size={14} color={c.muted} />
             <Text style={styles.sheetTitle}>VERSIONS</Text>
           </View>
           <ScrollView style={styles.sheetScroll} nestedScrollEnabled>

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Zai",
     "slug": "zai-mobile",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "zcode",
@@ -62,6 +62,13 @@
         "expo-media-library",
         {
           "savePhotosPermission": "Allow Zai to save generated images and videos to your gallery"
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#17C964",
+          "enableBackgroundRemoteNotifications": false
         }
       ],
       "expo-sqlite",

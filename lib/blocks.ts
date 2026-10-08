@@ -736,6 +736,63 @@ const GLM_DATA_LABEL: Record<string, string | undefined> = {
 const legacySegmentsCache = new Map<string, LegacySegment[]>();
 const LEGACY_CACHE_MAX = 300;
 
+// ─── Fenced-code-region safety (nested-fence edge) ────────────────────────
+// The token walkers must never extract <glm_block> / <details type=…>
+// tokens that live INSIDE a fenced code block (``` / ~~~): a message that
+// QUOTES or documents these tokens (CLI sources, markdown guides — the
+// bridge-instructions block itself ships a fenced CLI listing) had its code
+// samples hijacked into ThinkingPanels / tool cards. One line pass records
+// every fence region; both walkers (segments + reasoning strip) consult it
+// and pass fenced spans through as verbatim markdown.
+
+/** Half-open fence region [start, end) in content coordinates. */
+interface FenceSpan {
+  start: number;
+  end: number;
+}
+
+const FENCE_LINE_RE = /^ {0,3}(```+|~~~+)/;
+const FENCE_CLOSE_RE = /^ {0,3}(```+|~~~+) *$/;
+
+/** All fenced-code regions of `content` (CommonMark: ≤3-space indent; the
+ *  closing fence is the same char with a run ≥ the opener's; info strings
+ *  tolerated). Streaming-safe: an UNCLOSED fence runs to end-of-string, so
+ *  a half-delivered sample also guards its token-shaped text until the
+ *  closing fence arrives. */
+function collectFenceSpans(content: string): FenceSpan[] {
+  const spans: FenceSpan[] = [];
+  let open: { start: number; ch: string; len: number } | null = null;
+  let pos = 0;
+  while (pos <= content.length) {
+    let nl = content.indexOf('\n', pos);
+    if (nl === -1) nl = content.length;
+    const line = content.slice(pos, nl);
+    if (open === null) {
+      const m = FENCE_LINE_RE.exec(line);
+      if (m) open = { start: pos, ch: m[1][0], len: m[1].length };
+    } else {
+      const m = FENCE_CLOSE_RE.exec(line);
+      if (m && m[1][0] === open.ch && m[1].length >= open.len) {
+        spans.push({ start: open.start, end: nl === content.length ? content.length : nl + 1 });
+        open = null;
+      }
+    }
+    if (nl >= content.length) break;
+    pos = nl + 1;
+  }
+  if (open !== null) spans.push({ start: open.start, end: content.length });
+  return spans;
+}
+
+/** The fence span containing `idx`, if any (spans are few and disjoint —
+ *  a linear scan beats a binary search at this scale). */
+function fenceSpanAt(spans: FenceSpan[], idx: number): FenceSpan | null {
+  for (const s of spans) {
+    if (idx >= s.start && idx < s.end) return s;
+  }
+  return null;
+}
+
 export function parseLegacySegments(content: string, allowCache = false): LegacySegment[] {
   if (allowCache) {
     const hit = legacySegmentsCache.get(content);
@@ -768,6 +825,9 @@ function parseLegacySegmentsUncached(content: string): LegacySegment[] {
     md = '';
   };
 
+  // Fence regions for the nested-fence guard (see collectFenceSpans).
+  const fences = collectFenceSpans(content);
+
   while (i < content.length) {
     const glmAt = content.indexOf('<glm_block', i);
     const detAt = content.indexOf('<details', i);
@@ -776,17 +836,27 @@ function parseLegacySegmentsUncached(content: string): LegacySegment[] {
       md += content.slice(i);
       break;
     }
+    // FENCE GUARD: a token candidate inside a fenced code block is NOT a
+    // token — pass the whole span through as verbatim markdown.
+    const span = fenceSpanAt(fences, next);
+    if (span) {
+      md += content.slice(i, span.end);
+      i = span.end;
+      continue;
+    }
     md += content.slice(i, next);
 
     if (next === glmAt) {
       const openEnd = content.indexOf('>', glmAt);
-      const closeAt = content.indexOf('</glm_block>', openEnd);
+      const closeAt = openEnd === -1 ? -1 : content.indexOf('</glm_block>', openEnd);
       if (openEnd === -1 || closeAt === -1) {
-        md += content.slice(next, next + 10);
-        i = next + 10;
-        continue;
+        // STREAMING PARTIAL (web marked-extension parity — the renderer
+        // buffers an incomplete token): hold the tail back instead of
+        // leaking the raw `<glm_block …` text + half-JSON into the bubble.
+        // The next flush re-parses the grown string; a malformed COMPLETED
+        // token is dropped silently like every unparsable glm_block.
+        break;
       }
-      const attrs = parseAttrs(content.slice(glmAt, openEnd));
       const inner = content.slice(openEnd + 1, closeAt).trim();
       const payload = safeJsonParse<{ type?: string; data?: Record<string, unknown> } | null>(inner, null);
       if (payload && typeof payload === 'object' && payload.data) {
@@ -813,26 +883,34 @@ function parseLegacySegmentsUncached(content: string): LegacySegment[] {
     // thinking cards; any other details tag passes through as markdown.
     const openEnd = content.indexOf('>', next);
     if (openEnd === -1) {
-      md += content.slice(next, next + 8);
-      i = next + 8;
-      continue;
+      // STREAMING PARTIAL: the open tag hasn't closed, so the type attribute
+      // isn't decidable yet — hold the tail back (placeholder) instead of
+      // rendering the raw `<details …` text mid-stream.
+      break;
     }
     const openTag = content.slice(next, openEnd);
     const attrs = parseAttrs(openTag);
     const isReasoning = attrs.type === 'reasoning' || attrs.type === 'code_interpreter';
-    const closeAt = isReasoning ? content.indexOf('</details>', openEnd) : -1;
-    if (!isReasoning || closeAt === -1) {
+    if (!isReasoning) {
       md += content.slice(next, next + 8);
       i = next + 8;
       continue;
     }
+    const closeAt = content.indexOf('</details>', openEnd);
     flushMd();
     segments.push({
       kind: 'reasoning',
-      text: extractDetailsBody(content.slice(openEnd + 1, closeAt)),
-      done: attrs.done === 'true',
+      // STREAMING PARTIAL placeholder: without the closing tag the body
+      // read so far renders as the ThinkingPanel streaming state (the
+      // consumer maps done:false + messageDone:false → its live variant)
+      // instead of raw tag/quote text leaking into the markdown bubble.
+      text: extractDetailsBody(
+        closeAt === -1 ? content.slice(openEnd + 1) : content.slice(openEnd + 1, closeAt),
+      ),
+      done: closeAt === -1 ? false : attrs.done === 'true',
       label: attrs.type === 'code_interpreter' ? 'code_interpreter' : undefined,
     });
+    if (closeAt === -1) break; // partial — the tail IS the in-flight block
     i = closeAt + '</details>'.length;
   }
 
@@ -868,11 +946,13 @@ function parseLegacySegmentsUncached(content: string): LegacySegment[] {
 
 /** Remove `<details type="reasoning|code_interpreter">…</details>` spans from
  *  a legacy content string, leaving everything else verbatim. Mirrors the
- *  parseLegacySegmentsUncached token walk so EXACTLY the spans the renderer
- *  would have turned into ThinkingPanels are excised; unrelated `<details>`
- *  tags (collapsible sections etc.) and glm_block tokens pass through. */
+ *  parseLegacySegmentsUncached token walk (SAME fence guard + streaming
+ *  partial handling) so EXACTLY the spans the renderer would have turned
+ *  into ThinkingPanels are excised; unrelated `<details>` tags (collapsible
+ *  sections etc.), glm_block tokens and fenced code samples pass through. */
 function stripLegacyReasoningTokens(content: string): string {
   if (!content) return content;
+  const fences = collectFenceSpans(content);
   let out = '';
   let i = 0;
   while (i < content.length) {
@@ -881,21 +961,37 @@ function stripLegacyReasoningTokens(content: string): string {
       out += content.slice(i);
       break;
     }
+    // FENCE GUARD (mirrors the segment scanner): `<details` inside a fenced
+    // code sample is literal text — never stripped.
+    const span = fenceSpanAt(fences, detAt);
+    if (span) {
+      out += content.slice(i, span.end);
+      i = span.end;
+      continue;
+    }
     out += content.slice(i, detAt);
     const openEnd = content.indexOf('>', detAt);
     if (openEnd === -1) {
-      out += content.slice(detAt);
+      // Streaming partial — the type isn't decidable yet; hold the tail
+      // back so the forming tag never reaches the renderer (the segment
+      // scanner parks the same tail as the in-flight block placeholder).
       break;
     }
     const attrs = parseAttrs(content.slice(detAt, openEnd));
     const isThinking = attrs.type === 'reasoning' || attrs.type === 'code_interpreter';
-    const closeAt = isThinking ? content.indexOf('</details>', openEnd) : -1;
-    if (!isThinking || closeAt === -1) {
-      // Unrelated or unterminated <details — the tag start passes through as
-      // markdown, exactly like the segment scanner's recovery path.
+    if (!isThinking) {
+      // Unrelated <details — the tag start passes through as markdown,
+      // exactly like the segment scanner's recovery path.
       out += content.slice(detAt, detAt + 8);
       i = detAt + 8;
       continue;
+    }
+    const closeAt = content.indexOf('</details>', openEnd);
+    if (closeAt === -1) {
+      // Streaming partial — the renderer turns this tail into the live
+      // ThinkingPanel placeholder, so the strip removes it as reasoning.
+      i = content.length;
+      break;
     }
     i = closeAt + '</details>'.length;
   }
@@ -1211,13 +1307,43 @@ export function createBlockAccumulator(): BlockAccumulator {
               ? data.content
               : '';
         tb.results = Array.isArray(tb.results) ? tb.results : [];
-        tb.results.push({
+        const response: ToolResultItem = {
           status: typeof meta.status === 'string' ? meta.status : 'completed',
           content,
           content_items: safeJsonParse<unknown>(content, []),
           tool_call_id: typeof meta.tool_call_id === 'string' ? meta.tool_call_id : undefined,
           ...meta,
-        });
+        };
+        // W3-SHIM (per-agent status fix — results keyed by call id): the old
+        // arrival-order push() paired results BY INDEX, so with PARALLEL
+        // calls (4 delegate dispatches = Subagent 1..4) finishing out of
+        // dispatch order, results[i] landed on the WRONG call — a
+        // still-running subagent inherited another agent's 'completed'
+        // status (and vice versa), corrupting every row's terminal state.
+        // The response envelope carries metadata.tool_call_id (the call id
+        // recorded on every content[] item above) — pair by ID (searched
+        // across blocks: a response can land after the stream opened a NEW
+        // block, so lastToolCalls() alone is not enough); keep the
+        // arrival-order push on the last block only as the fallback for
+        // responses without a resolvable id (legacy shapes).
+        const callId = typeof meta.tool_call_id === 'string' ? meta.tool_call_id : '';
+        let target: ToolCallsBlock | undefined;
+        let idx = -1;
+        if (callId) {
+          for (const b of blocks) {
+            if (!isToolCallsBlock(b)) continue;
+            const i = b.content.findIndex((c) => c?.id === callId);
+            if (i >= 0) {
+              target = b;
+              idx = i;
+              break;
+            }
+          }
+        }
+        if (target && idx >= 0) {
+          target.results = Array.isArray(target.results) ? target.results : [];
+          target.results[idx] = response;
+        } else tb.results.push(response);
       }
       phase = p;
       return;

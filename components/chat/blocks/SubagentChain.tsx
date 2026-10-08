@@ -57,6 +57,17 @@
  *   - The delegate's sub-task series inside DelegateBody is now a nested
  *     tree on the same rail/elbow geometry (DelegateRow) — the second
  *     level of the double tree.
+ *
+ * [I18 — Windows W3-SHIM + rail-semantics port (A12 findings #3/#4/#5/#6)]:
+ *   - selfActive: per-delegate running state derived from the delegate's
+ *     OWN tool_response (Windows SubagentChain.tsx:230-253) — fixes parallel
+ *     subagents all reading "finished" except the last.
+ *   - Rail connector semantics: a segment renders only FROM a settled node;
+ *     the active working row keeps NO trailing line, and the loader row gets
+ *     an incoming rail only when the last step is settled (no dangling
+ *     connector below the spinner — the reported bug Windows fixed).
+ *   - Running text (header label, in-flight tool labels, "Working…") renders
+ *     through TextShimmer — ONE shimmer language across all running text.
  */
 import React, { memo, useMemo, useState } from 'react';
 import { Animated, Pressable, ScrollView, StyleSheet, Text, View, useColorScheme } from 'react-native';
@@ -80,7 +91,7 @@ import {
 } from '@/lib/blocks';
 import type { ContentBlock } from '@/lib/types';
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer';
-import { Shimmer } from '../markdown/ThinkingPanel';
+import { TextShimmer } from '../TextShimmer';
 import { AskUserQuestionCard } from './AskUserQuestionCard';
 import { DelegateBody } from './DelegateRow';
 import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
@@ -133,6 +144,34 @@ function flattenSteps(parts: ContentBlock[]): { steps: Step[]; askBlocks: ToolCa
     }
   });
   return { steps, askBlocks };
+}
+
+// ─── Rail connector semantics (VS Code-style timeline) ───────────────────
+//
+// [I18 — Windows SubagentChain.tsx:160-191 port] A rail segment renders
+// only FROM/after a SETTLED (finished) node. The active "working" node keeps
+// its spinner/shimmer with NO trailing line, and not-yet-finished rows behind
+// it stay unconnected until their turn — the completed-chain connector must
+// never render below an in-flight row.
+//
+// Status matrix (row N → next row; "│" = rail between, "·" = gap):
+//   completed → completed   │   finished nodes stay connected
+//   completed → working     │   into the active node only — nothing below it
+//   failed    → completed   │   the chain continues after a failed node
+//   working   → working     ·   parallel in-flight rows are unconnected
+//   last finished → loader  │   rail terminates AT the spinner…
+//   last working  → loader  ·   …and the spinner hangs unconnected while the
+//                               last step is still running
+//
+// "Settled" = the row's terminal state arrived: result status completed OR
+// error (isCallLoading false — error rows keep their red glyph styling, they
+// are still finished nodes). Reasoning rows carry no per-node run state, so
+// they are settled only when NOT currently streaming: think/text deltas
+// append to the LAST block while the chain is active, so the only observable
+// streaming signal is positional (chain active && the row is the last step).
+function stepSettled(step: Step, messageDone: boolean, streaming: boolean): boolean {
+  if (step.kind === 'reasoning') return !streaming;
+  return !isCallLoading(step.block, step.index, messageDone);
 }
 
 // ─── Spinning icon (i-ph:spinner-gap — 1s linear infinite) ──────────────
@@ -188,13 +227,38 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
   const p = useMemo(() => theme(resolveScheme(colorScheme)), [colorScheme]);
 
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  // ThinkingBox semantics: auto-EXPAND while streaming, auto-COLLAPSE when
-  // done, a manual toggle wins and sticks.
-  const isOpen = active ? userOpen !== false : userOpen === true;
-
   const [detail, setDetail] = useState<ToolDetail | null>(null);
 
   const { steps, askBlocks } = useMemo(() => flattenSteps(parts), [parts]);
+
+  // [I18 — W3-SHIM per-agent status fix; Windows SubagentChain.tsx:230-253]
+  // The pipeline marks only the LAST chain segment active (intermediate
+  // segments get isStreaming=false), so with several PARALLEL delegate
+  // accordions every non-last "Subagent N" read as finished while it was
+  // still running (user report: "only the last one is shown as the only one
+  // working", but ALL are running). A delegate's OWN lifecycle is derivable
+  // from its own data — no platform change needed: groupChainSegments hands
+  // each delegate a singleCallBlock view where results[0] is THIS call's
+  // tool_response (the sub's final report, paired by call id upstream). The
+  // isCallLoading rule on that block IS the per-agent lifecycle: no result
+  // while the message streams = still running; status completed/error =
+  // terminal. Plain chains (subagentSerial == null) keep the group flag —
+  // their rows already gate per-call via isCallLoading. Multiple rows can now
+  // be running at once.
+  const selfActive = useMemo(() => {
+    if (subagentSerial == null) return active;
+    if (messageDone) return false;
+    const block = parts.find(isToolCallsBlock);
+    if (!block) return active;
+    // The delegate's own result decides — even when the group flag says
+    // active (lastGroup): a delegate whose final report already arrived is
+    // TERMINAL, and one without a result is RUNNING regardless of position.
+    return isCallLoading(block, 0, messageDone);
+  }, [active, subagentSerial, parts, messageDone]);
+
+  // ThinkingBox semantics: auto-EXPAND while streaming, auto-COLLAPSE when
+  // done, a manual toggle wins and sticks.
+  const isOpen = selfActive ? userOpen !== false : userOpen === true;
 
   const toolCount = useMemo(
     () => steps.filter((s) => s.kind === 'tool').length,
@@ -204,7 +268,7 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
   // First still-loading tool drives the active header label (Amplify
   // getActiveChainLabel → TOOL_PENDING_LABELS).
   const activeToolName = useMemo(() => {
-    if (!active) return undefined;
+    if (!selfActive) return undefined;
     for (const s of steps) {
       if (s.kind !== 'tool') continue;
       if (isCallLoading(s.block, s.index, messageDone)) {
@@ -212,13 +276,13 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
       }
     }
     return undefined;
-  }, [active, steps, messageDone]);
+  }, [selfActive, steps, messageDone]);
 
   // ThinkingBox header label — 14px, shiny while active.
   let labelText: string;
   if (subagentSerial != null) {
-    labelText = active ? `Subagent ${subagentSerial} working` : `Subagent ${subagentSerial}`;
-  } else if (active) {
+    labelText = selfActive ? `Subagent ${subagentSerial} working` : `Subagent ${subagentSerial}`;
+  } else if (selfActive) {
     labelText = activeToolName ? pendingLabel(activeToolName) : 'Working…';
   } else {
     labelText = `Used ${toolCount} tool${toolCount === 1 ? '' : 's'}`;
@@ -253,10 +317,13 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
           <ZapIcon size={20} color={p.accent} />
         )}
       </View>
-      {active ? (
-        <Shimmer duration={1}>
-          <Text style={[styles.headerLabel, { color: p.muted }]}>{labelText}</Text>
-        </Shimmer>
+      {selfActive ? (
+        // [I18 — W3-SHIM] the exact shimmer sweep (Windows TextShimmer) —
+        // headerLabel geometry rides the style, color is the component's
+        // own zinc pair (≈ p.muted in both schemes).
+        <TextShimmer duration={1} style={styles.headerLabel}>
+          {labelText}
+        </TextShimmer>
       ) : (
         <Text style={[styles.headerLabel, { color: p.muted }]}>{labelText}</Text>
       )}
@@ -268,6 +335,16 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
   );
 
   const lastStep = steps.length - 1;
+  // [I18 — Windows :348-356] Loader-row incoming rail: renders only when the
+  // LAST step is a finished node (completed/error) — a still-working last
+  // step leaves the spinner unconnected, and NOTHING ever renders below the
+  // spinner itself (the old lineBottom here drew the completed-chain
+  // connector under the active loader — the reported bug). The last step is
+  // also the only row that can be receiving stream deltas, so its settled
+  // check carries streaming=selfActive.
+  const lastStepEntry = lastStep >= 0 ? steps[lastStep] : undefined;
+  const loaderLineTop =
+    lastStepEntry != null && stepSettled(lastStepEntry, messageDone, selfActive);
 
   return (
     <View
@@ -294,14 +371,27 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
 
             <View style={styles.list}>
               {steps.map((step, i) => {
-              const isFirst = i === 0;
               const isLast = i === lastStep;
+              // [I18 — connector gating on stepSettled (Windows :396-400)]:
+              // the segment ABOVE a row renders only from its settled
+              // predecessor, the segment BELOW only from the row itself once
+              // settled — the active loader/working row gets no trailing
+              // line. The loader row follows while selfActive, so a settled
+              // last step connects into it. Only the LAST step can be
+              // actively streaming (deltas append to the last block), so its
+              // settled check carries streaming=selfActive; earlier rows are
+              // done.
+              const prev = i > 0 ? steps[i - 1] : undefined;
+              const stepStreaming = selfActive && i === lastStep;
+              const showLineTop = prev != null && stepSettled(prev, messageDone, false);
+              const showLineBottom =
+                (!isLast || selfActive) && stepSettled(step, messageDone, stepStreaming);
               if (step.kind === 'reasoning') {
                 return (
                   <View key={step.key} style={styles.stepRow}>
                     {/* rail line: mask gap behind the 20px icon */}
-                    {!isFirst && <View style={[styles.lineTop, { backgroundColor: p.border }]} />}
-                    {!isLast && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
+                    {showLineTop && <View style={[styles.lineTop, { backgroundColor: p.border }]} />}
+                    {showLineBottom && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
                     <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
                       <BrainIcon size={20} color={p.muted} />
                     </View>
@@ -315,7 +405,7 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                       >
                         <MarkdownRenderer
                           content={step.text}
-                          streaming={active && isLast}
+                          streaming={selfActive && isLast}
                           variant="reasoning"
                         />
                       </ScrollView>
@@ -356,8 +446,8 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                   }
                   style={styles.stepRow}
                 >
-                  {!isFirst && <View style={[styles.lineTop, { backgroundColor: p.border }]} />}
-                  {!isLast && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
+                  {showLineTop && <View style={[styles.lineTop, { backgroundColor: p.border }]} />}
+                  {showLineBottom && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
                   <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
                     <Glyph
                       size={20}
@@ -374,6 +464,12 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                         textSecondary={p.muted}
                         border={p.border}
                       />
+                    ) : isCallLoading(step.block, step.index, messageDone) ? (
+                      // [I18 — W3-SHIM] a still-loading tool row shimmers its
+                      // own status text (finished rows stay terminal/static).
+                      <TextShimmer duration={1} style={styles.toolLabel}>
+                        {label}
+                      </TextShimmer>
                     ) : (
                       <Text style={[styles.toolLabel, { color: p.muted }]}>
                         {label}
@@ -385,16 +481,18 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
               })}
 
               {/* i-ph:spinner-gap "Working…" row while the chain is active */}
-              {active && (
+              {selfActive && (
                 <View style={styles.stepRow}>
-                  {steps.length > 0 && <View style={[styles.lineBottom, { backgroundColor: p.border }]} />}
+                  {/* [I18 — rail fix] incoming rail only (loaderLineTop) — no
+                      line below the active spinner (see stepSettled matrix) */}
+                  {loaderLineTop && <View style={[styles.lineTop, { backgroundColor: p.border }]} />}
                   <View style={[styles.stepIcon, { top: 7, left: 2 }]}>
                     <SpinningIcon color={p.muted} />
                   </View>
                   <View style={styles.toolBody}>
-                    <Shimmer duration={1}>
-                      <Text style={[styles.workingLabel, { color: p.muted }]}>Working…</Text>
-                    </Shimmer>
+                    <TextShimmer duration={1} style={styles.workingLabel}>
+                      Working…
+                    </TextShimmer>
                   </View>
                 </View>
               )}

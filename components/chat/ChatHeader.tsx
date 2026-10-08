@@ -3,14 +3,18 @@
  * Menu button (left) + chat title + RIGHT cluster: workspace toggle (only
  * when showWorkspace).
  *
- * Per Amplify pattern: no back chevron, menu icon + title + </> workspace.
+ * Per Amplify pattern: no back chevron, menu icon + title + workspace cube.
  *
- * User directives (round 8 + round 10):
+ * User directives (round 8 + round 10 + icon round):
  *   - NO bottom border (the old borderBottomWidth: 1 hairline is removed).
  *   - Compact height: 36px controls + 8px vertical padding ≈ 52px.
- *   - The workspace "</>" button renders ONLY when `showWorkspace` is true
+ *   - The workspace button renders ONLY when `showWorkspace` is true
  *     (agent mode with an existing chat) — the chat screen passes
  *     `showWorkspace={isAgentMode && !!chatId}`.
+ *   - ICON ROUND: the literal `</>` monospace text glyph is replaced by the
+ *     ant-design CUBE (the docs-site "AI Workflow" glyph — the user's
+ *     explicit pick, "specially the workspace button"); 20px to echo the
+ *     docs sidebar, rendered via CubeIcon (react-native-svg).
  *   - The user bar was REMOVED from the header (round 10) — it lives in the
  *     chat-history drawer's footer now (DrawerUserBar).
  */
@@ -19,13 +23,14 @@ import { View, Text, useColorScheme } from 'react-native';
 import Svg, { Rect } from 'react-native-svg';
 import { PressableFeedback } from 'heroui-native';
 import { pressScaleIcon } from '@/lib/motion';
+import { CubeIcon } from '@/components/icons/amplify-icons';
 import { theme, resolveScheme, primitives } from '@/constants/tokens';
 
 interface Props {
   title: string;
   onMenuPress: () => void;
   onWorkspacePress: () => void;
-  /** The workspace "</>" button renders ONLY when true. */
+  /** The workspace (cube) button renders ONLY when true. */
   showWorkspace: boolean;
   workspaceActive?: boolean;
 }
@@ -97,15 +102,15 @@ export function ChatHeader({
             accessibilityRole="button"
             accessibilityLabel="Workspace"
           >
-            <Text
-              style={{
-                fontSize: 12, fontWeight: 'bold',
-                color: workspaceActive ? primitives.white : textColor,
-                fontFamily: 'monospace',
-              }}
-            >
-              {'</>'}
-            </Text>
+            {/* Docs-site workspace glyph (ant-design cube, "AI Workflow") —
+                the user's explicit pick for this button. Fill-mode SVG in a
+                1024 viewBox scaled to 20px; fill=currentColor semantics map
+                to the theme (white on the accent bg when active, foreground
+                on surface when idle). */}
+            <CubeIcon
+              size={20}
+              color={workspaceActive ? primitives.white : textColor}
+            />
           </PressableFeedback>
         )}
       </View>

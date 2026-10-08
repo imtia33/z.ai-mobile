@@ -18,6 +18,14 @@
  * best-effort) merged into the artifact list. The web query is staleTime 1s
  * (workspace:file_list) — RN refreshes via refreshTree() on screen focus + the
  * refresh button.
+ *
+ * READY GATE (wave-49 parity): before any R3/R8 call, the hook checks the
+ * first-answer-seen signal from workspace-store (markFirstAnswerSeen, fired
+ * by the chat screen on the first streamed response byte). A chat that has
+ * not produced its first answer byte gets NO workspace traffic — not even
+ * fetchChat — so a sandbox can never be booted (quota burned) for an agent
+ * turn that never materialized. See the gate block below for the no-signal
+ * no-op rule.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -35,9 +43,11 @@ import {
 } from './workspace-api';
 import { showWorkspaceLimitModal } from './limit-modal';
 import {
+  getFirstAnswerSignal,
   getManualChatId,
   setActiveWorkspace,
   setManualChatId,
+  subscribeFirstAnswer,
   type ActiveWorkspace,
 } from './workspace-store';
 
@@ -137,6 +147,37 @@ export function useWorkspace(paramsChatId?: string, paramsWorkspaceId?: string):
   useEffect(() => {
     let cancelled = false;
 
+    // ── READY GATE (wave-49 parity; user report: "load the workspace after
+    // there is at least a character of response from the AI") ──
+    // Until the AI has streamed its first byte for the target chat, issue NO
+    // R3/R8 call — not even the initial fetchChat. Windows computes this as a
+    // host-side `ready = firstAnswerChatId === chatId` prop (WorkbenchPanel);
+    // the mobile call site (files.tsx) can't, so the hook consumes the
+    // workspace-store signal directly (markFirstAnswerSeen, flipped by the
+    // chat screen on the first answer byte — the pinned I19→I1 contract).
+    //
+    // NO-OP RULE (deliberate divergence): the gate only acts on POSITIVE
+    // knowledge — it blocks when a signal exists and points at a DIFFERENT
+    // chat. When no signal exists at all (fresh boot, or nothing streamed
+    // this app session) it steps aside: a missing signal is "unknown", not
+    // "never answered", and blocking on it would wedge every history-chat
+    // workbench visit after an app restart. The started gate below + the
+    // chat screen's chatHasAnswered button gate keep covering that case.
+    const explicit = paramsChatId || getManualChatId() || boundRef.current;
+    const signal = getFirstAnswerSignal();
+    if (explicit && signal && signal.seen && signal.chatId !== explicit) {
+      setResolution({ phase: 'idle' });
+      setChatId(null);
+      setWorkspaceId(undefined);
+      setTitle(null);
+      setFlags([]);
+      setArtifacts([]);
+      setPaths([]);
+      setPfsFiles([]);
+      setStatusOk(false);
+      return;
+    }
+
     const resolve = async (): Promise<void> => {
       setResolution({ phase: 'resolving' });
       setPaths([]);
@@ -145,7 +186,6 @@ export function useWorkspace(paramsChatId?: string, paramsWorkspaceId?: string):
       setStatusOk(false);
 
       // ── 1/2: explicit chatId (params > in-app store handoff > manual bind) ──
-      const explicit = paramsChatId || getManualChatId() || boundRef.current;
       let candidate: { chat: Chat; flags: string[] } | null = null;
 
       if (explicit) {
@@ -281,6 +321,22 @@ export function useWorkspace(paramsChatId?: string, paramsWorkspaceId?: string):
       cancelled = true;
     };
   }, [paramsChatId, paramsWorkspaceId, tick]);
+
+  // ── READY GATE wake-up ──
+  // workspace-store is a plain (non-reactive) module singleton, so the gate
+  // above cannot re-evaluate on its own. When the first-answer signal flips
+  // to the chat this hook is resolving for (the answer just started
+  // streaming), re-run the resolution — the RN stand-in for Windows' reactive
+  // `ready` prop riding the effect deps. Flips for OTHER chats are ignored
+  // (they don't un-gate this target), and the store's per-chat idempotency
+  // guard keeps repeat marks from re-resolving an already-active workspace.
+  useEffect(() => {
+    return subscribeFirstAnswer(() => {
+      const target = paramsChatId || getManualChatId() || boundRef.current;
+      const signal = getFirstAnswerSignal();
+      if (target && signal && signal.seen && signal.chatId === target) refresh();
+    });
+  }, [paramsChatId, refresh]);
 
   // ── File tree: R8 §4.1 ls-tree (once active) + R6 §1 #7 PFS attachments ──
   useEffect(() => {

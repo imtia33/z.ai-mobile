@@ -9,7 +9,9 @@
  *                      avatar removed — user directive, the bubble alone
  *                      renders); bubble = bg depth-2, 1px border, radius 16 /
  *                      top-right 2px (rounded-2xl rounded-tr-sm), px 14 py 10,
- *                      max-w 85%; image attachments (≤250px) then content.
+ *                      max-w 85%; image attachments (≤250px) then content
+ *                      ([WAVE57 port] render-filtered via displayUserText —
+ *                      transport artifacts hidden, stored bytes untouched).
  *
  *   AssistantMessage   flat (no bubble), full width (model identity header
  *                      REMOVED — user directive; the model is shown in the
@@ -49,6 +51,7 @@ import {
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { copyText } from '@/lib/native-caps';
+import { displayUserText } from '@/lib/message-display';
 import { showMiniToast } from '@/lib/toast';
 
 import type { ContentBlock, Message, MessageFile, MessageSource } from '@/lib/types';
@@ -106,11 +109,27 @@ function UserMessageView({ message, tokens, styles }: { message: Message; tokens
   const images = files.filter(isImageFile);
   const otherFiles = files.filter((f) => !isImageFile(f));
 
+  // [WAVE57 port] The bubble shows the user's PROMPT only. The bridge
+  // directive and the upload fallback notes are transport artifacts: the
+  // agent still receives every byte (the stored message, the outgoing
+  // prompt and copy-raw keep every artifact byte — this is a pure
+  // RENDER-side filter in lib/message-display.ts with an identity fast
+  // path for artifact-free text), but the user's own bubble no longer
+  // displays them. An artifacts-only send (directive was the whole
+  // message, e.g. a files-only turn) keeps a muted placeholder so the
+  // bubble never renders empty.
+  const displayContent = useMemo(() => displayUserText(message.content), [message.content]);
+  const contentHiddenOnly = displayContent.length === 0 && (message.content || '').length > 0;
+
   // Collapsed-by-default long-text handling: onTextLayout reports the
   // RENDERED line count (numberOfLines-capped), so >= MAX_LINES means the
   // text was (or is) truncated. The flag latches once true so the toggle
   // survives the expand re-layout (the guard stops re-measuring while
-  // expanded — collapsing re-measures through the same handler).
+  // expanded — collapsing re-measures through the same handler). The
+  // measurement follows displayContent: RN re-fires onTextLayout when the
+  // text child changes, so the 6-line latch re-measures against the
+  // FILTERED text automatically (Windows parity: measure deps [measure,
+  // displayContent]).
   const [expanded, setExpanded] = useState(false);
   const [truncated, setTruncated] = useState(false);
   const handleTextLayout = (e: { nativeEvent?: { lines?: unknown[] } }) => {
@@ -148,17 +167,32 @@ function UserMessageView({ message, tokens, styles }: { message: Message; tokens
             </Text>
           </View>
         ))}
-        {!!message.content && (
+        {!!displayContent && (
           <Text
             style={styles.userText}
             selectable
             numberOfLines={expanded ? undefined : USER_TEXT_MAX_LINES}
             onTextLayout={handleTextLayout}
           >
-            {message.content}
+            {displayContent}
           </Text>
         )}
-        {(truncated || expanded) && (
+        {/* [WAVE57 port] Artifacts-only send (the directive / note was the
+            whole message): the hidden artifacts still leave a muted trace
+            instead of an empty bubble — the file chips above carry the
+            attachment identity. */}
+        {contentHiddenOnly && (
+          <View style={styles.userArtifactNote}>
+            <Text style={[styles.userArtifactNoteLabel, { color: tokens.elements.textSecondary }]}>
+              Bridge instructions sent
+            </Text>
+          </View>
+        )}
+        {/* displayContent gate: an artifacts-only message has no text node,
+            so onTextLayout never fires and `truncated` cannot be true — the
+            guard is a belt-and-suspenders against the stale-latch corner
+            case (content swapped under a mounted row). */}
+        {!!displayContent && (truncated || expanded) && (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={expanded ? 'Collapse message' : 'Expand full message'}
@@ -638,6 +672,23 @@ function makeStyles(tokens: ColorPalette) {
       fontSize: 13,
       lineHeight: 18,
       fontWeight: '500',
+    },
+    // [WAVE57 port] Artifacts-only user send (bridge directive / fallback
+    // note was the whole message): the hidden artifacts still leave a
+    // visible trace — muted italic one-liner (Windows userArtifactNote /
+    // userArtifactNoteLabel values, RN units: lineHeight '18px' → 18,
+    // fontWeight 400 → '400').
+    userArtifactNote: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      alignSelf: 'flex-start',
+      minHeight: 20,
+    },
+    userArtifactNoteLabel: {
+      fontSize: 13,
+      lineHeight: 18,
+      fontStyle: 'italic',
+      fontWeight: '400',
     },
     // ── assistant (AssistantMessage.tsx rail) ──
     assistantRoot: {

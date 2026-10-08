@@ -31,10 +31,16 @@
  *     provider is above us: Android → StatusBar.currentHeight, iOS → fixed
  *     54 pt top / 34 pt bottom heuristic (documented choice, build-7d).
  *
- * MODE FILTER (user directive: "the chat history should reflect based on
- * agent mode selected or chat mode selected"):
- *   - `mode='chat'` (default)  → GET /chats/?page=N&type=default (R3 L1).
- *     `mode='agent'`           → GET /chats/?page=N&type=general_agent —
+ * MODE FILTER (Windows round-12 parity — drawer/composer DECOUPLING):
+ *   - The drawer's Chat/Agent tabs are purely the history-list FILTER —
+ *     DRAWER-OWNED local state (default 'agent', the Windows round-12
+ *     choice), fully decoupled from the composer's agent toggle and NEVER
+ *     locked mid-chat: filtering history never affects a running chat.
+ *     The composer keeps owning its own mode flag; opening a chat still
+ *     hands the parent a {title,type} hint so it can paint the composer
+ *     mode optimistically (onOpenChat).
+ *   - `mode='chat'`  → GET /chats/?page=N&type=default (R3 L1).
+ *     `mode='agent'` → GET /chats/?page=N&type=general_agent —
  *     LIVE-BUNDLE value (web's ["agentChatList"] query passes
  *     "general_agent", NOT the doc's "agent" which 0-returns).
  *   - Pinned list: fetchPinnedChats() (R3 L2, full Chat[]) takes NO type
@@ -43,14 +49,17 @@
  *     Chat.type ('default' | 'intern' | 'general_agent') and
  *     ChatSummary.type (string) are compared as plain strings — no TS
  *     friction between the record shapes.
- *   - On `mode` change: rows/page/hasMore/pinned reset and, if the sidebar
- *     is open, loadInitial() refetches; present() always refetches too, so
- *     reopening after a mode switch is covered either way.
+ *   - On tab switch: rows/page/hasMore/pinned reset, the search filter
+ *     resets, and, if the drawer is open, loadInitial() refetches.
  *
  * FORM ports (Amplify, verbatim-adapted — all retained from build-6d):
- *   - Menu.client.tsx sectioning: bin header (text-xs muted) + item rows per
- *     date bin, "No previous conversations" / "No matches found" empties,
- *     sticky bin headers, search input on top, "Start new chat" button.
+ *   - Menu.client.tsx sectioning, minus the date bins (Windows round-44
+ *     user directive: no "Today / Yesterday / Tuesday / June" bin headers —
+ *     only the "Pinned" label remains as a section label; rows keep their
+ *     date-descending order straight from the API, which is how R3 L1
+ *     returns them): "No previous conversations" / "No matches found"
+ *     empties, sticky section header, search input on top, "Start new chat"
+ *     button.
  *   - ProjectSidebar.tsx: brand block (logo tile + wordmark + subtitle;
  *     brand click = guarded new chat), search styling, "Recent Chats" list
  *     area. Footer ThemeToggle OMITTED — theme store is future work
@@ -77,7 +86,8 @@
  *     useSearchFilter in lib/history.ts.
  *
  * Props contract for integration (exact — index.tsx keeps working with no
- * changes; `mode` is optional and defaults to 'chat'):
+ * changes; the deprecated mode/onModeChange/modeLocked props are accepted
+ * but ignored, see below):
  *   ref: ChatHistoryDrawerRef — { present; close; dismiss; refresh }
  *        parent holds `const historyRef = useRef<ChatHistoryDrawerRef>(null)`
  *        and calls historyRef.current?.present() from the header menu.
@@ -87,15 +97,13 @@
  *   onNewChat() — guarded new chat (parent owns the empty-chat guard).
  *   activeChatId?: string — highlights the open chat, like Amplify's
  *        urlId === item.urlId active state.
- *   mode?: 'chat' | 'agent' — conversation-mode filter (default 'chat').
- *   onModeChange?(next) — header SELECTOR taps (chat ⇄ agent). The parent
- *        owns the mode state (it IS the composer's agent-mode flag), so the
- *        drawer selector and the input's mode toggle stay synced through the
- *        same source of truth: composer → mode prop → list filter, selector
- *        → onModeChange → composer state → mode prop.
- *   modeLocked? — when a chat has started, mode/model cannot change
- *        (user directive): the selector renders disabled until the parent
- *        resets via New chat.
+ *   mode? — @deprecated (round-12 parity): the drawer now OWNS its filter
+ *        mode internally (default 'agent'); this prop is accepted for host
+ *        compile-compat but IGNORED.
+ *   onModeChange? — @deprecated: selector taps stay drawer-local now (the
+ *        composer's agent toggle is a separate control); never forwarded.
+ *   modeLocked? — @deprecated: no mid-chat lock anymore — filtering history
+ *        never affects a running chat (Windows round-12 directive).
  */
 import React, {
   forwardRef,
@@ -127,13 +135,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { BrandLogo } from '@/components/BrandLogo';
-import { AgentIcon } from '@/components/icons/amplify-icons';
+import { AgentIcon, ChatModeIcon } from '@/components/icons/amplify-icons';
 
 import { fetchChats, fetchPinnedChats, deleteChat, pinChat } from '@/lib/chat-api';
 import type { Chat, ChatSummary } from '@/lib/types';
 import { DrawerUserBar } from '@/components/history/DrawerUserBar';
-import { binDates, useChatSearchFilter, filterChats, withTimeRanges } from '@/lib/history';
-import { HistoryRow } from './HistoryRow';
+import { useChatSearchFilter, filterChats, withTimeRanges } from '@/lib/history';
+import { HistoryRow, type HistoryChat } from './HistoryRow';
 import {
   theme,
   resolveScheme,
@@ -165,13 +173,17 @@ interface ChatHistoryDrawerProps {
   onOpenChat: (chatId: string, hint?: { title?: string; type?: string }) => void;
   onNewChat: () => void;
   activeChatId?: string;
-  /** Conversation-mode filter (default 'chat'): 'agent' → type=agent chats. */
+  /** @deprecated (round-12 parity): the drawer owns its filter mode
+   *  internally (default 'agent') — decoupled from the composer's agent
+   *  toggle. Accepted so existing host wiring keeps compiling; ignored. */
   mode?: HistoryMode;
-  /** Header selector tap (chat ⇄ agent) — the parent flips its agent-mode
-   * flag; this drawer just re-filters via the `mode` prop round-trip. */
+  /** @deprecated: selector taps stay drawer-local now (pure history
+   *  filter); never forwarded to the host. Accepted for host compile
+   *  compat; ignored. */
   onModeChange?: (next: HistoryMode) => void;
-  /** True once a chat has started — mode is then locked (user directive:
-   * "when a chat has started you cannot change the model or the mode"). */
+  /** @deprecated: no mid-chat lock — filtering history never affects a
+   *  running chat (Windows round-12 directive). Accepted for host compile
+   *  compat; ignored. */
   modeLocked?: boolean;
   /** Opens the settings screen (app/(chat)/settings.tsx) — the screen
    * closes the drawer first, then pushes the route (round 11: settings is
@@ -182,9 +194,10 @@ interface ChatHistoryDrawerProps {
   onOpenAccounts?: () => void;
 }
 
-/** Minimal row shape — both ChatSummary (L1) and Chat (L2) satisfy it. */
-type HistoryChat = Pick<ChatSummary, 'id' | 'title' | 'updated_at'>;
-
+/** FlatList rows: one optional "Pinned" section header + chat rows (the
+ *  HistoryChat payload shape is owned/exported by HistoryRow.tsx so the
+ *  memoized row and the drawer share one contract without a runtime
+ *  import cycle). */
 type Row =
   | { kind: 'header'; key: string; label: string }
   | { kind: 'chat'; key: string; chat: HistoryChat; pinned: boolean };
@@ -201,7 +214,10 @@ function computePanelWidth(windowWidth: number): number {
 const SCRIM_50 = generateAlphaPalette(primitives.gray[950])[50];
 
 export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDrawerProps>(
-  ({ onOpenChat, onNewChat, activeChatId, mode: modeProp, onModeChange, modeLocked, onOpenSettings, onOpenAccounts }, ref) => {
+  // mode/onModeChange/modeLocked are intentionally NOT destructured — they
+  // are deprecated no-ops kept in the interface for host compile compat
+  // (round-12 parity; see the props contract in the file header).
+  ({ onOpenChat, onNewChat, activeChatId, onOpenSettings, onOpenAccounts }, ref) => {
     const colorScheme = useColorScheme();
     const scheme = resolveScheme(colorScheme);
     const c = theme(scheme);
@@ -217,7 +233,11 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
     const accent = c.accent;
 
     // ── Mode filter (R3 L1 type param + client-side pinned filter) ───────
-    const mode: HistoryMode = modeProp ?? 'chat';
+    // DRAWER-OWNED (round-12 parity): the Chat/Agent tabs are purely the
+    // history-list filter — local state, default 'agent' (the Windows
+    // round-12 choice), NOT bound to the composer's agent toggle and never
+    // locked mid-chat (filtering history never affects a running chat).
+    const [mode, setMode] = useState<HistoryMode>('agent');
     // LIVE-BUNDLE CORRECTION (worklog Task 24): the web's agent sidebar query
     // is wc(token, page, "general_agent", channel) — the doc's "agent" value
     // returns [] on the live API. The param matches Chat.type exactly.
@@ -343,7 +363,10 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
     // ── Search (useSearchFilter port, 300 ms debounce, client-side) ──────
     const { searchQuery, filteredItems, handleSearchChange } = useChatSearchFilter(chats);
 
-    // ── Mode switch: reset list state, refetch when open ─────────────────
+    // ── Tab switch: reset list state, refetch when open ──────────────────
+    // (Selector taps flip the drawer-local `mode`; the reset empties the
+    //  lists first, so the next render shows the full loading spinner —
+    //  correct, same trade-off Windows accepted for its mode switch.)
     const modeRef = useRef(mode);
     useEffect(() => {
       if (modeRef.current === mode) return;
@@ -401,10 +424,10 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
       [pinnedForMode, searchQuery],
     );
     // Exclusion set uses ALL pinned ids — a pinned chat of the other mode is
-    // hidden from the pinned section AND must never double up in the bins.
+    // hidden from the pinned section AND must never double up in the list.
     const pinnedIds = useMemo(() => new Set(pinned.map((c) => c.id)), [pinned]);
 
-    // ── Sections: Pinned on top, then Amplify date bins ──────────────────
+    // ── Sections: Pinned on top, then the flat main list ─────────────────
     const rows = useMemo<Row[]>(() => {
       const out: Row[] = [];
 
@@ -416,14 +439,15 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
       }
 
       // Pinned chats already render in the pinned section — exclude them
-      // from the time bins so a chat never appears twice.
+      // from the main list so a chat never appears twice.
       const unpinned = filteredItems.filter((c) => !pinnedIds.has(c.id));
 
-      for (const bin of binDates(unpinned)) {
-        out.push({ kind: 'header', key: `h-${bin.category}`, label: bin.category });
-        for (const item of bin.items) {
-          out.push({ kind: 'chat', key: item.id, chat: item, pinned: false });
-        }
+      // (Windows round-44 user directive: no "Today / Yesterday / Tuesday /
+      // June" bin headers — only "Pinned" remains as a section label. The
+      // rows keep their date-descending order straight from the API, which
+      // is how R3 L1 returns them, so no client-side sort is needed.)
+      for (const item of unpinned) {
+        out.push({ kind: 'chat', key: item.id, chat: item, pinned: false });
       }
 
       return out;
@@ -436,13 +460,13 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
 
     // ── Actions ──────────────────────────────────────────────────────────
     const handleOpen = useCallback(
-      (row: { id: string; title?: string; type?: string }) => {
+      (row: HistoryChat) => {
         // Auto-close on selection (R11 §5 mobile behavior: the sidebar
         // collapses after a chat is selected).
         requestClose();
-        // Row hint (title/type) → parent paints the header optimistically
-        // while its record + batch fetches run (both ChatSummary and Chat
-        // rows carry these fields).
+        // Row hint (title/type) → parent paints the header + composer mode
+        // optimistically while its record + batch fetches run (both
+        // ChatSummary and Chat rows carry these fields).
         onOpenChat(row.id, { title: row.title, type: row.type });
       },
       [requestClose, onOpenChat],
@@ -487,10 +511,20 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
     );
 
     // ── List rendering ───────────────────────────────────────────────────
+    // Single-open ⋯-menu tracker — a STABLE setter the rows call with their
+    // own rowKey (no per-row closures baked into the render output, so
+    // HistoryRow's memo comparator holds: a menu toggle re-renders only the
+    // one row whose `menuOpen` flipped, not every visible row).
+    const handleRowMenuOpenChange = useCallback((key: string, open: boolean) => {
+      setMenuOpenKey(open ? key : null);
+    }, []);
+
     const renderItem = useCallback(
       ({ item }: { item: Row }) => {
         if (item.kind === 'header') {
-          // Menu.client.tsx:487 bin header — text-xs muted, sticky.
+          // Section label ("Pinned") — Menu.client.tsx:487 header styling,
+          // text-xs muted, sticky. (Date-bin headers were dropped — Windows
+          // round-44 user directive; see the rows memo above.)
           return (
             <Text
               style={{
@@ -507,23 +541,49 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
             </Text>
           );
         }
+        // HistoryRow is memoized with a comparator over its FULL prop
+        // surface — every callback below is a drawer-owned stable
+        // useCallback, so unrelated re-renders (e.g. a ⋯-menu toggle
+        // flipping menuOpenKey → new renderItem identity) bail out for
+        // every row except the one whose props actually changed.
         return (
           <HistoryRow
-            title={item.chat.title}
+            rowKey={item.key}
+            chat={item.chat}
             isActive={item.chat.id === activeChatId}
             pinned={item.pinned}
             menuOpen={menuOpenKey === item.key}
-            onMenuOpenChange={(open) => setMenuOpenKey(open ? item.key : null)}
-            onOpen={() => handleOpen(item.chat)}
-            onTogglePin={() => handleTogglePin(item.chat.id, !item.pinned)}
-            onDelete={() => handleDelete(item.chat.id)}
+            onMenuOpenChange={handleRowMenuOpenChange}
+            onOpen={handleOpen}
+            onTogglePin={handleTogglePin}
+            onDelete={handleDelete}
           />
         );
       },
-      [activeChatId, menuOpenKey, mutedColor, sheetBg, handleOpen, handleTogglePin, handleDelete],
+      [
+        activeChatId,
+        menuOpenKey,
+        mutedColor,
+        sheetBg,
+        handleRowMenuOpenChange,
+        handleOpen,
+        handleTogglePin,
+        handleDelete,
+      ],
     );
 
     const isEmpty = rows.length === 0;
+
+    // Full-area spinner ONLY when there are no rows to hold open (initial
+    // load / post-reset). Background refreshes — present() re-opening the
+    // drawer with cached rows, refresh() after a title SSE, loadMore
+    // commits — keep the current rows visible and interactive; they are
+    // stale for at most one round-trip, the same trade-off Windows accepted
+    // for its persistent sidebar (src/components/history/
+    // ChatHistoryDrawer.tsx:403-408 there). The tab-switch reset empties
+    // chats/pinned first, so a mode switch still shows the full spinner —
+    // correct.
+    const showFullLoading = status === 'loading' && chats.length === 0 && pinned.length === 0;
 
     // Interpolations are built in render so they track the current panel
     // width (Dimensions change) against the single progress value.
@@ -608,17 +668,15 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                   <BrandLogo sizeVariant="md" />
                 </Pressable>
 
-                {/* Mode SELECTOR (user directive: "we should be able to
-                    select agent mode or chat mode in the sidebar drawer as
-                    well / that selector should be linked to agent mode chat
-                    mode in the chat input as well / so that the change stays
-                    synced") — two-segment control. Tapping flips the PARENT's
-                    mode flag (onModeChange); the list re-filters through the
-                    `mode` prop round-trip, and the composer toggle reflects
-                    the same flag (single source of truth). Locked once a
-                    chat has started (modeLocked — dimmed + disabled, no lock
-                    glyph per user directive) — matches the composer's
-                    model/mode lock; New chat unlocks. */}
+                {/* Mode SELECTOR (round-12 parity — DECOUPLED from the
+                    composer): two-segment control that is purely the
+                    history-list FILTER. Tapping flips the DRAWER-OWNED
+                    `mode` state; the list resets + refetches and the search
+                    filter clears. It never touches the composer's agent
+                    toggle and is never locked mid-chat — filtering history
+                    never affects a running chat (Windows round-12 user
+                    directive, which supersedes the old "linked to the chat
+                    input" directive). Default tab: 'agent'. */}
                 <View
                   accessibilityRole="tablist"
                   accessibilityLabel="History mode: chat or agent"
@@ -630,7 +688,6 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                     backgroundColor: rowBg,
                     borderWidth: 1,
                     borderColor,
-                    opacity: modeLocked ? 0.45 : 1,
                   }}
                 >
                   {(['chat', 'agent'] as const).map((m) => {
@@ -640,12 +697,11 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                       <Pressable
                         key={m}
                         onPress={() => {
-                          if (modeLocked || active) return;
-                          onModeChange?.(m);
+                          if (active) return;
+                          setMode(m);
                         }}
-                        disabled={modeLocked}
                         accessibilityRole="tab"
-                        accessibilityState={{ selected: active, disabled: !!modeLocked }}
+                        accessibilityState={{ selected: active }}
                         accessibilityLabel={
                           m === 'agent'
                             ? 'Show agent chat history'
@@ -672,11 +728,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                         {m === 'agent' ? (
                           <AgentIcon size={13} color={active ? segColor : mutedColor} />
                         ) : (
-                          <Icon
-                            name="message-text-outline"
-                            size={13}
-                            color={active ? segColor : mutedColor}
-                          />
+                          <ChatModeIcon size={13} color={active ? segColor : mutedColor} />
                         )}
                         <Text
                           style={{
@@ -745,8 +797,11 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                 />
               </View>
 
-              {/* List area */}
-              {status === 'loading' ? (
+              {/* List area — showFullLoading gate: a background refresh
+                  (present()/refresh()) keeps the cached rows on screen
+                  while it revalidates; only a truly empty list blanks to
+                  the full-area spinner. */}
+              {showFullLoading ? (
                 <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', gap: 8 }}>
                   <ActivityIndicator size="small" color={mutedColor} />
                   <Text style={{ fontSize: 13, color: mutedColor }}>Loading chats...</Text>

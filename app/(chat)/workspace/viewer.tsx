@@ -5,8 +5,11 @@
  * Anatomy:
  *   · header: back + FileBreadcrumb-style path (segments, file icon on last) + copy button
  *     (Amplify EditorPanel header shows the file path + download; mobile → copy)
- *   · body: Shiki token rendering via lib/highlight.ts (dark-plus, R-Dev2 pipeline),
- *     line numbers, horizontal pan for long lines
+ *   · body: Shiki token rendering via lib/highlight.ts (dark-plus/light-plus
+ *     — scheme-aware, R-Dev2 pipeline), line numbers, horizontal pan for long
+ *     lines; .csv files render as a parsed table (CsvView — A11 finding 5);
+ *     grammar resolution via langForFile (A11 finding 4 — special filenames
+ *     + ~90-extension table, shared with lib/highlight)
  * Data: R8 `POST /workspaces/files/content` {chatId, rev:"HEAD", filepath} (R8 §4.3) —
  * discriminated union incl. binary kinds (RN renders a notice instead of a blob URL).
  */
@@ -25,22 +28,18 @@ import {
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { ScreenContainer } from '@/components/ScreenContainer';
-import { highlightCode, type HighlightToken } from '@/lib/highlight';
+import { highlightCode, langForFile, type HighlightToken } from '@/lib/highlight';
 import { FileBreadcrumb } from '@/components/workbench/FileBreadcrumb';
+import { CsvView, parseCsv, type CsvParseResult } from '@/components/workbench/CsvView';
 import { fetchFileContent } from '@/components/workbench/workspace-api';
 import { ErrorState, LoadingState } from '@/components/workbench/WorkspaceStates';
-import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
-
-const EXT_TO_LANG: Record<string, string> = {
-  ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', json: 'json',
-  html: 'html', css: 'css', py: 'python', sh: 'bash', bash: 'bash', md: 'markdown',
-};
+import { theme, resolveScheme, type ColorPalette, type SchemeName } from '@/constants/tokens';
 
 export default function ViewerScreen() {
   const router = useRouter();
   const scheme = resolveScheme(useColorScheme());
   const c = theme(scheme);
-  const styles = useMemo(() => createStyles(c), [c]);
+  const styles = useMemo(() => createStyles(c, scheme), [c, scheme]);
   const params = useLocalSearchParams<{ chatId?: string; workspace_id?: string; path?: string }>();
   const chatId = typeof params.chatId === 'string' ? params.chatId : null;
   const workspaceId = typeof params.workspace_id === 'string' ? params.workspace_id : undefined;
@@ -48,14 +47,25 @@ export default function ViewerScreen() {
 
   const [tokens, setTokens] = useState<HighlightToken[][] | null>(null);
   const [rawText, setRawText] = useState<string | null>(null);
+  // CSV special case (A11 finding 5): .csv served as text → parsed grid + table.
+  const [csv, setCsv] = useState<CsvParseResult | null>(null);
   const [binaryKind, setBinaryKind] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const lang = useMemo(() => {
-    const ext = filepath.split('.').pop()?.toLowerCase() ?? '';
-    return EXT_TO_LANG[ext] ?? 'plaintext';
-  }, [filepath]);
+  // USER DIRECTIVE ("highlight of all the file types as in code highlight"):
+  // the shared lib/highlight resolver — special filenames then a comprehensive
+  // extension table (A11 finding 4; replaces the 11-entry local map).
+  const lang = useMemo(() => langForFile(filepath), [filepath]);
+
+  // CSV interception is filename-based, like the Windows viewer-screen.
+  const isCsv = /\.csv$/i.test(filepath);
+
+  // Scheme-aware Shiki theme (A11 finding 6): light-plus on the light scheme
+  // so token colors stay legible against the scheme-aware chrome. Both themes
+  // are registered by lib/highlight's singleton.
+  const shikiTheme = scheme === 'light' ? 'light-plus' : 'dark-plus';
+  const codeFgDefault = scheme === 'light' ? '#000000' : '#D4D4D4';
 
   const load = useCallback(() => {
     if (!chatId || !filepath) return;
@@ -68,17 +78,28 @@ export default function ViewerScreen() {
       setLoading(true);
       setError(null);
       setTokens(null);
+      setCsv(null);
       setBinaryKind(null);
 
       try {
         const res = await fetchFileContent(chatId, filepath, workspaceId);
         if (cancelled) return;
-        if (res.blob === false || res.blob === 'html' || res.blob === 'latex') {
+        if (res.blob === 'html' || res.blob === 'latex') {
           setRawText(res.content);
-          if (res.blob === false && lang !== 'plaintext') {
-            setTokens(await highlightCode(res.content, lang));
+          setTokens(null); // html/latex → raw view (R10 renderers are a separate pass)
+        } else if (res.blob === false && isCsv) {
+          // CSV (A11 finding 5): parse into a table grid — rawText stays set so
+          // the header Copy button still copies the raw file.
+          setRawText(res.content);
+          setCsv(parseCsv(res.content));
+        } else if (res.blob === false) {
+          setRawText(res.content);
+          if (lang !== 'plaintext') {
+            const t = await highlightCode(res.content, lang, shikiTheme);
+            if (cancelled) return;
+            setTokens(t);
           } else {
-            setTokens(null); // html/latex → raw view (R10 renderers are a separate pass)
+            setTokens(null);
           }
         } else {
           setBinaryKind(res.blob);
@@ -92,7 +113,7 @@ export default function ViewerScreen() {
     return () => {
       cancelled = true;
     };
-  }, [chatId, filepath, workspaceId, lang]);
+  }, [chatId, filepath, workspaceId, lang, isCsv, shikiTheme]);
 
   useEffect(() => {
     const cleanup = load();
@@ -119,7 +140,13 @@ export default function ViewerScreen() {
           ) : (
             <Text style={styles.titleFallback}>File</Text>
           )}
-          <Text style={styles.subtitle}>{lang === 'plaintext' ? 'file' : `${lang} · read-only`}</Text>
+          <Text style={styles.subtitle}>
+            {csv
+              ? `csv · ${csv.rows.length + csv.moreRows} rows`
+              : lang === 'plaintext'
+                ? 'file'
+                : `${lang} · read-only`}
+          </Text>
         </View>
         <Pressable
           onPress={handleCopy}
@@ -146,6 +173,8 @@ export default function ViewerScreen() {
             running workspace app.
           </Text>
         </View>
+      ) : csv ? (
+        <CsvView grid={csv.rows} moreRows={csv.moreRows} charCapped={csv.charCapped} />
       ) : (
         <ScrollView horizontal contentContainerStyle={styles.codeWrap}>
           <ScrollView style={styles.codeScroll}>
@@ -155,7 +184,7 @@ export default function ViewerScreen() {
                   <Text style={styles.lineNumber}>{lineIdx + 1}</Text>
                   <Text style={styles.codeText}>
                     {line.length === 0 ? ' ' : line.map((token, tokenIdx) => (
-                      <Text key={tokenIdx} style={{ color: token.color || '#d4d4d4' /* leaf: Shiki dark-plus fallback (lib/highlight lock) */ }}>
+                      <Text key={tokenIdx} style={{ color: token.color || codeFgDefault /* leaf: scheme-matched Shiki default fg */ }}>
                         {token.content}
                       </Text>
                     ))}
@@ -175,11 +204,12 @@ export default function ViewerScreen() {
 }
 
 /** Scheme-aware styles — factory over the sanctioned token palette.
- *  THREE leaves stay hardcoded below (codeScroll/lineNumber/codeText): the
- *  Shiki highlighter in lib/highlight.ts is locked to the dark-plus theme
- *  for BOTH schemes, so recoloring the code chrome would break contrast
- *  until a light Shiki theme lands. */
-const createStyles = (c: ColorPalette) =>
+ *  [A11 finding 6] The code chrome follows the app scheme (Windows
+ *  viewer-screen.tsx:676-683 values): dark-plus canvas #1E1E1E / light-plus
+ *  #FFFFFF, line numbers #858585 / #237893, default fg #D4D4D4 / #000000.
+ *  Token colors come from the matching Shiki theme (shikiTheme in load), so
+ *  contrast is preserved on both schemes. */
+const createStyles = (c: ColorPalette, scheme: SchemeName) =>
   StyleSheet.create({
     header: {
       flexDirection: 'row',
@@ -199,15 +229,27 @@ const createStyles = (c: ColorPalette) =>
     binaryTitle: { color: c.foreground, fontSize: 15, fontWeight: '600', marginTop: 12 },
     binaryHint: { color: c.muted, fontSize: 12.5, textAlign: 'center', marginTop: 8, lineHeight: 19 },
     codeWrap: { minWidth: '100%' },
-    codeScroll: { flex: 1, backgroundColor: '#0d0d0f', paddingVertical: 10 }, // leaf: Shiki dark-plus canvas (both schemes)
+    // VS Code editor.background per scheme — the canvas the Shiki theme's
+    // token colors were designed for (dark-plus / light-plus respectively).
+    codeScroll: {
+      flex: 1,
+      backgroundColor: scheme === 'light' ? '#FFFFFF' : '#1E1E1E',
+      paddingVertical: 10,
+    },
     codeLine: { flexDirection: 'row', minHeight: 20 },
     lineNumber: {
       width: 38,
       textAlign: 'right',
       paddingRight: 12,
       fontSize: 12,
-      color: 'rgba(255,255,255,0.3)', // leaf: white-alpha ink only works on the locked dark canvas
+      color: scheme === 'light' ? '#237893' : '#858585', // VS Code line-number ink per scheme
       fontFamily: 'monospace',
     },
-    codeText: { flex: 1, fontSize: 13, fontFamily: 'monospace', lineHeight: 20, color: '#d4d4d4' }, // leaf: dark-plus default fg (lib/highlight lock)
+    codeText: {
+      flex: 1,
+      fontSize: 13,
+      fontFamily: 'monospace',
+      lineHeight: 20,
+      color: scheme === 'light' ? '#000000' : '#D4D4D4', // Shiki default fg per scheme
+    },
   });

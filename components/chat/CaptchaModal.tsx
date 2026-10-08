@@ -29,7 +29,7 @@
  * passthrough (never String()-coerced).
  */
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Platform, Pressable, Text, View, useColorScheme } from 'react-native';
 import { WebView } from 'react-native-webview';
 import type { WebViewMessageEvent } from 'react-native-webview';
@@ -72,8 +72,9 @@ const SCRIM_35 = generateAlphaPalette(primitives.gray[950])[35];
 
 /**
  * One mounted WebView "session". Mounted fresh per modal open and per retry,
- * so its watchdog refs reset naturally without any effect churn (same
- * conditional-mount pattern as v1). Owns: page load, injections, watchdog.
+ * so its watchdog refs reset naturally (one unmount-only effect cancels a
+ * still-armed watchdog; no other effect churn — same conditional-mount
+ * pattern as v1). Owns: page load, injections, watchdog.
  * Reload decisions live in the PARENT (refs inside here would reset on every
  * remount and loop forever). Business outcomes go up via onEvent.
  */
@@ -107,6 +108,12 @@ const CaptchaSession = React.memo(function CaptchaSession({
       onEvent({ type: 'reload' });
     }, WATCHDOG_MS);
   }, [clearWatchdog, onEvent]);
+
+  // Watchdog hygiene: a session unmounted with the timer still armed
+  // (close during a live wait) must not fire into the next session — a
+  // stale 25s fire would burn one of the parent's 2 auto-reloads and flip
+  // phase back to 'loading' while the modal is hidden.
+  useEffect(() => () => clearWatchdog(), [clearWatchdog]);
 
   const handleMessage = useCallback(
     (event: WebViewMessageEvent) => {

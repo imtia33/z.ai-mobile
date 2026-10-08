@@ -12,12 +12,49 @@
  *   - Every successful non-guest session resolution (boot/refresh/signIn*)
  *     registers the account in lib/accounts.ts; failed validations mark it
  *     stale instead of deleting it (profile survives for re-login).
+ *
+ * 12-G9 logic sweep:
+ *   - ERA GUARD: every identity transition (signOut / signInWithToken /
+ *     switchAccount) bumps `eraRef`. Async boot/refresh resolutions capture
+ *     the era at start and gate ALL state/storage writes on it — a session
+ *     resolution that was in flight when the user signed out can no longer
+ *     resurrect a half-authed state (previously a late refresh() re-applied
+ *     user+token to context AND storage after signOut had cleared them).
+ *   - SINGLE-FLIGHT: concurrent boot() calls (StrictMode/re-effect
+ *     double-mount, refresh→boot delegation) share one in-flight promise —
+ *     one network validation, one epoch bump. refresh() is deduped the same
+ *     way; signOut drops the in-flight boot so its re-boot re-reads
+ *     post-signout storage.
+ *   - TRANSIENT vs DEAD: boot() previously classified EVERY getSession
+ *     error as a dead token — an offline/timeout boot logged the user out
+ *     and marked the account stale (a phone on a flaky network was force-
+ *     logged-out on every cold start). Now only 401/403 (definitive
+ *     rejection) clear credentials; transient failures keep the stored
+ *     token for the next boot/refresh and surface `sessionError`
+ *     (additive context field).
+ *   - signInWithToken validated the session BEFORE applying it (a null
+ *     getSession response previously crashed on `session.token`) and starts
+ *     a clean identity era (clearJar + invalidateCaptchaTokenCache).
+ *   - signOut() now clears the cookie jar + captcha cache too — the signed-
+ *     out account's `token` cookie/WAF cookies previously kept flowing into
+ *     the next session's requests (switchAccount did this; signOut didn't).
+ *     Same hygiene extended to boot's 401/403 branch (dead token's jar
+ *     entries) and switchAccount's failure path (failed target's jar
+ *     entries left behind after the previous credentials were restored).
+ *   - switchAccount's failure path restores context state when there is no
+ *     previous token to restore (storage/context must agree — no half-auth).
+ *   - Context value is memoized (useCallback methods + useMemo value) so
+ *     consumers with `refresh`/`signOut` in effect deps stop re-running on
+ *     every provider render.
  */
 
 import {
     createContext,
+    useCallback,
     useContext,
     useEffect,
+    useMemo,
+    useRef,
     useState,
     type ReactNode,
 } from 'react';
@@ -46,6 +83,11 @@ type SessionContextValue = {
   /** Bumped on every login/logout/account-switch — per-account UI state
    * (chat messages, drafts, model prefs shown per account) resets on change. */
   sessionEpoch: number;
+  /** Last session-resolution failure that was NOT a definitive auth
+   * rejection (offline/timeout/5xx during boot) — the stored token is kept
+   * and the next boot/refresh revalidates. Null otherwise. Additive field;
+   * existing consumers are unaffected. */
+  sessionError: string | null;
   signInWithToken: (token: string, method?: AuthMethod) => Promise<void>;
   /** Switch the ACTIVE session to a registered account (lib/accounts.ts).
    * Resolves with the new SessionUser, or null when validation failed (the
@@ -57,14 +99,36 @@ type SessionContextValue = {
 
 const SessionContext = createContext<SessionContextValue | null>(null);
 
+/** Auth-rejection statuses — the ONLY failures that mean "stored token is
+ * dead". Anything else (offline, timeout, 5xx, DNS) is transient. */
+function isAuthRejection(err: unknown): boolean {
+  const status = (err as { status?: number } | null)?.status;
+  return status === 401 || status === 403;
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [authMethod, setAuthMethodState] = useState<AuthMethod | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [sessionEpoch, setSessionEpoch] = useState(0);
+  const [sessionError, setSessionError] = useState<string | null>(null);
 
-  const bumpEpoch = () => setSessionEpoch((e) => e + 1);
+  /**
+   * Identity-era generation. Bumped by signOut/signInWithToken/switchAccount
+   * BEFORE they mutate anything; every async resolution captures the era at
+   * start and refuses to apply once it moved on. This is what makes a
+   * concurrent 401-refresh + signOut race resolve to a CLEAN signed-out
+   * state instead of a resurrected dead session.
+   */
+  const eraRef = useRef(0);
+  /** Single-flight handles — concurrent boot/refresh calls share one run. */
+  const bootInflight = useRef<Promise<void> | null>(null);
+  const refreshInflight = useRef<Promise<void> | null>(null);
+
+  const bumpEpoch = useCallback(() => {
+    setSessionEpoch((e) => e + 1);
+  }, []);
 
   /**
    * 39-2: register a validated session in the accounts index (idempotent —
@@ -72,7 +136,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
    * failures are logged and swallowed (index bookkeeping must never break
    * the session flow).
    */
-  const captureAccount = async (session: SessionUser, method: AuthMethod) => {
+  const captureAccount = useCallback(async (session: SessionUser, method: AuthMethod) => {
     try {
       if (method === 'guest' || session.role === 'guest') return;
       await saveAccount(
@@ -88,19 +152,32 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       log('captureAccount() failed (non-fatal):', err instanceof Error ? err.message : String(err));
     }
-  };
+  }, []);
 
-  const boot = async () => {
+  /**
+   * Raw boot pass — reads storage, validates the stored token, applies the
+   * resolved session. Era-gated: every await is followed by a staleness
+   * check, and the finally-clause (epoch bump + loading off) is skipped when
+   * the era moved on (the transition that superseded this boot owns the
+   * loading flag and its own epoch bump).
+   */
+  const runBoot = useCallback(async () => {
     log('boot() START');
+    const era = eraRef.current;
+    const stale = () => eraRef.current !== era;
 
     try {
+      setSessionError(null);
+
       // Step 1: Check stored auth method — read loosely: storage may hold a
       // legacy 'api_key' value from before that mode was removed.
       const storedMethod = (await api.getAuthMethod()) as string | null;
+      if (stale()) return;
       log('storedMethod:', storedMethod);
 
       // Step 2: Get stored token
       let storedToken = await api.getToken();
+      if (stale()) return;
       log('storedToken:', storedToken ? `${storedToken.substring(0, 30)}... (len=${storedToken.length})` : 'null');
 
       // API-key mode was REMOVED: stale stored credentials of the dead mode
@@ -117,6 +194,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         log('Validating stored token via GET /api/v1/auths/ ...');
         try {
           const session = await api.getSession();
+          if (stale()) return;
           log('getSession() response:', session ? `role=${session.role} name=${session.name} token=${session.token?.substring(0, 20)}...` : 'null');
 
           if (session && session.token) {
@@ -133,16 +211,35 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             log('getSession() returned no token — falling through');
           }
         } catch (err) {
-          log('getSession() FAILED:', err instanceof Error ? err.message : String(err));
-          // 39-2: the stored token is dead — mark its accounts-index entry
-          // stale (profile is kept for "Re-login required"), then clear.
-          const failedUserId = extractUserIdFromToken(storedToken);
-          if (failedUserId) {
-            await markAccountStale(failedUserId).catch(() => {});
+          if (stale()) return;
+          if (isAuthRejection(err)) {
+            // Definitive rejection: the stored token is dead. Mark its
+            // accounts-index entry stale (profile is kept for "Re-login
+            // required"), then clear.
+            log('getSession() REJECTED (401/403):', err instanceof Error ? err.message : String(err));
+            const failedUserId = extractUserIdFromToken(storedToken);
+            if (failedUserId) {
+              await markAccountStale(failedUserId).catch(() => {});
+              if (stale()) return;
+            }
+            log('Clearing stored token + auth_method...');
+            await api.storeToken(null);
+            if (stale()) return;
+            await api.storeAuthMethod(null);
+            // Same hygiene as signOut: the dead session's `token`/WAF cookies
+            // (and cached captcha JWT) must not keep flowing on the guest/
+            // sign-in requests that follow (repro: expired JWT → boot 401 →
+            // jar still answered getCookieHeader with the dead token cookie).
+            clearJar();
+            invalidateCaptchaTokenCache();
+            return;
           }
-          log('Clearing stored token + auth_method...');
-          await api.storeToken(null);
-          await api.storeAuthMethod(null);
+          // TRANSIENT failure (offline / timeout / 5xx / DNS): do NOT clear
+          // the stored credentials — a network blip on boot must never log
+          // the user out. The token stays; the next boot/refresh revalidates.
+          log('getSession() FAILED (transient):', err instanceof Error ? err.message : String(err));
+          setSessionError(err instanceof Error ? err.message : String(err));
+          return;
         }
       } else {
         log('No stored token — skipping validation');
@@ -152,32 +249,63 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       // can show the sign-in/guest choice instead of silently creating a guest.
       log('boot() DONE — no stored session');
     } catch (err) {
+      // Storage layer itself exploded — stay unauthenticated, surface the
+      // error, never swallow it into a silent "no session" state.
       log('boot() ERROR:', err instanceof Error ? err.message : String(err));
+      if (!stale()) {
+        setSessionError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       // 39-2: every boot resolves the session state (initial load, post-
       // signout re-boot, expired-token recovery) — per-account UI state
-      // must reset. Exactly one bump per boot() call.
-      bumpEpoch();
-      log('Setting isLoading = false');
-      setIsLoading(false);
+      // must reset. Exactly one bump per ACTUAL boot run (single-flight
+      // dedupes concurrent callers); a superseded boot leaves both alone.
+      if (!stale()) {
+        bumpEpoch();
+        log('Setting isLoading = false');
+        setIsLoading(false);
+      }
     }
-  };
+  }, [bumpEpoch, captureAccount]);
 
-  useEffect(() => {
-    log('SessionProvider mounted — calling boot()');
-    boot();
-  }, []);
+  /** Single-flight boot — re-effect double-mounts, refresh→boot delegation
+   * and any concurrent callers share one validation run. */
+  const boot = useCallback(() => {
+    if (bootInflight.current) return bootInflight.current;
+    const p = runBoot().finally(() => {
+      if (bootInflight.current === p) bootInflight.current = null;
+    });
+    bootInflight.current = p;
+    return p;
+  }, [runBoot]);
 
-  const signInWithToken = async (newToken: string, method: AuthMethod = 'email') => {
+  const runSignInWithToken = useCallback(async (newToken: string, method: AuthMethod = 'email') => {
     log('signInWithToken() — method:', method, 'token len:', newToken.length);
+    // New identity era — any in-flight boot/refresh from the previous one is
+    // obsolete and will refuse to apply.
+    eraRef.current += 1;
+    const era = eraRef.current;
+    const stale = () => eraRef.current !== era;
+    setSessionError(null);
+
     await api.storeToken(newToken);
     await api.storeAuthMethod(method);
     log('Token + method stored, calling getSession()...');
     const session = await api.getSession();
+    if (stale()) return;
     log('getSession() response:', session ? `role=${session.role}` : 'null');
+    // Validate BEFORE applying — a null/empty response previously crashed on
+    // `session.token` and left half-applied context state.
+    if (!session || !session.token) {
+      throw new Error('Sign-in could not be validated — try again.');
+    }
     setUser(session);
     setToken(session.token);
     setAuthMethodState(method);
+    // Clean identity era: the previous account's session/WAF cookies and
+    // cached captcha JWT must not leak into the new session's requests.
+    clearJar();
+    invalidateCaptchaTokenCache();
     // 39-2: register non-guest logins in the accounts index.
     await captureAccount(session, method);
     if (method !== 'guest') {
@@ -185,7 +313,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     }
     bumpEpoch();
     log('signInWithToken() DONE');
-  };
+  }, [bumpEpoch, captureAccount]);
+
+  const signInWithToken = useCallback(
+    (newToken: string, method?: AuthMethod) => runSignInWithToken(newToken, method),
+    [runSignInWithToken],
+  );
 
   /**
    * 39-2: switch the ACTIVE session to a registered account without any
@@ -201,7 +334,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
    * stays alive so switching back needs no re-login. On validation failure
    * the target is marked stale and the previous credentials are restored.
    */
-  const switchAccount = async (targetUserId: string): Promise<SessionUser | null> => {
+  const switchAccount = useCallback(async (targetUserId: string): Promise<SessionUser | null> => {
     log('switchAccount() — target:', targetUserId);
 
     const account = await getAccount(targetUserId);
@@ -228,6 +361,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       throw new Error('Saved sign-in is missing — re-login required.');
     }
 
+    // Identity transition — in-flight boot/refresh resolutions for the
+    // previous account are void from here on.
+    eraRef.current += 1;
+    const era = eraRef.current;
+    const stale = () => eraRef.current !== era;
+
     // Overwrite the ACTIVE storage keys ('token' / 'auth_method') — every
     // existing reader picks the new account up automatically.
     await api.storeToken(storedToken);
@@ -237,6 +376,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
     try {
       const session = await api.getSession();
+      if (stale()) return null; // a newer transition (sign-out/sign-in) owns the state now
       if (!session || !session.token || session.role === 'guest') {
         throw new Error('This account needs to sign in again.');
       }
@@ -244,6 +384,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setUser(session);
       setToken(session.token);
       setAuthMethodState(account.authMethod);
+      setSessionError(null);
       // Persist any rotated token + clear the stale flag (no-op when fresh).
       await captureAccount(session, account.authMethod);
       bumpEpoch();
@@ -251,6 +392,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       return session;
     } catch (err) {
       log('switchAccount() FAILED:', err instanceof Error ? err.message : String(err));
+      if (stale()) throw err; // superseded — the newer transition owns storage/state
       // Mark the target stale (entry kept for re-login) and restore the
       // previous ACTIVE credentials so the app stays on its working session.
       await markAccountStale(targetUserId).catch(() => {});
@@ -258,44 +400,78 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         await api.storeToken(prevToken);
         await api.storeAuthMethod(prevMethod);
       } else {
+        // No previous session to restore: clear BOTH storage and context —
+        // leaving the old user object in context while storage holds no
+        // token is exactly the half-authed state this sweep exists to kill
+        // (requests read storage, the gate reads context).
         await api.storeToken(null);
         await api.storeAuthMethod(null);
+        setUser(null);
+        setToken(null);
+        setAuthMethodState(null);
       }
+      // The jar was wiped at switch start and refilled by the FAILED target's
+      // responses — the restored session must not inherit them (repro:
+      // A→B switch, B's WAF cookies land, validation fails → A's requests
+      // would ride B's cookie context). Repopulates lazily from A's responses.
+      clearJar();
       invalidateCaptchaTokenCache(); // lazily re-resolves to the restored token
       throw err;
     }
-  };
+  }, [user, token, bumpEpoch, captureAccount]);
 
-  const signOut = async () => {
+  const runSignOut = useCallback(async () => {
     log('signOut()');
+    // The identity era ends HERE — any boot/refresh/switch resolution that
+    // was in flight is void and can no longer resurrect this session.
+    eraRef.current += 1;
+    const era = eraRef.current;
+    const stale = () => eraRef.current !== era;
     try { await api.signout(); } catch { log('signout() API call failed (ignored)'); }
+    if (stale()) return; // a sign-in began while signout was on the wire — it owns storage now
     // 39-2: the server session was just destroyed — the accounts-index entry
     // for this account now holds a dead token. Mark it stale (entry kept) so
     // the Accounts pane shows "Re-login required" instead of failing later.
     if (user && user.role !== 'guest') {
       await markAccountStale(user.id).catch(() => {});
+      if (stale()) return;
     }
     await api.storeToken(null);
     await api.storeAuthMethod(null);
+    // The signed-out account's `token` cookie + WAF cookies (and its cached
+    // captcha JWT) must not leak into the next session's requests — same
+    // hygiene switchAccount already had, signOut was missing it.
+    clearJar();
+    invalidateCaptchaTokenCache();
     setUser(null);
     setToken(null);
     setAuthMethodState(null);
+    setSessionError(null);
     log('signOut() — cleared, re-booting...');
     setIsLoading(true);
+    // Drop any in-flight pre-signout boot — the re-boot must re-read the
+    // cleared storage, not join the stale run's promise.
+    bootInflight.current = null;
     await boot();
-  };
+  }, [user, boot]);
 
-  const refresh = async () => {
+  const signOut = useCallback(() => runSignOut(), [runSignOut]);
+
+  const runRefresh = useCallback(async () => {
     log('refresh() START');
+    const era = eraRef.current;
+    const stale = () => eraRef.current !== era;
     try {
       log('refresh() — calling getSession()...');
       const session = await api.getSession();
+      if (stale()) return;
       log('refresh() — getSession() response:', session ? `role=${session.role} token=${session.token?.substring(0, 20)}...` : 'null');
       if (session && session.token) {
         setUser(session);
         setToken(session.token);
         const method = session.role === 'guest' ? 'guest' : 'email';
         setAuthMethodState(method);
+        setSessionError(null);
         // 39-2: this is where the AuthBottomSheet flow (login/signup →
         // onClose → refresh) lands — capture the freshly-validated account
         // into the index. Idempotent; no-op for guests and unchanged state.
@@ -306,23 +482,44 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         await boot();
       }
     } catch (err) {
+      if (stale()) return;
       log('refresh() FAILED:', err instanceof Error ? err.message : String(err));
+      // boot() classifies 401/403 (clean logout) vs transient (token kept,
+      // sessionError surfaced) — no half-authed state in either branch.
       log('refresh() — re-booting...');
       await boot();
     }
-  };
+  }, [boot, captureAccount]);
 
-  const value: SessionContextValue = {
+  /** Single-flight refresh — concurrent 401-driven/AuthBottomSheet-onClose
+   * refreshes share one validation; an in-flight boot subsumes it. */
+  const refresh = useCallback(() => {
+    if (bootInflight.current) return bootInflight.current;
+    if (refreshInflight.current) return refreshInflight.current;
+    const p = runRefresh().finally(() => {
+      if (refreshInflight.current === p) refreshInflight.current = null;
+    });
+    refreshInflight.current = p;
+    return p;
+  }, [runRefresh]);
+
+  useEffect(() => {
+    log('SessionProvider mounted — calling boot()');
+    boot();
+  }, [boot]);
+
+  const value = useMemo<SessionContextValue>(() => ({
     user, token, authMethod,
     isLoading,
     isAuthenticated: !!user && user.role !== 'guest',
     isGuest: !!user && user.role === 'guest',
     sessionEpoch,
+    sessionError,
     signInWithToken,
     switchAccount,
     signOut,
     refresh,
-  };
+  }), [user, token, authMethod, isLoading, sessionEpoch, sessionError, signInWithToken, switchAccount, signOut, refresh]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

@@ -84,7 +84,12 @@ function stripChatPrefix(chatId: string): string {
 async function authedFetch(path: string, init: RequestInit & { headers?: Record<string, string> }, timeoutMs = 20000) {
   const token = await api.getToken();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // `0` (or negative) means "no timeout — SSE stream" (the up call passes 0):
+  // never arm a literal 0 ms abort timer against the in-flight request — it
+  // races the SSE POST before response headers can arrive → timing-dependent
+  // AbortError → "Workspace failed to start" flake. Positive values keep the
+  // abort-timer behavior verbatim.
+  const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : undefined;
   try {
     return await fetch(`${BASE}${path}`, {
       ...init,
@@ -96,7 +101,7 @@ async function authedFetch(path: string, init: RequestInit & { headers?: Record<
       signal: init.signal ?? controller.signal,
     });
   } finally {
-    clearTimeout(timer);
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -222,7 +227,13 @@ export async function listDeployments(chatId: string, workspaceId?: string): Pro
   const qs = new URLSearchParams({ chatId });
   if (workspaceId) qs.set('workspace_id', workspaceId);
   const res = await authedFetch(`/api/v1/web-dev/deployments?${qs.toString()}`, { method: 'GET' });
-  if (!res.ok) return [];
+  if (!res.ok) {
+    // History popup is best-effort — still [] on failure, but the failure is
+    // logged instead of vanishing (an auth/5xx looked identical to "never
+    // deployed" before).
+    console.warn(`[workspace-api] deployments fetch failed: HTTP ${res.status}`);
+    return [];
+  }
   const data = (await res.json()) as { deployments?: DeploymentInfo[] };
   return data.deployments ?? [];
 }
@@ -259,7 +270,8 @@ function binaryKind(contentType: string, filepath: string): FileContentResponse[
   const ext = filepath.split('.').pop()?.toLowerCase();
   if (ext && ['png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'svg'].includes(ext)) return 'image';
   if (ext === 'pdf') return 'pdf';
-  if (ext === 'csv') return 'csv';
+  // CSV (Task 4-a) is now served as TEXT so the viewer can render a table —
+  // drop the explicit 'csv' kind so it falls through (Windows parity).
   if (ext === 'xlsx' || ext === 'xls') return 'xlsx';
   if (ext === 'docx' || ext === 'doc') return 'docx';
   if (ext === 'pptx' || ext === 'ppt') return 'pptx';
@@ -317,7 +329,7 @@ export interface UpHandlers {
 
 /**
  * vy() port (R8 §2.6): 429 does NOT throw — it pauses via onWorkspaceLimit and retries
- * (≤30×). A `code:403` event is a hard stop. Plain `data: <json>\n\n` framing, no [DONE].
+ * (≤20× by default). A `code:403` event is a hard stop. Plain `data: <json>\n\n` framing, no [DONE].
  */
 export async function upWorkspace(
   chatId: string,
@@ -361,10 +373,15 @@ export async function upWorkspace(
       const lines = buf.split('\n');
       buf = lines.pop() || '';
       for (const line of lines) {
-        if (!line.startsWith('data: ')) continue;
+        // SSE framing tolerates both `data: <json>` and `data:<json>` — an
+        // exact-space match silently dropped every event of a build that
+        // omits the space (parser then starves the up lifecycle).
+        if (!line.startsWith('data:')) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr) continue;
         let evt: WorkspaceUpEvent;
         try {
-          evt = JSON.parse(line.slice(6)) as WorkspaceUpEvent;
+          evt = JSON.parse(jsonStr) as WorkspaceUpEvent;
         } catch {
           continue; // partial / heartbeat
         }
@@ -384,6 +401,12 @@ export async function upWorkspace(
       }
     }
 
+    if (stop) {
+      // 403 hard stop — the stream loop exited BEFORE the body was drained;
+      // release the reader so the connection is not left open until GC.
+      void reader.cancel().catch(() => {});
+      return;
+    }
     if (!rateLimited) return; // clean finish
     attempts += 1;
     if (attempts > maxAttempts) {

@@ -30,10 +30,41 @@
  *   - A successful save/validation clears the entry's staleAt flag; a failed
  *     validation marks it (markAccountStale) WITHOUT deleting the entry, so
  *     the profile survives and the UI can offer re-login.
+ *
+ * 12-G9 logic sweep:
+ *   - MUTATION MUTEX: every read-modify-write cycle on the index blob now
+ *     runs serialized (single-flight promise chain). Previously two concurrent
+ *     upserts (boot capture + refresh capture / touchLastUsed /
+ *     markAccountStale) could interleave and last-writer-wins the WHOLE
+ *     blob — losing an entry while its 'account_token_<id>' key survived:
+ *     the exact "orphaned token" defect.
+ *   - NEVER-THROW RAW LAYER: readRaw/writeRaw swallow storage failures
+ *     (keychain/keystore error, quota exceeded, disabled storage — R3 §11
+ *     app-wide contract) with one console.warn, so a failing write can no
+ *     longer abort removeAccount mid-sequence and leave the token key
+ *     behind. (expo-secure-store on Android also recommends values ≤ ~2048
+ *     bytes — a large index blob may legitimately fail to persist; the warn
+ *     makes that diagnosable instead of a silent loss.)
+ *   - ORPHAN GC: saveAccount/removeAccount prune 'account_token_*' keys
+ *     whose userId no longer has an index entry (legacy api_key sanitize
+ *     drops, failed historical saves, manual storage edits). Native
+ *     enumerates via SecureStore.getAllKeys() (localStorage does not exist
+ *     on native); web scans localStorage.key(i) like the desktop port.
+ *   - CORRUPT-INDEX QUARANTINE: an unparseable index blob is copied to
+ *     'accounts_index.corrupt' (once, best-effort) before the next save
+ *     overwrites it — recover-to-empty stays crash-free without silently
+ *     destroying the registered profiles forever.
+ *   - REVOCATION (best-effort) + LOCAL CLEANUP (guaranteed): removeAccount
+ *     fire-and-forgets GET /api/v1/auths/signout with the REMOVED account's
+ *     JWT (5 s cap, failures ignored) so a deleted credential stops being
+ *     server-valid; the local index+token-key delete always runs afterwards.
+ *     Deliberately NOT routed through api.request() — that attaches the
+ *     ACTIVE token via auth:true; this call must present the REMOVED one.
  */
 
 import { Platform } from 'react-native';
 import { SecureStore } from './secure-store-weak';
+import { api } from './api';
 import type { AuthMethod } from './api';
 
 export interface AccountProfile {
@@ -54,28 +85,110 @@ export interface AccountProfile {
 }
 
 const INDEX_KEY = 'accounts_index';
+const INDEX_CORRUPT_KEY = 'accounts_index.corrupt';
+const TOKEN_KEY_PREFIX = 'account_token_';
 
 function tokenKeyFor(userId: string): string {
-  return `account_token_${userId}`;
+  return `${TOKEN_KEY_PREFIX}${userId}`;
 }
 
 // ─── Raw storage (same shape as lib/api.ts getToken/setToken) ───────────
+// Best-effort, never throw (R3 §11) — a keychain/keystore failure (device
+// locked, storage error) or a quota failure degrades to a warn instead of
+// aborting a multi-step mutation halfway (e.g. after the index write but
+// before the token-key delete).
 
 async function readRaw(key: string): Promise<string | null> {
-  if (Platform.OS === 'web') return localStorage.getItem(key);
+  if (Platform.OS === 'web') {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
   return SecureStore.getItemAsync(key).catch(() => null);
 }
 
 async function writeRaw(key: string, value: string | null): Promise<void> {
-  if (Platform.OS === 'web') {
-    if (value) localStorage.setItem(key, value);
-    else localStorage.removeItem(key);
-    return;
+  try {
+    if (Platform.OS === 'web') {
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+      return;
+    }
+    if (value) {
+      await SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED });
+    } else {
+      await SecureStore.deleteItemAsync(key).catch(() => {});
+    }
+  } catch (err) {
+    console.warn('[accounts] storage write failed for key:', key, err);
   }
-  if (value) {
-    await SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED });
-  } else {
-    await SecureStore.deleteItemAsync(key).catch(() => {});
+}
+
+// ─── Mutation mutex ──────────────────────────────────────────────────────
+// The index is a read-modify-write WHOLE-BLOB: concurrent mutations
+// last-writer-wins each other's entries (and orphan their token keys).
+// Every mutating op chains through this single-flight queue; concurrent
+// READERS (listAccounts) stay lock-free — they see either the old or the
+// new complete blob, never a torn one.
+
+let mutationQueue: Promise<unknown> = Promise.resolve();
+
+function serialized<T>(op: () => Promise<T>): Promise<T> {
+  const run = mutationQueue.then(op, op);
+  // The queue itself never rejects — a failed mutation must not stall the
+  // ones queued behind it.
+  mutationQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+// ─── Orphan GC ───────────────────────────────────────────────────────────
+
+/** Every stored 'account_token_*' key. Native: SecureStore.getAllKeys()
+ * (SDK 52+ public API — localStorage does not exist on native). Web: the
+ * localStorage.key(i) loop. Best-effort — failures degrade to []. */
+async function listTokenKeys(): Promise<string[]> {
+  if (Platform.OS === 'web') {
+    try {
+      const out: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k?.startsWith(TOKEN_KEY_PREFIX)) out.push(k);
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+  try {
+    // expo-secure-store's typed surface has no key enumeration in this SDK —
+    // feature-detect the (Android-only) getAllKeys and degrade to a no-op GC
+    // when absent (orphan tokens are then simply left behind, never harmful).
+    const enumerate = (SecureStore as unknown as { getAllKeys?: () => Promise<string[]> }).getAllKeys;
+    if (!enumerate) return [];
+    return (await enumerate.call(SecureStore)).filter((k: string) => k.startsWith(TOKEN_KEY_PREFIX));
+  } catch {
+    return []; // enumeration unavailable — GC is best-effort
+  }
+}
+
+/** Delete every 'account_token_*' key whose userId is not in `validIds`.
+ * Best-effort (storage failures ignored); runs inside the mutation mutex
+ * only, so it can never race a concurrent save's write. */
+async function pruneOrphanTokens(validIds: Set<string>): Promise<void> {
+  try {
+    const keys = await listTokenKeys();
+    for (const key of keys) {
+      if (!validIds.has(key.slice(TOKEN_KEY_PREFIX.length))) {
+        await writeRaw(key, null);
+      }
+    }
+  } catch {
+    // Enumeration/delete failed — nothing else to prune.
   }
 }
 
@@ -115,8 +228,23 @@ export async function listAccounts(): Promise<AccountProfile[]> {
   try {
     const raw = await readRaw(INDEX_KEY);
     if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    return sanitizeIndex(parsed);
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return sanitizeIndex(parsed);
+    } catch {
+      // Corrupt blob: quarantine ONCE so the next save's recover-to-empty
+      // doesn't silently destroy every registered profile forever.
+      // Best-effort (writeRaw never throws; on native the Android ~2048-byte
+      // value cap may reject an oversized blob — acceptable by contract).
+      try {
+        const quarantined = await readRaw(INDEX_CORRUPT_KEY);
+        if (!quarantined) {
+          await writeRaw(INDEX_CORRUPT_KEY, raw);
+          console.warn('[accounts] corrupt index quarantined at', INDEX_CORRUPT_KEY);
+        }
+      } catch { /* best-effort */ }
+      return [];
+    }
   } catch {
     return [];
   }
@@ -132,6 +260,7 @@ export async function getAccount(userId: string): Promise<AccountProfile | null>
  * Guests are rejected. Write-free when nothing changed (idempotent — safe to
  * call from refresh()/boot() on every successful session validation).
  * A successful upsert clears any staleAt flag (the token is known-good).
+ * Serialized with the other index mutations (see the mutex note above).
  */
 export async function saveAccount(
   profile: { userId: string; email: string; name: string; avatar: string; authMethod: AuthMethod },
@@ -140,54 +269,99 @@ export async function saveAccount(
   if (profile.authMethod === 'guest') return; // never index guest JWTs
   if (!profile.userId || !token) return;
 
-  const all = await listAccounts();
-  const idx = all.findIndex((a) => a.userId === profile.userId);
-  const nowIso = new Date().toISOString();
+  await serialized(async () => {
+    const all = await listAccounts();
+    const idx = all.findIndex((a) => a.userId === profile.userId);
+    const nowIso = new Date().toISOString();
 
-  if (idx >= 0) {
-    const prev = all[idx];
-    const nextProfile: AccountProfile = {
-      ...prev,
-      email: profile.email || prev.email,
-      name: profile.name || prev.name,
-      avatar: profile.avatar || prev.avatar,
-      authMethod: profile.authMethod,
-      staleAt: undefined, // known-good token — no longer stale
-    };
-    const prevToken = await readRaw(tokenKeyFor(profile.userId));
-    if (
-      prevToken === token &&
-      prev.email === nextProfile.email &&
-      prev.name === nextProfile.name &&
-      prev.avatar === nextProfile.avatar &&
-      prev.authMethod === nextProfile.authMethod &&
-      prev.staleAt === undefined
-    ) {
-      return; // byte-identical state — skip both writes
+    if (idx >= 0) {
+      const prev = all[idx];
+      const nextProfile: AccountProfile = {
+        ...prev,
+        email: profile.email || prev.email,
+        name: profile.name || prev.name,
+        avatar: profile.avatar || prev.avatar,
+        authMethod: profile.authMethod,
+        staleAt: undefined, // known-good token — no longer stale
+      };
+      const prevToken = await readRaw(tokenKeyFor(profile.userId));
+      if (
+        prevToken === token &&
+        prev.email === nextProfile.email &&
+        prev.name === nextProfile.name &&
+        prev.avatar === nextProfile.avatar &&
+        prev.authMethod === nextProfile.authMethod &&
+        prev.staleAt === undefined
+      ) {
+        return; // byte-identical state — skip both writes (and the GC pass)
+      }
+      all[idx] = nextProfile;
+    } else {
+      all.push({
+        userId: profile.userId,
+        email: profile.email,
+        name: profile.name || 'Account',
+        avatar: profile.avatar,
+        authMethod: profile.authMethod,
+        addedAt: nowIso,
+        lastUsedAt: nowIso,
+      });
     }
-    all[idx] = nextProfile;
-  } else {
-    all.push({
-      userId: profile.userId,
-      email: profile.email,
-      name: profile.name || 'Account',
-      avatar: profile.avatar,
-      authMethod: profile.authMethod,
-      addedAt: nowIso,
-      lastUsedAt: nowIso,
-    });
-  }
 
-  await writeRaw(INDEX_KEY, JSON.stringify(all));
-  await writeRaw(tokenKeyFor(profile.userId), token);
+    await writeRaw(INDEX_KEY, JSON.stringify(all));
+    await writeRaw(tokenKeyFor(profile.userId), token);
+    // The map just changed shape — drop token keys with no index entry.
+    await pruneOrphanTokens(new Set(all.map((a) => a.userId)));
+  });
 }
 
-/** Remove an account: drop its index entry AND delete its token key. */
+/**
+ * Best-effort server revocation for a REMOVED account's JWT: the local
+ * delete alone would leave a long-lived server session valid forever.
+ * Fire-and-forget, 5 s cap, every failure ignored — the local cleanup in
+ * removeAccount is guaranteed regardless of this outcome.
+ *
+ * Plain fetch (NOT api.request()): the call must present the REMOVED
+ * account's JWT via an explicit Authorization header — api.request() would
+ * attach the ACTIVE token instead.
+ */
+function revokeServerSession(token: string | null): void {
+  if (!token) return;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    void fetch(`${api.chatBaseUrl}/api/v1/auths/signout`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    }).catch(() => {}).finally(() => clearTimeout(timer));
+  } catch {
+    // Revocation is best-effort by contract — never surface.
+  }
+}
+
+/**
+ * Remove an account: best-effort server revocation, then drop its index
+ * entry AND delete its token key (both attempted — local cleanup is
+ * guaranteed even when one write fails). Serialized with the other index
+ * mutations.
+ */
 export async function removeAccount(userId: string): Promise<void> {
-  const all = await listAccounts();
-  const next = all.filter((a) => a.userId !== userId);
-  await writeRaw(INDEX_KEY, next.length ? JSON.stringify(next) : null);
-  await writeRaw(tokenKeyFor(userId), null);
+  await serialized(async () => {
+    // Read the token INSIDE the critical section — a concurrent save for the
+    // same account can then never re-arm a token between revocation and
+    // local delete (read → revoke → delete are one atomic step).
+    const token = await getAccountToken(userId);
+    revokeServerSession(token);
+    const all = await listAccounts();
+    const next = all.filter((a) => a.userId !== userId);
+    await writeRaw(INDEX_KEY, next.length ? JSON.stringify(next) : null);
+    await writeRaw(tokenKeyFor(userId), null);
+    // The map just changed shape — drop token keys with no index entry
+    // (covers this removal's key even if its write above failed, plus any
+    // older orphans).
+    await pruneOrphanTokens(new Set(next.map((a) => a.userId)));
+  });
 }
 
 /** The stored JWT for an account, or null. */
@@ -195,26 +369,30 @@ export async function getAccountToken(userId: string): Promise<string | null> {
   return readRaw(tokenKeyFor(userId));
 }
 
-/** Bump lastUsedAt (switch/login time) — no-op when absent. */
+/** Bump lastUsedAt (switch/login time) — no-op when absent. Serialized. */
 export async function touchLastUsed(userId: string): Promise<void> {
-  const all = await listAccounts();
-  const idx = all.findIndex((a) => a.userId === userId);
-  if (idx < 0) return;
-  if (all[idx].staleAt) {
-    // Stale entries keep their lastUsedAt frozen at the failure point —
-    // touching them would pretend a dead token was recently usable.
-    return;
-  }
-  all[idx] = { ...all[idx], lastUsedAt: new Date().toISOString() };
-  await writeRaw(INDEX_KEY, JSON.stringify(all));
+  await serialized(async () => {
+    const all = await listAccounts();
+    const idx = all.findIndex((a) => a.userId === userId);
+    if (idx < 0) return;
+    if (all[idx].staleAt) {
+      // Stale entries keep their lastUsedAt frozen at the failure point —
+      // touching them would pretend a dead token was recently usable.
+      return;
+    }
+    all[idx] = { ...all[idx], lastUsedAt: new Date().toISOString() };
+    await writeRaw(INDEX_KEY, JSON.stringify(all));
+  });
 }
 
-/** Flag an account as needing re-login (keep the entry + profile). */
+/** Flag an account as needing re-login (keep the entry + profile). Serialized. */
 export async function markAccountStale(userId: string): Promise<void> {
-  const all = await listAccounts();
-  const idx = all.findIndex((a) => a.userId === userId);
-  if (idx < 0) return;
-  if (all[idx].staleAt) return; // already marked
-  all[idx] = { ...all[idx], staleAt: new Date().toISOString() };
-  await writeRaw(INDEX_KEY, JSON.stringify(all));
+  await serialized(async () => {
+    const all = await listAccounts();
+    const idx = all.findIndex((a) => a.userId === userId);
+    if (idx < 0) return;
+    if (all[idx].staleAt) return; // already marked
+    all[idx] = { ...all[idx], staleAt: new Date().toISOString() };
+    await writeRaw(INDEX_KEY, JSON.stringify(all));
+  });
 }

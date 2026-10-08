@@ -31,6 +31,13 @@
  *   2. ${chatBase}/api/v1/files/{id}/content (SECONDARY) — always
  *      constructible from the id, needs header `Cookie: token=<jwt>`.
  *
+ * [WAVE16] USER DIRECTIVE (2026-10): "upload the z ai cdn then fetch the
+ * link and send it as embedded prompt of how do download" — each note line
+ * now carries an explicit download command (curl -L --fail -o "<name>"
+ * "<url>") so the receiving agent has the HOW, not just the URL. The
+ * [attached-files-fallback] markers, URL preference order and auth-line
+ * behavior are unchanged.
+ *
  * SECURITY NOTE: the secondary auth line inlines the session JWT when
  * available — the ONLY way the /content route works from an agent-side
  * curl. This makes the token visible inside the message content (persisted
@@ -121,11 +128,11 @@ export function buildFileFallbackNote(
 
   const lines: string[] = [
     NOTE_OPEN,
-    'If the attached files did not arrive in your upload directory, download them yourself via these URLs (signed links are time-limited — fetch soon):',
+    'If the attached files did not arrive in your upload directory, download them yourself via these URLs (signed links are time-limited — fetch soon). How to download each file:',
     ...entries.map(e =>
       e.auth === 'public'
-        ? `- "${e.name}" (public): ${e.url}`
-        : `- "${e.name}" (auth required): ${e.url}`,
+        ? `- "${e.name}" (public URL): ${e.url}\n  download: curl -L --fail -o "${e.name}" "${e.url}"`
+        : `- "${e.name}" (auth required): ${e.url}\n  download: curl -L --fail -o "${e.name}" -H "Cookie: token=<jwt>" "${e.url}"`,
     ),
   ];
   if (needsCookieAuth) {

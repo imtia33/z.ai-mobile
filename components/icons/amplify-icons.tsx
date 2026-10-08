@@ -626,3 +626,251 @@ export function SendSolidIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWid
     </Svg>
   );
 }
+
+/* ════════════════════════════════════════════════════════════════════════
+ *  Docs-site sidebar icon set (user directive — "some icons are to be
+ *  improved, specially the workspace button; if possible use some icons
+ *  used here")
+ * ════════════════════════════════════════════════════════════════════════
+ *  Adopted from the user's docs-site sidebar set (catalogued in
+ *  analysis/A13-icons.md + analysis/icon-catalog.json):
+ *    - ant-design cube ("AI Workflow")  — CubeIcon: THE workspace button
+ *      glyph, replacing the literal `</>` text (P0, both platforms).
+ *    - ci sliders ("Configuration")     — SlidersIcon: chat-settings
+ *      (composer tune) glyph.
+ *    - lucide chat-mode ("Chat Mode")   — ChatModeIcon: the chat side of
+ *      the composer's chat⇄agent mode toggle (agent side is AgentIcon —
+ *      docs #9 IS that glyph).
+ *    - icon-park-outline home ("Home")  — HomeIcon.
+ *  Plus the two Windows-repo round-44 Iconify glyphs ported back for
+ *  parity (byte-identical geometry tables):
+ *    - bxl:git             — GitIcon (workbench version-history control).
+ *    - akar-icons:download — DownloadIcon (workspace download affordances).
+ *  All render through the same Geometry table + react-native-svg switch
+ *  as the icons above; `color` replaces currentColor. Fill icons get
+ *  fill=color; stroke icons get the shared round caps/joins.
+ */
+
+const CUBE_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } = {
+  viewBox: "0 0 1024 1024",
+  defaultMode: 'fill',
+  geoms: [
+  { k: 'path', d: "m709.6 210l.4-.2h.2L512 96L313.9 209.8h-.2l.7.3L151.5 304v416L512 928l360.5-208V304zM482.7 843.6L339.6 761V621.4L210 547.8V372.9l272.7 157.3zM238.2 321.5l134.7-77.8l138.9 79.7l139.1-79.9l135.2 78l-273.9 158zM814 548.3l-128.8 73.1v139.1l-143.9 83V530.4L814 373.1z", fill: true, sw: undefined },
+  ],
+};
+
+/** Ant-design cube — the docs-site "AI Workflow" glyph and the user's
+ *  explicit pick for the workspace button. Isometric open cube (exploded
+ *  box); fill-mode, 1024x1024 viewBox, reads as "workspace / project
+ *  files" at 16–22px. Replaces the literal `</>` text glyph in
+ *  ChatHeader (mobile + Windows). */
+export function CubeIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
+  const g = CUBE_GEOM;
+  const s = strokeWidth;
+  return (
+    <Svg width={size} height={size} viewBox={g.viewBox} fill="none">
+      {g.geoms.map((it, i) => {
+        switch (it.k) {
+          case 'path':
+            return <Path key={i} d={it.d} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'circle':
+            return <Circle key={i} cx={it.cx} cy={it.cy} r={it.r} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'rect':
+            return <Rect key={i} x={it.x} y={it.y} width={it.w} height={it.h} rx={it.rx} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'polyline':
+            return <Polyline key={i} points={it.pts} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'line':
+            return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={color} strokeWidth={s ?? it.sw} strokeLinecap="round" />;
+          default:
+            return null;
+        }
+      })}
+    </Svg>
+  );
+}
+
+const SLIDERS_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'stroke' } = {
+  viewBox: "0 0 24 24",
+  defaultMode: 'stroke',
+  geoms: [
+  { k: 'path', d: "M10 18h11M3 18h3m0 0v2m0-2v-2m14-4h1M3 12h13m0 0v2m0-2v-2m-2-4h7M3 6h7m0 0v2m0-2V4", fill: false, sw: 2 },
+  ],
+};
+
+/** CI sliders — the docs-site "Configuration" glyph; a direct semantic
+ *  match for the composer's chat-settings (tune) button. Stroke-mode,
+ *  24x24 viewBox, 2px round-join stroke. */
+export function SlidersIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
+  const g = SLIDERS_GEOM;
+  const s = strokeWidth;
+  return (
+    <Svg width={size} height={size} viewBox={g.viewBox} fill="none">
+      {g.geoms.map((it, i) => {
+        switch (it.k) {
+          case 'path':
+            return <Path key={i} d={it.d} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'circle':
+            return <Circle key={i} cx={it.cx} cy={it.cy} r={it.r} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'rect':
+            return <Rect key={i} x={it.x} y={it.y} width={it.w} height={it.h} rx={it.rx} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'polyline':
+            return <Polyline key={i} points={it.pts} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'line':
+            return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={color} strokeWidth={s ?? it.sw} strokeLinecap="round" />;
+          default:
+            return null;
+        }
+      })}
+    </Svg>
+  );
+}
+
+const CHATMODE_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'stroke' } = {
+  viewBox: "0 0 24 24",
+  defaultMode: 'stroke',
+  geoms: [
+  { k: 'path', d: "M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092a10 10 0 1 0-4.777-4.719", fill: false, sw: 2 },
+  ],
+};
+
+/** Lucide chat-mode — the docs-site "Chat Mode" glyph; pairs with
+ *  AgentIcon (docs "Agent Mode" IS that glyph) on the composer's
+ *  chat⇄agent mode toggle. Stroke-mode, 24x24 viewBox, 2px round stroke. */
+export function ChatModeIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
+  const g = CHATMODE_GEOM;
+  const s = strokeWidth;
+  return (
+    <Svg width={size} height={size} viewBox={g.viewBox} fill="none">
+      {g.geoms.map((it, i) => {
+        switch (it.k) {
+          case 'path':
+            return <Path key={i} d={it.d} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'circle':
+            return <Circle key={i} cx={it.cx} cy={it.cy} r={it.r} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'rect':
+            return <Rect key={i} x={it.x} y={it.y} width={it.w} height={it.h} rx={it.rx} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'polyline':
+            return <Polyline key={i} points={it.pts} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'line':
+            return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={color} strokeWidth={s ?? it.sw} strokeLinecap="round" />;
+          default:
+            return null;
+        }
+      })}
+    </Svg>
+  );
+}
+
+const HOME_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'stroke' } = {
+  viewBox: "0 0 48 48",
+  defaultMode: 'stroke',
+  geoms: [
+  { k: 'path', d: "M9 18v24h30V18L24 6z", fill: false, sw: 4 },
+  { k: 'path', d: "M19 29v13h10V29z", fill: false, sw: 4 },
+  { k: 'path', d: "M9 42h30", fill: false, sw: 4 },
+  ],
+};
+
+/** Icon-park-outline home — the docs-site "Home" glyph. Stroke-mode,
+ *  48x48 viewBox, 4px round stroke (reads as the docs proportions when
+ *  rendered at 20px). */
+export function HomeIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
+  const g = HOME_GEOM;
+  const s = strokeWidth;
+  return (
+    <Svg width={size} height={size} viewBox={g.viewBox} fill="none">
+      {g.geoms.map((it, i) => {
+        switch (it.k) {
+          case 'path':
+            return <Path key={i} d={it.d} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'circle':
+            return <Circle key={i} cx={it.cx} cy={it.cy} r={it.r} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'rect':
+            return <Rect key={i} x={it.x} y={it.y} width={it.w} height={it.h} rx={it.rx} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'polyline':
+            return <Polyline key={i} points={it.pts} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'line':
+            return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={color} strokeWidth={s ?? it.sw} strokeLinecap="round" />;
+          default:
+            return null;
+        }
+      })}
+    </Svg>
+  );
+}
+
+const BXL_GIT_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'fill' } = {
+  viewBox: "0 0 24 24",
+  defaultMode: 'fill',
+  geoms: [
+  { k: 'path', d: "m21.62 11.108l-8.731-8.729a1.29 1.29 0 0 0-1.823 0L9.257 4.19l2.299 2.3a1.532 1.532 0 0 1 1.939 1.95l2.214 2.217a1.53 1.53 0 0 1 1.583 2.531c-.599.6-1.566.6-2.166 0a1.54 1.54 0 0 1-.337-1.662l-2.074-2.063V14.9c.146.071.286.169.407.29a1.537 1.537 0 0 1 0 2.166a1.536 1.536 0 0 1-2.174 0a1.53 1.53 0 0 1 0-2.164q.23-.226.504-.339v-5.49a1.53 1.53 0 0 1-.83-2.008l-2.26-2.271l-5.987 5.982c-.5.504-.5 1.32 0 1.824l8.731 8.729a1.286 1.286 0 0 0 1.821 0l8.69-8.689a1.284 1.284 0 0 0 .003-1.822", fill: true, sw: undefined },
+  ],
+};
+
+/** Boxicons LG git mark (Iconify `bxl:git`, Windows round-44 port).
+ *  Fill-mode, 24x24 viewBox. Replaces MDI `source-branch` at the
+ *  workspace version-history control. */
+export function GitIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
+  const g = BXL_GIT_GEOM;
+  const s = strokeWidth;
+  return (
+    <Svg width={size} height={size} viewBox={g.viewBox} fill="none">
+      {g.geoms.map((it, i) => {
+        switch (it.k) {
+          case 'path':
+            return <Path key={i} d={it.d} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'circle':
+            return <Circle key={i} cx={it.cx} cy={it.cy} r={it.r} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'rect':
+            return <Rect key={i} x={it.x} y={it.y} width={it.w} height={it.h} rx={it.rx} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'polyline':
+            return <Polyline key={i} points={it.pts} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'line':
+            return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={color} strokeWidth={s ?? it.sw} strokeLinecap="round" />;
+          default:
+            return null;
+        }
+      })}
+    </Svg>
+  );
+}
+
+const DOWNLOAD_GEOM: { viewBox: string; geoms: Geometry[]; defaultMode: 'stroke' } = {
+  viewBox: "0 0 24 24",
+  defaultMode: 'stroke',
+  geoms: [
+  { k: 'line', x1: 12, y1: 15, x2: 12, y2: 3, sw: 2 },
+  { k: 'polyline', pts: "8 11 12 15 16 11", fill: false, sw: 2 },
+  { k: 'polyline', pts: "2 17 2.621 19.485 4.561 21 19.439 21 21.379 19.485 22 17", fill: false, sw: 2 },
+  ],
+};
+
+/** Akar download glyph (Iconify `akar-icons:download`, Windows round-44
+ *  port). Stroke-mode, 24x24 viewBox, 2px round-join stroke. Source path
+ *  "M12 15V3m0 12l-4-4m4 4l4-4M2 17l.621 2.485A2 2 0 0 0 4.561 21h14.877
+ *  a2 2 0 0 0 1.94-1.515L22 17" split into 3 primitives (vertical line +
+ *  arrow V + tray polyline) so each carries the same stroke props. */
+export function DownloadIcon({ size = 16, color = DEFAULT_ICON_COLOR, strokeWidth }: AmplifyIconProps) {
+  const g = DOWNLOAD_GEOM;
+  const s = strokeWidth;
+  return (
+    <Svg width={size} height={size} viewBox={g.viewBox} fill="none">
+      {g.geoms.map((it, i) => {
+        switch (it.k) {
+          case 'path':
+            return <Path key={i} d={it.d} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'circle':
+            return <Circle key={i} cx={it.cx} cy={it.cy} r={it.r} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'rect':
+            return <Rect key={i} x={it.x} y={it.y} width={it.w} height={it.h} rx={it.rx} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} />;
+          case 'polyline':
+            return <Polyline key={i} points={it.pts} fill={it.fill ? color : 'none'} stroke={it.fill ? undefined : color} strokeWidth={s ?? it.sw} strokeLinecap="round" strokeLinejoin="round" />;
+          case 'line':
+            return <Line key={i} x1={it.x1} y1={it.y1} x2={it.x2} y2={it.y2} stroke={color} strokeWidth={s ?? it.sw} strokeLinecap="round" />;
+          default:
+            return null;
+        }
+      })}
+    </Svg>
+  );
+}

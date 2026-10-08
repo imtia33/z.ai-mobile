@@ -95,6 +95,75 @@ function debugLog(msg: string, data?: unknown) {
   if (!__DEV__) return; // review 4-g: no auth logging in release builds
 }
 
+/** Shape of the GET /api/v1/auths/ exchange response — typed loosely with
+ * unknown fields, exactly the guards the capture flow performs at runtime. */
+interface AuthSessionResponse {
+  id?: unknown;
+  email?: unknown;
+  name?: unknown;
+  profile_image_url?: unknown;
+  role?: unknown;
+  token?: unknown;
+}
+
+/**
+ * GUEST BOOT-SESSION REJECTION — the root cause of "sign-in auto signs me up
+ * with a guest account": chat.z.ai/auth MINTS A GUEST SESSION on boot and
+ * writes its JWT to localStorage('token') (verified live: email
+ * "guest-…@guest.com"). Interception Methods 1–3 can capture that write and
+ * the exchange would resolve a role:'guest' SessionUser — a "successful"
+ * guest sign-in nobody asked for. Every capture path guards with this.
+ * (12-G9 port from the desktop app; emitAccountCaptured already dropped
+ * guests — the gap was the ACTIVE-token write path below.)
+ */
+function isGuestAuthSession(session: AuthSessionResponse): boolean {
+  if (session.role === 'guest') return true;
+  return typeof session.email === 'string' && /^guest-.*@guest/i.test(session.email);
+}
+
+/**
+ * JWT-side guest check for the exchange-failure fallback path: decode the
+ * payload (no verification — a classification, not a trust decision) and
+ * reject the auth page's boot-minted guest JWTs ({id, email:"guest-…"}).
+ */
+function looksLikeGuestJwt(jwt: string): boolean {
+  try {
+    const parts = jwt.split('.');
+    if (parts.length < 2) return false;
+    let payload = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    while (payload.length % 4 !== 0) payload += '=';
+    const parsed = JSON.parse(base64UrlDecode(payload)) as Record<string, unknown>;
+    if (parsed.role === 'guest') return true;
+    return typeof parsed.email === 'string' && /^guest-.*@guest/i.test(parsed.email);
+  } catch {
+    return false;
+  }
+}
+
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+/** base64url decoder for the JWT payload — Hermes has no atob (the same
+ * fact lib/signature.ts builds its atobPolyfill on); same 6-bit
+ * accumulate/flush loop. ASCII-only payloads (the guest email pattern) are
+ * all this classification needs. */
+function base64UrlDecode(data: string): string {
+  const clean = data.replace(/[^A-Za-z0-9+/]/g, '');
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (let i = 0; i < clean.length; i++) {
+    const idx = B64_ALPHABET.indexOf(clean[i]);
+    if (idx < 0) continue;
+    value = (value << 6) | idx;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out += String.fromCharCode((value >> bits) & 0xff);
+    }
+  }
+  return out;
+}
+
 export interface AuthBottomSheetRef extends BottomSheetMethods {}
 
 /** 39-2 (multi-account): profile of a freshly-exchanged z.ai account. */
@@ -305,6 +374,13 @@ export const AuthBottomSheet = forwardRef<
             }
             const session = await res.json();
             if (session && session.token) {
+              // GUEST BOOT-SESSION REJECTION: the auth page's own guest mint is
+              // not a sign-in — keep the flow armed for the real login instead
+              // of "successfully" signing the guest in.
+              if (isGuestAuthSession(session)) {
+                debugLog('guest boot-session capture ignored (waiting for the real sign-in)');
+                return;
+              }
               debugLog('Got long-lived token! Length: ' + session.token.length);
               debugLog('User: ' + session.name + ' (' + session.email + ') role: ' + session.role);
 
@@ -331,7 +407,12 @@ export const AuthBottomSheet = forwardRef<
             }
           } catch (exchangeErr) {
             debugLog('Token exchange error: ' + (exchangeErr instanceof Error ? exchangeErr.message : String(exchangeErr)));
-            // Fallback: store the hash token (better than nothing)
+            // Fallback: store the hash token (better than nothing) — but NEVER
+            // a guest boot-session JWT (decoded payload email guest-…@guest.com).
+            if (looksLikeGuestJwt(hashToken)) {
+              debugLog('hash-token fallback rejected: guest boot-session JWT');
+              return;
+            }
             await SecureStore.setItemAsync('token', hashToken, {
               keychainAccessible: SecureStore.WHEN_UNLOCKED,
             });
@@ -388,6 +469,11 @@ export const AuthBottomSheet = forwardRef<
             }
             const session = await res.json();
             if (session && session.token) {
+              // GUEST BOOT-SESSION REJECTION (see isGuestAuthSession).
+              if (isGuestAuthSession(session)) {
+                debugLog('guest boot-session URL-token capture ignored');
+                return;
+              }
               debugLog('Got long-lived token! Length: ' + session.token.length);
               debugLog('User: ' + session.name + ' (' + session.email + ') role: ' + session.role);
 

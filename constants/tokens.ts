@@ -129,12 +129,23 @@ export const primitives = {
 } as const;
 
 /**
- * Alpha palettes — generateAlphaPalette() ported verbatim (same step list,
- * same hex-alpha suffix math). Example consumers:
+ * Alpha palettes — generateAlphaPalette() ported verbatim (same
+ * hex-alpha suffix math). Example consumers:
  * rgba(4,133,247,0.1) → alpha.accent[10] = '#0485F71A'.
+ *
+ * Step list: the Windows port kept the original 15 steps and merely
+ * DOCUMENTED the gaps (A8 latent bug — the SCRIM_35/SCRIM_55 constants
+ * in CaptchaModal/ChatInputBar indexed missing steps and got
+ * `undefined` → transparent modal backdrop / preview scrims). Mobile is
+ * the origin, so the steps are ADDED here (15 + 35 + 55). 15 is the
+ * canonical soft-fill step (the `…26` suffix convention — round(.15*255)
+ * = 0x26) and is indexed by chatAccent[15] (CaptchaModal, ConfigSheet)
+ * and workbenchAccent[15] (ChatInputBar agent chip), which were silently
+ * `undefined` before. Purely additive: every pre-existing step value is
+ * unchanged.
  */
 export function generateAlphaPalette(hex: string): Record<number, string> {
-  return [1, 2, 3, 4, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100].reduce(
+  return [1, 2, 3, 4, 5, 10, 15, 20, 30, 35, 40, 50, 55, 60, 70, 80, 90, 100].reduce(
     (acc, opacity) => {
       const alphaHex = Math.round((opacity / 100) * 255)
         .toString(16)
@@ -151,9 +162,12 @@ export const alpha = {
   gray: generateAlphaPalette(primitives.gray[900]),
   red: generateAlphaPalette(primitives.red[500]),
   accent: generateAlphaPalette(primitives.accent[500]),
-  /** Soft fills of the ratified brand accents (chat/workbench identities). */
+  /** Soft fills of the ratified brand accents (chat/workbench identities).
+   *  12-F16: workbenchAccent is re-anchored to the Modern themes'
+   *  focusBorder (#0078D4 — the dark/default scheme; light resolves to
+   *  #005FB8 via colors.light.workbenchAccent). No more #4099FF drift. */
   chatAccent: generateAlphaPalette('#0D9FFF'),
-  workbenchAccent: generateAlphaPalette('#4099FF'),
+  workbenchAccent: generateAlphaPalette('#0078D4'),
 };
 
 /* ══════════════════════════════════════════════════════════════════════
@@ -192,9 +206,12 @@ const light = {
   /* --- ratified brand extensions (documented deliberate identities, NOT
          HeroUI variables): chatAccent = the Amplify chat-surface identity
          (premium-pass ae97835, mirrors the web chat surface);
-         workbenchAccent = the z.ai R12 workbench accent-blue. --- */
+         workbenchAccent = the VS CODE workbench accent — 12-F16 pinned it
+         to the Modern themes' focusBorder/button.background (#005FB8 in
+         Light Modern; #0078D4 in Dark Modern). Matches explorer-theme.ts
+         focusAndSelectionOutline in both schemes. --- */
   chatAccent: '#0D9FFF',
-  workbenchAccent: '#4099FF',
+  workbenchAccent: '#005FB8',
 
   /* --- HeroUI theme.css derived soft tokens (15% alpha convention) --- */
   defaultSoft: '#EBEBEC26', // --color-default-soft
@@ -331,7 +348,12 @@ const dark = {
   surfaceSecondaryForeground: '#FCFCFC',
   surfaceTertiary: '#262728', // oklch(0.2721 0.0024 247.91)
   surfaceTertiaryForeground: '#FCFCFC',
-  overlay: '#18181B',
+  // ELEVATED: HeroUI dark --overlay (#18181B, oklch 21%) is nearly identical
+  // to --background (#060607) — dialogs/sheets/toasts merged with the page.
+  // #2E2E31 = HeroUI dark overlay mixed 12% toward snow — mirrors the
+  // global.css @variant dark { --overlay: #2e2e31 } override so JS-token
+  // inline surfaces match HeroUI overlay slots.
+  overlay: '#2E2E31',
   overlayForeground: '#FCFCFC',
   backdrop: '#00000033', // oklch(0% 0 0 / 20%)
   /** HeroUI --muted is a muted TEXT color (oklch 0.705). */
@@ -348,9 +370,10 @@ const dark = {
   focus: '#0485F7',
   link: '#FCFCFC',
 
-  /* --- ratified brand extensions (see light palette note) --- */
+  /* --- ratified brand extensions (see light palette note — 12-F16:
+         workbenchAccent = Default Dark Modern focusBorder) --- */
   chatAccent: '#0D9FFF',
-  workbenchAccent: '#4099FF',
+  workbenchAccent: '#0078D4',
 
   /* --- HeroUI theme.css derived soft tokens --- */
   defaultSoft: '#27272A26', // --color-default-soft
@@ -584,12 +607,42 @@ export const typography = {
  * 6. SHADOWS — HeroUI light shadows: --overlay-shadow peaks at
  *    rgba(0,0,0,0.06); dark mode uses no drop shadow (inset hairline).
  *    The RN geometry (radius 8 / elevation 3) is unchanged from the port.
+ *    boxShadow twin: RN ≥0.76 New Architecture (this app is RN 0.86 /
+ *    Fabric) supports the CSS-style `boxShadow` string natively, so the
+ *    same object now serves native AND web consumers — the legacy RN
+ *    shadow fields are kept verbatim for shape parity.
  * ══════════════════════════════════════════════════════════════════════ */
 
-export function dropdownShadowStyle(scheme: SchemeName) {
+export interface DropdownShadowStyle {
+  /** RN shadow fields — kept verbatim for shape parity (web consumers use `boxShadow`). */
+  shadowColor: string;
+  shadowOpacity: number;
+  shadowRadius: number;
+  shadowOffset: { width: number; height: number };
+  /** RN Android elevation — inert on the web, kept for parity. */
+  elevation: number;
+  /** Web twin: the same geometry/opaque color as a CSS box-shadow string. */
+  boxShadow: string;
+}
+
+export function dropdownShadowStyle(scheme: SchemeName): DropdownShadowStyle {
   return scheme === 'dark'
-    ? { shadowColor: '#000000', shadowOpacity: 0.3, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 3 }
-    : { shadowColor: '#000000', shadowOpacity: 0.06, shadowRadius: 8, shadowOffset: { width: 0, height: 2 }, elevation: 3 };
+    ? {
+        shadowColor: '#000000',
+        shadowOpacity: 0.3,
+        shadowRadius: 8,
+        shadowOffset: { width: 0, height: 2 },
+        elevation: 3,
+        boxShadow: '0 2px 8px rgba(0, 0, 0, 0.3)',
+      }
+    : {
+        shadowColor: '#000000',
+        shadowOpacity: 0.06,
+        shadowRadius: 8,
+        shadowOffset: { width: 0, height: 2 },
+        elevation: 3,
+        boxShadow: '0 2px 8px rgba(0, 0, 0, 0.06)',
+      };
 }
 
 /* ══════════════════════════════════════════════════════════════════════

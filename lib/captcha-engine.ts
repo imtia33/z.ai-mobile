@@ -136,6 +136,62 @@ let zaiFeVersion: string | null = null;
 export function getFeVersion(): string | null {
   return zaiFeVersion;
 }
+
+// ─── Native FE-version boot scrape (R2 §9.3) ─────────────────────────────
+//
+// The lazy engine WebView may still be DOWN when the first completions XHR
+// needs X-FE-Version (the version gate is validated BEFORE the signature,
+// R2 §9.2 — a stale constant yields in-stream 426). The engine page's
+// same-origin scrape (fe_version events) is the primary source, but it only
+// runs once a page exists; this boot scrape covers the gap NATIVELY: RN
+// fetch rides the OS network stack and is NOT CORS-restricted, so unlike a
+// plain browser the cross-origin root-HTML read succeeds even before any
+// WebView has booted (simpler than the Electron case, which needs
+// webSecurity off). One shared in-flight promise, idempotent, never throws.
+// Cost: one ~100-300 KB HTML fetch per app run, only while zaiFeVersion
+// is still null — both writers (this + the page's fe_version events)
+// converge on the same field, first writer wins, no conflict.
+
+let feScrapePromise: Promise<string | null> | null = null;
+
+/** Scrape X-FE-Version from the live chat.z.ai root HTML (native fetch).
+ *  Resolves the stored version; null when unavailable. Idempotent — a
+ *  successful scrape short-circuits future calls. */
+export function scrapeFeVersionFromRoot(): Promise<string | null> {
+  if (zaiFeVersion) return Promise.resolve(zaiFeVersion);
+  if (feScrapePromise) return feScrapePromise;
+  // RN analog of the web's SSR guard: Hermes always has fetch, but stay
+  // safe if this module ever evaluates in a fetch-less context.
+  if (typeof fetch !== 'function') return Promise.resolve(null);
+  feScrapePromise = (async () => {
+    let found: string | null = null;
+    try {
+      // credentials:'omit' — cookies are irrelevant to reading the markup,
+      // and RN/iOS would otherwise attach the OS cookie store (R2 §7.5).
+      const res = await fetch('https://chat.z.ai/', { credentials: 'omit' });
+      if (res.ok) {
+        const html = await res.text();
+        const m = html.match(/prod-fe-[0-9][0-9.]*/);
+        if (m) found = m[0];
+      }
+    } catch {
+      // Offline / network error — the engine WebView's fe_version events
+      // remain the authoritative source once a page exists.
+    }
+    feScrapePromise = null;
+    if (found && found !== zaiFeVersion) zaiFeVersion = found;
+    return zaiFeVersion;
+  })();
+  return feScrapePromise;
+}
+
+// Boot scrape: deferred so importing this module never blocks. RN evaluates
+// this module only inside the app runtime (no SSR/prerender to guard) and
+// the guard above covers fetch-less contexts.
+setTimeout(() => {
+  void scrapeFeVersionFromRoot();
+}, 0);
+
 /** True while the visible CaptchaModal owns token minting — the engine stands
  * down (no pre-warm, no background mints, instant nulls) so only ONE captcha
  * session runs at a time, exactly like the web (one BN() at a time). */

@@ -15,9 +15,10 @@
  *   4. Bottom action row (`justify-between pt-1`):
  *      LEFT  — attach (lucide:plus), model picker trigger, [ChatModeToggle
  *              (agent: bg-accent/15 + accent icon + accent/40 border; chat:
- *              bg-depth-3 + transparent border) BEFORE a chat exists | SYNC
- *              button once modeLocked (Round 45)], sliders (lucide:sliders-
- *              horizontal). EXACT left-cluster order preserved.
+ *              bg-depth-3 + transparent border) BEFORE a chat exists | RELOAD
+ *              button once modeLocked (Round 45 slot, Task 4-b)], sliders
+ *              (lucide:sliders-horizontal). EXACT left-cluster order
+ *              preserved.
  *      RIGHT — ContextBudgetIndicator (DESCOPED: token counting is
  *              provider-side on z.ai — see review note) + send button.
  *   5. SendButton.client.tsx logic ported 1:1: send (paper-plane glyph,
@@ -54,7 +55,7 @@ import {
 } from 'react-native';
 import Svg, { Defs, Rect, Stop, LinearGradient } from 'react-native-svg';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-import { AgentIcon } from '@/components/icons/amplify-icons';
+import { AgentIcon, SlidersIcon, ChatModeIcon } from '@/components/icons/amplify-icons';
 import { ModelPicker } from './ModelPicker';
 import { AttachSheet, type AttachSheetRef } from './AttachSheet';
 import { ConfigSheet, type ChatConfig, type ConfigSheetRef } from './ConfigSheet';
@@ -97,13 +98,17 @@ interface Props {
   /** Once a chat has started the mode is locked (user directive, same rule
    * as modelLocked): the toggle renders disabled until a new chat. */
   modeLocked?: boolean;
-  // manual sync (Round 45, user spec 2026-09-23) — REPLACES the mode toggle
-  // in the left cluster once modeLocked (a chat exists). Sync is an
-  // append-only delta fetch: new rows append, a progressed tail row swaps
-  // in place; the list/window/scroll are never reset.
-  onSync?: () => void;
-  /** True while a sync round-trip is in flight (button shows a spinner). */
-  syncing?: boolean;
+  // Chat RELOAD (Task 4-b, A6 F3 — Round 45 slot repurposed): REPLACES the
+  // mode toggle in the left cluster once modeLocked (a chat exists). A
+  // reload is a FULL re-fetch + RESET (handleReloadChat in the chat screen):
+  // fetchChat + fetchChatMessages + leaf-pick + parent-walk + RESET
+  // applyMessages + auto-attach to a running server-side turn. Deliberately
+  // NOT disabled while streaming — the whole point is to interrupt a
+  // stuck/hung local listener and reconnect (the handler detaches FIRST,
+  // then re-attaches to the server-side stream).
+  onReload?: () => void;
+  /** True while a reload round-trip is in flight (button shows a spinner). */
+  reloading?: boolean;
   // per-mode config (sliders sheet)
   config: ChatConfig;
   onConfigChange: (patch: Partial<ChatConfig>) => void;
@@ -158,8 +163,8 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
   isAgentMode = false,
   onToggleMode,
   modeLocked = false,
-  onSync,
-  syncing = false,
+  onReload,
+  reloading = false,
   config, onConfigChange,
   onAssetsPicked,
   attachments,
@@ -486,44 +491,38 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
               isAgentMode={isAgentMode}
             />
 
-            {/* [ChatModeToggle | SYNC] slot (Round 45, user spec 2026-09-23):
-             * BEFORE a chat exists this is the agent/chat mode toggle; once
-             * modeLocked (a chat exists) it becomes the manual SYNC button —
-             * the mode is locked anyway, the slot serves sync instead.
+            {/* [ChatModeToggle | RELOAD] slot (Round 45, user spec
+             * 2026-09-23; Task 4-b repurposed): BEFORE a chat exists this is
+             * the agent/chat mode toggle; once modeLocked (a chat exists) it
+             * becomes the RELOAD button — the mode is locked anyway, the
+             * slot serves reload instead.
              *
-             * USER DIRECTIVE (2026-09-23): the sync button is DISABLED the
-             * whole time the app is streaming — while a stream is live the
-             * app itself is syncing (tokens land in memory as they arrive),
-             * so there is nothing for a manual sync to fetch. Dimmed + inert
-             * (same lock visual language as the model lock), NO tap feedback
-             * — the disabled state IS the answer. Spinner while a sync
-             * round-trip is in flight. */}
+             * TASK 4-b (2026-09-30, Windows ChatInputBar.tsx:1447-1479): the
+             * previous append-only SYNC button was converted into a RELOAD
+             * button (mirrors the web's reload). UNLIKE sync, the reload
+             * button is NOT disabled while the app is streaming — the whole
+             * point is to interrupt a stuck/hung stream and reconnect to an
+             * ongoing server-side stream. The handler (handleReloadChat in
+             * the chat screen) detaches the local listener FIRST, then
+             * re-fetches + RESETs + auto-attaches. Spinner while a reload
+             * round-trip is in flight; the icon stays the sync/refresh glyph
+             * (appropriate for "reload"). */}
             {modeLocked ? (
               <Pressable
-                onPress={onSync}
-                disabled={!onSync || syncing || isStreaming}
+                onPress={onReload}
+                disabled={!onReload || reloading}
                 hitSlop={3}
                 accessibilityRole="button"
-                accessibilityLabel={
-                  isStreaming
-                    ? 'Sync unavailable — the app is streaming live content'
-                    : syncing
-                      ? 'Syncing chat for new messages'
-                      : 'Sync chat for new messages'
-                }
-                accessibilityState={{ disabled: !onSync || syncing || isStreaming }}
+                accessibilityLabel={reloading ? 'Reloading chat…' : 'Reload chat'}
+                accessibilityState={{ disabled: !onReload || reloading }}
                 style={({ pressed }) => [
                   iconBtn(),
                   {
                     backgroundColor: pressed ? `${c.foreground}22` : btnBg,
-                    // Dim ONLY for the streaming-disabled state — an
-                    // in-flight sync keeps full-opacity so its spinner
-                    // stays the visual focus.
-                    opacity: isStreaming && !syncing ? 0.45 : 1,
                   },
                 ]}
               >
-                {syncing ? (
+                {reloading ? (
                   <ActivityIndicator size="small" color={accentColor} />
                 ) : (
                   <Icon name="sync" size={18} color={mutedColor} />
@@ -561,11 +560,12 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
               >
                 {/* THE agent icon (fluent:agents-16-filled) — the SAME glyph
                     the chat's subagent badges use (user directive: one agent
-                    identity across chat, composer and sidebar). */}
+                    identity across chat, composer and sidebar). Chat state:
+                    the docs-site chat-mode glyph (pairs with AgentIcon). */}
                 {isAgentMode ? (
                   <AgentIcon size={18} color={accentColor} />
                 ) : (
-                  <Icon name="chat-processing-outline" size={18} color={mutedColor} />
+                  <ChatModeIcon size={18} color={mutedColor} />
                 )}
               </Pressable>
             )}
@@ -589,7 +589,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
                 { backgroundColor: pressed ? `${c.foreground}22` : btnBg },
               ]}
             >
-              <Icon name="tune-vertical" size={18} color={mutedColor} />
+              <SlidersIcon size={18} color={mutedColor} />
             </Pressable>
           </View>
 

@@ -57,7 +57,7 @@ import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/histo
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
 import { notifyListScroll } from '@/lib/viewport-signal';
-import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, fetchChatSubagents, fetchRunningTasks, stopTask, normalizeServerMessage, fetchServerCompletionProtocol, getCachedCompletionProtocol, type LimitKind, type CompletionProtocol } from '@/lib/chat-api';
+import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, fetchChatSubagents, fetchRunningTasks, stopTask, normalizeServerMessage, fetchServerCompletionProtocol, getCachedCompletionProtocol, deleteChat, isMessageOngoingRejection, type LimitKind, type CompletionProtocol } from '@/lib/chat-api';
 import {
   createBlockAccumulator,
   decorateWithSubagentRecords,
@@ -97,6 +97,16 @@ import { buildSceneExtra } from '@/lib/scene-cfg';
 // (workspace-api.ts) but only the workbench IDE ever called it.
 import { upWorkspace, WORKSPACE_SCENES } from '@/components/workbench/workspace-api';
 import { showWorkspaceLimitModal } from '@/components/workbench/limit-modal';
+// I1b wiring contracts (landed by other agents — consume, do not re-implement):
+// · notifyRunFinished — the Task-38 run-finished OS notification (fires ONLY
+//   on completed settles; self-gates on AppState focus + permissions).
+// · markFirstAnswerSeen — the workspace store's first-answer signal (I19's
+//   ready gate reads it; idempotent per chat).
+// · StreamLoader — the in-flow dot-grid stream loader (Windows Loader.tsx,
+//   WAVE16) mounted as the inverted list's ListHeaderComponent.
+import { notifyRunFinished } from '@/lib/notifications';
+import { markFirstAnswerSeen } from '@/components/workbench/workspace-store';
+import StreamLoader from '@/components/chat/StreamLoader';
 
 // Task 31 (incremental chat loading) → Round 43 (inverted demand render):
 // the full server history lands in `messages`, but the FlatList is INVERTED
@@ -251,9 +261,10 @@ const MAX_ATTACH_RETRIES = 12;
 const STREAM_FIRST_BYTE_TIMEOUT_MS = 120_000;
 const STREAM_IDLE_TIMEOUT_MS = 75_000;
 /** Busy auto-retry (user spec): "after getting one model busy, it will wait
- *  for 7 seconds and resend the message again and again. But if it hits the
- *  1 hour wait error then the retry mechanism should stop." */
-const BUSY_RETRY_DELAY_MS = 7_000;
+ *  for 10 seconds and resend the message again and again. But if it hits the
+ *  1 hour wait error then the retry mechanism should stop." (WAVE 47: the
+ *  intended backoff was 10 s — the shipped 7 s was a transcription slip.) */
+const BUSY_RETRY_DELAY_MS = 10_000;
 /**
  * Maximum consecutive busy auto-retries before the mechanism pauses (user
  * spec): after this many attempts the hook stops resending, rolls the turn
@@ -264,6 +275,19 @@ const BUSY_RETRY_DELAY_MS = 7_000;
  * failures for one logical attempt, not a session-wide total.
  */
 const MAX_BUSY_RETRIES = 20;
+/**
+ * [WAVE47] NEW-CHAT fresh-start budget (user spec, web-manual parity): the
+ * platform tolerates THREE rapid chat-start attempts; the 4th draws the
+ * account-level block (a "~1 hour" error that actually clears in ~5 min).
+ * The ORIGINAL send is attempt 1; busyRetryAttemptRef counts RETRIES, so
+ * retries 1-2 are sends 2-3 (automatic — each on a FRESH chat, the dead id
+ * never reused), retry 3 is send 4 — gated on the risky-4th confirm — and
+ * retry 4+ never runs (terminal rollback, no Alert: the new-chat episode's
+ * cap is the account block, not the bot flag). EXISTING chats keep the
+ * MAX_BUSY_RETRIES + Alert path (the chat record exists server-side;
+ * same-id resends are safe there).
+ */
+const NEW_CHAT_BUSY_RETRY_CAP = 3;
 
 /**
  * Classify a send failure for the busy auto-retry.
@@ -289,6 +313,70 @@ function classifyBusyRetry(kind: LimitKind | null, code: string, message: string
   if (kind === 'concurrency' || kind === 'rate') return 'busy'; // MODEL_CONCURRENCY_LIMIT ("Model is busy"), USER/SYSTEM/LONG_TERM concurrency, HTTP 429
   if (/model[^.]{0,30}busy|busy[^.]{0,20}(?:model|capacity)|at (?:full )?capacity|服务器繁忙|模型繁忙/i.test(text)) return 'busy';
   return null;
+}
+
+/**
+ * RESEND PRE-FLIGHT (2026-09-26 — "the double send must NEVER happen, even
+ * via bug") — the server-truth gate EVERY re-send of a turn must clear
+ * before its completions request may ride the wire. One /api/tasks/running
+ * read answers one of:
+ *   'clear'   — no running task in the chat: the resend is safe (the
+ *               busy/captcha rejection proved the turn never started).
+ *   'self'    — the RUNNING task is THIS turn (task_id == assistantId,
+ *               R5 §16): the "rejection" was a lie / race — the turn
+ *               ALREADY started server-side. NEVER re-send the same ids:
+ *               re-mount the bubble and LISTEN via /api/chat/continue.
+ *               This is exactly the user's "even though chat started and
+ *               unable to detect it, it resends again" poison, killed.
+ *   'other'   — a DIFFERENT task runs in this chat (previous turn still
+ *               going / another device's send): a resend would hit the
+ *               per-chat generation lock (or worse, race it). Stand down:
+ *               roll the turn back and listen to the ongoing one.
+ *   'unknown' — the probe failed (network/timeout): truth unknown.
+ *               Callers decide per their own no-start invariant (the busy
+ *               path re-schedules — never blind-resends; the captcha path
+ *               may proceed — see handleCaptchaSolved). A guest 403 is a
+ *               definitive 'clear' (fetchRunningTasks returns []), NOT
+ *               unknown — only network/timeout is.
+ * (Windows use-chat-stream.ts:896-913, verbatim.)
+ */
+async function resendPreFlight(chatId: string, assistantId: string): Promise<'clear' | 'self' | 'other' | 'unknown'> {
+  try {
+    const tasks = await fetchRunningTasks();
+    if (tasks === null) return 'unknown';
+    let self = false;
+    let other = false;
+    for (const t of tasks) {
+      if (t.chat_id !== chatId) continue;
+      if (t.task_id === assistantId) self = true;
+      else other = true;
+    }
+    if (self) return 'self';
+    if (other) return 'other';
+    return 'clear';
+  } catch {
+    return 'unknown';
+  }
+}
+
+/**
+ * [WAVE47] THE RISKY 4TH — promise-wrapped RN Alert (Windows surfaces the
+ * same contract via its RiskyRetryDialog singleton; RN's native Alert.alert
+ * is the mobile equivalent — A2/A3 port plan). Resolves false when the user
+ * declines: the episode ends with the message restored to the composer.
+ */
+function confirmRiskyRetry(): Promise<boolean> {
+  return new Promise(resolve => {
+    Alert.alert(
+      'Start a 4th chat?',
+      'The platform may block new chats for about an hour after repeated rapid starts. Continue?',
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Continue', onPress: () => resolve(true) },
+      ],
+      { cancelable: false },
+    );
+  });
 }
 
 // ─── Language lock — REMOVED (2026-09-24, agent-chat bricking root cause) ──
@@ -353,10 +441,13 @@ export default function ChatScreen() {
   const [isStreaming, setIsStreamingState] = useState(false);
   // Workspace gate (user report: "load the workspace after there is at least a
   // character of response from the AI"): the "</>" workspace button may only
-  // appear once the AI has streamed its first byte for THIS chat. Seeded true
-  // when opening an existing chat that already carries an assistant answer;
-  // flipped live by the first `phase: 'answer'` delta in either stream path.
-  // Reset to false on new chat / chat switch / identity change.
+  // appear once the AI has streamed its first byte for THIS chat. WAVE49
+  // shape-blind semantics (A3 F4): ANY first stream-life shape flips it live
+  // (thinking delta, tool-first block event, status/source/subagent record —
+  // not only phase:'answer' bytes); the existing-chat open seed is
+  // UNCONDITIONAL (the Windows peaking fix — a successful fetch proves the
+  // record exists). The flip also marks the workspace store's first-answer
+  // signal (I19) at BOTH sites. Reset to false on new chat / identity change.
   const [chatHasAnswered, setChatHasAnswered] = useState(false);
   const chatHasAnsweredRef = useRef(false);
   /**
@@ -496,13 +587,19 @@ export default function ChatScreen() {
   }, []);
   useEffect(() => () => clearQuietCloseTimer(), [clearQuietCloseTimer]);
   // ── Busy auto-retry (user spec) ──────────────────────────────────────────
-  // A model-busy rejection resends the SAME turn 7 s later, again and again,
+  // A model-busy rejection resends the SAME turn 10 s later, again and again,
   // until the model frees up or a 1-hour-wait failure stops the mechanism.
   // The pending retry holds the turn "ongoing" (isStreaming stays true, the
   // user bubble stays mounted) so the 100%-detection invariant holds: sends
   // into a retrying chat are guard-blocked, and the stop button cancels.
   const busyRetryRef = useRef<{ timer: ReturnType<typeof setTimeout>; chatId: string; assistantId: string } | null>(null);
   const busyRetryAttemptRef = useRef(0);
+  // TDZ-safe indirection: scheduleBusyRetry's 'unknown' pre-flight branch
+  // re-schedules ITSELF (the probe-unavailable retry) — a direct self-
+  // reference trips the React Compiler rule, so the re-schedule goes through
+  // this ref (published below the definition, like parkTurnForCaptchaRef /
+  // runStreamRef — the file's established pattern for the same cycle).
+  const scheduleBusyRetryRef = useRef<((spec: TurnSpec, serverMessage: string) => void) | null>(null);
   // TDZ-safe indirection: scheduleBusyRetry is declared BEFORE parkTurn-
   // ForCaptcha / runStream in the component body (same problem the captcha
   // machinery solves with retryParkedTurnRef) — both are published below
@@ -524,6 +621,16 @@ export default function ChatScreen() {
     busyRetryAttemptRef.current = 0;
   }, []);
   useEffect(() => () => clearBusyRetry(), [clearBusyRetry]);
+  /** A genuinely-live send/attach transport (or a pending quiet-close
+   *  re-attach). An ABORTED leftover controller is NOT live (the terminal
+   *  limit path and handleStop abort without nulling the ref — the next
+   *  send/attach overwrites it). Used by the in-flight hard lock so a
+   *  second concurrent send can never be installed "via bug".
+   *  (Windows use-chat-stream.ts:915-923.) */
+  const hasLiveSendTransport = useCallback((): boolean => {
+    const c = abortControllerRef.current;
+    return (c !== null && !c.signal.aborted) || quietCloseTimerRef.current !== null;
+  }, []);
   const listRef = useRef<FlatList>(null);
   // Task 30-a (thought-expand scroll jump): the old onContentSizeChange
   // called scrollToEnd UNCONDITIONALLY, so expanding a collapsible block
@@ -782,13 +889,21 @@ export default function ChatScreen() {
    * continuation (react-hooks/set-state-in-effect — never synchronously in
    * the mount effect body). NOTE: no direct modelRef.current write here —
    * the existing selectedModel→modelRef sync effect owns that (a direct
-   * write in a hook-arg callback trips react-hooks/immutability). */
+   * write in a hook-arg callback trips react-hooks/immutability).
+   *
+   * RACE GUARD (A7 F1, Windows ModelPicker.tsx:270-285): the storage read is
+   * async — a preference resolving AFTER a history chat opened must not
+   * clobber that chat's model (wrong id shown AND used if the user sends
+   * fast). Re-check lock state AT RESOLVE TIME: once chatStartedRef says a
+   * chat owns the screen, the chat's own model always wins; an identical id
+   * is a no-op restore (skips the redundant setState pair). */
   const applyModelPreference = useCallback((mode: 'chat' | 'agent') => {
     void loadPreferredModel(mode).then((pref) => {
-      if (pref && pref.id) {
-        setSelectedModel(pref.id);
-        setSelectedModelName(pref.name);
-      }
+      if (!pref || !pref.id) return;
+      if (chatStartedRef.current) return; // the chat's own model always wins
+      if (modelRef.current === pref.id) return; // no-op restore
+      setSelectedModel(pref.id);
+      setSelectedModelName(pref.name);
     });
   }, []);
   useEffect(() => { applyModelPreference('chat'); }, [applyModelPreference]);
@@ -1079,6 +1194,11 @@ export default function ChatScreen() {
    *  call site goes through it. */
   const attachLiveStreamRef = useRef<((attachId: string, opts?: { autoRetry?: boolean }) => Promise<void>) | null>(null);
   const attachLiveStream = useCallback(async (attachId: string, opts?: { autoRetry?: boolean }) => {
+    // The chat this listener serves — captured at attach time so a DETACHED
+    // (switched-away) attach stream still reports the RIGHT chat on its
+    // terminal settle (the run-finished notification's deep-link target
+    // below; chatIdRef would by then point at the NEW chat).
+    const attachChatId = chatIdRef.current;
     attachTriedRef.current.add(attachId);
     activeAttachIdRef.current = attachId; // detachStream re-arms on switch-away
     if (!opts?.autoRetry) attachRetryCountRef.current = 0; // manual attach resets the loop
@@ -1098,6 +1218,18 @@ export default function ChatScreen() {
     let replayThinkingStarted = false;
     let answerBuf = '';
     let thinkingBuf = '';
+
+    /** WAVE49 shape-blind workspace gate (attach path — A3 F4): the same
+     * flip runStream folds into ensureAssistantBubble. ANY first stream-life
+     * shape (answer/thinking delta, block/subagent event) reveals the `</>`
+     * button and marks the workspace store's first-answer signal (I19) for
+     * the chat this listener serves. Idempotent via the ref. */
+    const markAnswerSeen = () => {
+      if (chatHasAnsweredRef.current) return;
+      chatHasAnsweredRef.current = true;
+      setChatHasAnswered(true);
+      if (attachChatId) markFirstAnswerSeen(attachChatId);
+    };
 
     const syncBlocks = () => {
       const acc = blockAccumulatorRef.current;
@@ -1186,18 +1318,18 @@ export default function ChatScreen() {
         onActivity: resetStreamWatchdog,
         onToken: (delta, phase) => {
           if (blocksModeRef.current && blockAccumulatorRef.current) {
+            // WAVE49: block-shape deltas are stream life too.
+            markAnswerSeen();
             blockAccumulatorRef.current.push({ phase, delta_content: delta } as never);
             syncBlocks();
             return;
           }
           if (phase === 'answer') {
-            if (!chatHasAnsweredRef.current) {
-              chatHasAnsweredRef.current = true;
-              setChatHasAnswered(true);
-            }
+            markAnswerSeen(); // WAVE49 (was the ONLY flip site pre-w49)
             answerBuf = replayAnswerStarted ? answerBuf + delta : delta;
             replayAnswerStarted = true;
           } else if (phase === 'thinking') {
+            markAnswerSeen(); // WAVE49 — thinking counts as "response arrived"
             thinkingBuf = replayThinkingStarted ? thinkingBuf + delta : delta;
             replayThinkingStarted = true;
           } else {
@@ -1217,6 +1349,11 @@ export default function ChatScreen() {
             Array.isArray(data?.content_blocks) || p === 'tool_call' || p === 'tool_response';
           const isSubagentScope = data?.scope === 'subagent';
           if (!isBlockEvent && !isSubagentScope) return;
+          // WAVE49 — TOOL-FIRST AGENT RESPONSES: a block/subagent event is a
+          // first-answer signal of block shape (the NORMAL agent opening —
+          // the pre-w49 gate left the `</>` button hidden for the entire
+          // first response while the tools it exists to monitor ran unseen).
+          markAnswerSeen();
           if (!blockAccumulatorRef.current) blockAccumulatorRef.current = createBlockAccumulator();
           if (!blocksModeRef.current) {
             blocksModeRef.current = true;
@@ -1282,6 +1419,15 @@ export default function ChatScreen() {
               abortControllerRef.current = null;
               setIsStreaming(false);
             }
+            // RUN-FINISHED NOTIFICATION (Task-38 contract, Windows
+            // ChatScreen.tsx:1341-1353): the server marked its own record
+            // done — a REAL completion. Fire ONLY here on the attach path:
+            // the retry loop's wedged-task recovery settles done WITHOUT
+            // completing and must never ping. The attachChatId capture keeps
+            // the deep-link target correct even for a detached listener.
+            if (attachChatId) {
+              void notifyRunFinished({ chatId: attachChatId, completed: true });
+            }
             // V1-only completeness (worklog R8 gap): a re-attached turn that
             // completes on a LEGACY (completion_version "1") chat still needs
             // the client full-replace — the v1 record is client-owned. v2
@@ -1304,6 +1450,25 @@ export default function ChatScreen() {
           }
           if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
           if (abortControllerRef.current === controller) abortControllerRef.current = null;
+          scheduleAttachRetry();
+        },
+        // "Message ongoing" rejection on the ATTACH path (handleSSEEvent's
+        // shared error routing delivers ongoing-class in-stream text here;
+        // streamChatContinue's transport-level fail() stays plain onError —
+        // Windows keeps it plain too). The listened-to turn is alive
+        // server-side — never let it fall into onError's dead-turn settle:
+        // release this listener's wire and re-listen on the established
+        // quiet-close backoff loop (its exhaustion probes server truth
+        // before settling anything).
+        onMessageOngoing: (code, message) => {
+          console.warn('[chat] attach hit message-ongoing rejection:', code, message);
+          disarmStreamWatchdog();
+          if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
+          if (abortControllerRef.current === controller) abortControllerRef.current = null;
+          // Abort LAST (the send path's ordering): settle()s the transport
+          // synchronously — the trailing onDone sees an aborted controller
+          // and owns nothing, so exactly one retry timer (ours) is armed.
+          controller.abort();
           scheduleAttachRetry();
         },
         onError: (err) => {
@@ -1843,20 +2008,19 @@ export default function ChatScreen() {
       // Explicit transfer of the initial budget — queued AFTER the writer's
       // functional update, so it wins over rule 2's cap, as intended.
       setWindowCount(Math.min(list.length, INITIAL_TAIL));
-      // Workspace gate seed (user report: "load the workspace after there is
-      // at least a character of response from the AI"): an existing chat that
-      // already carries an assistant answer may show its workspace button
-      // immediately — the answer is already in history. A chat with no
-      // assistant content yet keeps the button hidden until the live stream
-      // flips it on the first answer byte.
-      const hasAssistantAnswer = list.some(
-        (m) =>
-          m.role === 'assistant' &&
-          (((m.content ?? '').trim().length > 0) ||
-            (m.content_blocks?.length ?? 0) > 0),
-      );
-      chatHasAnsweredRef.current = hasAssistantAnswer;
-      setChatHasAnswered(hasAssistantAnswer);
+      // Workspace gate seed — [PEAKING-MODE FIX (2026-10-02, Windows w49 —
+      // ChatScreen.tsx:2078-2093)]: UNCONDITIONAL. Reaching this line PROVES
+      // the record exists server-side (the fetch succeeded), so the gate
+      // opens for it regardless of whether the fetched rows carry a visible
+      // assistant answer. The old answer-presence condition left tool-only /
+      // aborted / empty older chats with a gate that never opened (the stuck
+      // "peaking" split) — and the workbench store's first-answer signal
+      // (I19) seeds here too, so an old chat's workbench is never blocked
+      // mid-session by a signal pointing at another chat. Brand-new chats
+      // keep the live-stream flip below (ensureAssistantBubble).
+      chatHasAnsweredRef.current = true;
+      setChatHasAnswered(true);
+      markFirstAnswerSeen(chat.id);
       // Round 40: the swapped history mounts BEHIND the spinner — the mask
       // lifts when every TRANSFERRED row has mounted (or the content fills
       // the viewport / safety timeout). Tail-sized, so it lifts fast.
@@ -1926,9 +2090,207 @@ export default function ChatScreen() {
     }
   }, [isStreaming, detachStream, applyMessages, ensureModelCatalog, attachLiveStream, armListReveal, probeRunningTasks, setPagedToTopSync, persistBeforeClear]);
 
+  // ── Chat RELOAD (Task 4-b, A6 F3 — full re-fetch + RESET like the web's
+  // reload) ──────────────────────────────────────────────────────────────────
+  // The composer's left-cluster button used to be an APPEND-ONLY sync
+  // (handleSyncChat below — kept for any future caller, currently unmounted
+  // from the UI). Task 4-b converts it into a RELOAD button that works like
+  // the web's reload: fetchChat + fetchChatMessages + leaf-pick +
+  // parent-walk + RESET applyMessages + setWindowCount + armListReveal +
+  // auto-attach if lastAssistant.done===false + probeRunningTasks
+  // ({reattach:true}).
+  //
+  // KEY DIFFERENCE from the old sync button: reload is NOT blocked while a
+  // stream is live — the whole point is to interrupt a stuck/hung stream and
+  // reconnect (a wedged listener has NO other recovery path on mobile while
+  // a server-side stream runs). So the FIRST step when a stream IS live is
+  // to DETACH the local listener + AbortController + attach-tried
+  // (detachStream). The server-side task keeps running; the auto-attach
+  // below re-links it.
+  //
+  // Mirrors handleOpenChat's fetch + leaf-pick + parent-walk + RESET swap,
+  // but for the SAME chat (no chat switch): chatId/session/title/model are
+  // NOT touched (they are already correct for this chat).
+  const [reloading, setReloading] = useState(false);
+  const reloadingRef = useRef(false);
+  const handleReloadChat = useCallback(async () => {
+    const id = chatIdRef.current;
+    if (!id || reloadingRef.current) return; // no chat yet / already reloading
+    if (chatLoadingRef.current) return; // an open owns the screen right now
+    reloadingRef.current = true;
+    setReloading(true);
+    // DETACH FIRST (the KEY difference from sync): if a stream is live, the
+    // reload interrupts the local listener — abort the controller, clear the
+    // attach-tried marker on the active turn, settle isStreaming. The
+    // server-side task keeps running; the auto-attach below re-links it.
+    if (isStreamingRef.current || hasLiveSendTransport()) {
+      detachStream();
+    }
+    // Interleave guards: an open that starts (or completes a chat swap) while
+    // this reload's round-trips are in flight owns the screen. (NOT include
+    // isStreaming here — we just detached, and a successful auto-attach at
+    // the tail would self-trip isStreaming AFTER our work is done.)
+    const seq = openSeqRef.current;
+    const stale = () =>
+      seq !== openSeqRef.current ||
+      chatIdRef.current !== id ||
+      chatLoadingRef.current;
+    try {
+      const chat = await fetchChat(id);
+      if (stale()) return;
+      // V2 protocol resolution: same rule as open — the chat record's own
+      // completion_version wins, else the cached global value. A reload may
+      // land after a server-side flag flip; the attach path below reads the
+      // ref for its v1-only persist decision.
+      const recordProtocol =
+        chat.completion_version === '1' || chat.completion_version === '2'
+          ? chat.completion_version
+          : getCachedCompletionProtocol();
+      completionVersionRef.current = recordProtocol;
+      const cd = chat.chat;
+      const map: Record<string, Message> = { ...(cd.history?.messages ?? {}) };
+      // Batch-fetch the real content for v2 chats (v1 inline chats answer
+      // data:{} — harmless; empty keys skip the call). Failure degrades to
+      // stubs/inline (non-fatal). Mirrors handleOpenChat.
+      const stubIds = Object.keys(map);
+      if (stubIds.length > 0) {
+        try {
+          const data = await fetchChatMessages(id, stubIds);
+          if (stale()) return;
+          Object.assign(map, data);
+        } catch (e) {
+          console.warn('[chat] reload messages batch failed (continuing with stubs/inline):', e);
+        }
+      }
+      // Normalize server records.
+      for (const k of Object.keys(map)) map[k] = normalizeServerMessage(map[k]);
+      let list: Message[] = [];
+      // Leaf pick — web `_ne` PARITY (mirror handleOpenChat): max-timestamp
+      // message wins, ties prefer the assistant turn; the record's currentId
+      // is only a FALLBACK.
+      let tsLeafId: string | null = null;
+      let tsLeafTs = 0;
+      let tsLeafRole = '';
+      for (const [mid, m] of Object.entries(map)) {
+        const t = typeof m.timestamp === 'number' ? m.timestamp : 0;
+        if (t > tsLeafTs || (t > 0 && t === tsLeafTs && m.role === 'assistant' && tsLeafRole !== 'assistant')) {
+          tsLeafTs = t;
+          tsLeafId = mid;
+          tsLeafRole = m.role;
+        }
+      }
+      let cur: string | null =
+        (tsLeafId && map[tsLeafId] ? tsLeafId : null) ??
+        cd.history?.currentId ??
+        cd.currentId ??
+        cd.messages?.[cd.messages.length - 1]?.id ??
+        null;
+      if ((!cur || !map[cur]) && Object.keys(map).length > 0) {
+        const idSet = new Set(Object.keys(map));
+        const referenced = new Set(
+          Object.values(map)
+            .map(m => m.parentId)
+            .filter((p): p is string => typeof p === 'string' && idSet.has(p)),
+        );
+        const leaves = Object.keys(map).filter(mid => !referenced.has(mid));
+        if (!cur || !map[cur]) {
+          cur = (tsLeafId && leaves.includes(tsLeafId) ? tsLeafId : null) ?? leaves.at(-1) ?? cur;
+        }
+      }
+      if (cur && map[cur]) {
+        // Parent walk leaf(newest) → root(oldest); push + reverse = O(n).
+        const chain: Message[] = [];
+        while (cur && map[cur]) {
+          chain.push(map[cur]);
+          cur = map[cur].parentId;
+        }
+        chain.reverse();
+        list = chain;
+      } else {
+        list = (cd.messages ?? [])
+          .map(normalizeServerMessage)
+          .sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
+      }
+      // Ensure childrenIds chain links are bidirectional.
+      list = list.map((m, i) => ({
+        ...m,
+        childrenIds: m.childrenIds?.length ? m.childrenIds : (i < list.length - 1 ? [list[i + 1].id] : []),
+      }));
+      // Sub-agent history rehydration (mirror handleOpenChat).
+      if (chat.type === 'general_agent' || chat.type === 'intern') {
+        try {
+          const subRecords = await fetchChatSubagents(chat.id);
+          if (stale()) return;
+          decorateWithSubagentRecords(list, subRecords);
+        } catch (e) {
+          console.warn('[chat] reload subagents index fetch failed (non-fatal):', e);
+        }
+      }
+      // THE RESET SWAP — the WHOLE fetched conversation lands in the STORE;
+      // the PROVIDER gets a budget of only the newest INITIAL_TAIL rows.
+      setPagedToTopSync(false); // the reset re-parks at the tail (open rule)
+      applyMessages(() => list);
+      // Explicit transfer of the initial budget — queued AFTER the writer's
+      // functional update, so it wins, as intended.
+      setWindowCount(Math.min(list.length, INITIAL_TAIL));
+      // Workspace gate seed — [PEAKING-MODE FIX]: unconditional, same
+      // rationale as handleOpenChat (a successfully reloaded chat record
+      // PROVES the chat exists server-side) + the store's first-answer
+      // signal (idempotent per chat).
+      chatHasAnsweredRef.current = true;
+      setChatHasAnswered(true);
+      markFirstAnswerSeen(chat.id);
+      // The swapped history mounts BEHIND the spinner — the mask lifts when
+      // every TRANSFERRED row has mounted (or the safety timer).
+      armListReveal(Math.min(list.length, INITIAL_TAIL));
+      // A reload always wants the newest end.
+      if (list.length > 0) {
+        followBottomRef.current = true;
+      }
+      // Paging cooldown for the freshly swapped window.
+      topLoadReadyAtRef.current = Date.now() + PAGE_GATE_MS;
+      // Auto-attach: an unfinished last assistant record (done:false) means a
+      // live stream may exist — FORCE a reconnect (reload's whole point: it
+      // just detached the previous listener; clear attachTried so the attach
+      // call is not short-circuited, then attach). Stopped turns are NEVER
+      // resurrected. Mirrors handleOpenChat's auto-attach + handleSyncChat's
+      // FORCED-attach pattern.
+      const lastAssistant = [...list].reverse().find(m => m.role === 'assistant');
+      let autoAttached = false;
+      if (
+        lastAssistant &&
+        lastAssistant.done === false &&
+        !lastAssistant.error &&
+        !stoppedTurnIdsRef.current.has(lastAssistant.id)
+      ) {
+        attachTriedRef.current.delete(lastAssistant.id);
+        void attachLiveStream(lastAssistant.id);
+        autoAttached = true;
+      }
+      // Server-truth probe on reload (mirror handleOpenChat).
+      void probeRunningTasks({ reattach: true });
+      // Feedback toasts.
+      if (autoAttached) {
+        showToast({
+          variant: 'accent',
+          label: 'Chat reloaded',
+          description: 'Connected to the ongoing stream.',
+        });
+      } else {
+        showToast({ variant: 'success', label: 'Chat reloaded' });
+      }
+    } catch (e) {
+      console.warn('[chat] reload chat failed:', e);
+      showErrorToast(e, 'Could not reload chat');
+    } finally {
+      reloadingRef.current = false;
+      setReloading(false);
+    }
+  }, [applyMessages, armListReveal, attachLiveStream, probeRunningTasks, detachStream, hasLiveSendTransport, setPagedToTopSync]);
+
   // ── Manual SYNC (Round 45, user spec 2026-09-23) ─────────────────────────
-  // When a chat exists the composer's agent/chat toggle is REPLACED by a
-  // sync button (ChatInputBar). Sync is NOT a reload: it never clears the
+  // When a chat exists the composer's agent/chat toggle used to be REPLACED
+  // by a sync button (ChatInputBar). Sync is NOT a reload: it never clears the
   // list, never resets the window/budget, never arms the reveal mask and
   // never touches the scroll position. It renders ONLY the "New" content
   // that is not already in app memory — the already-rendered rows are never
@@ -1951,6 +2313,11 @@ export default function ChatScreen() {
   //   5. If the (new) last assistant is an unfinished turn (done:false),
   //      attach to the live server stream — the same guard set as open's
   //      auto-attach — and run the server-truth running-task probe.
+  //
+  // NOTE (Task 4-b / A6 F3): this function is currently NOT wired to any UI —
+  // the composer's left-cluster button was converted into a RELOAD button
+  // (handleReloadChat above). Kept here as a documented append-only sync
+  // helper in case a future caller wants a non-resetting delta fetch.
   const [syncing, setSyncing] = useState(false);
   const syncingRef = useRef(false);
   const handleSyncChat = useCallback(async () => {
@@ -2278,6 +2645,17 @@ export default function ChatScreen() {
       // the live refs.
       const activeChatId = capture?.chatId ?? chatIdRef.current;
       if (!activeChatId) return;
+      // STILL-ON-CHAT GUARD (A3 F6 — Windows ChatScreen.tsx:1335-1336, the
+      // v1 wrong-chat persist window): a spec-carrying settle that resolves
+      // AFTER the user switched chats must NOT write — messagesRef now holds
+      // the NEW chat's rows and this full-replace would persist them into the
+      // OLD chat's record. The switch-away already persisted its captured
+      // snapshot via persistBeforeClear; skip here instead. Bare calls (no
+      // capture) are same-chat paths by construction and keep the live refs.
+      if (capture?.chatId && chatIdRef.current !== capture.chatId) {
+        console.log('[chat] persistTurn skipped: user left the chat before the turn settled');
+        return;
+      }
       const msgs = messagesRef.current;
       if (msgs.length === 0) return;
 
@@ -2423,6 +2801,18 @@ export default function ChatScreen() {
      * the web sends `background_tasks` on turn 1 only (wire gate
      * `Os.length==1 || (2 && system+user)`); later turns never carry it. */
     isFirstTurn: boolean;
+    /** [WAVE47] true when THIS send created the chat (captured in handleSend
+     *  before the createChat branch). A busy-class failure of a chat-creating
+     *  turn means the chat NEVER landed server-side, so its retries start
+     *  FRESH chats (scheduleBusyRetry's new-chat path) and a terminal
+     *  rollback unbinds the dead id (rollbackFailedTurn). */
+    createdChat?: boolean;
+    /** [WAVE47] true when the spec was parked by the BUSY retry path (the
+     *  mint failed mid-retry): the parked retry must recreate the chat too —
+     *  nothing reached the server since the busy rejection. An IN-STREAM
+     *  captcha park keeps the same id (the server accepted it before
+     *  challenging). */
+    parkedFromBusy?: boolean;
   }
 
   /**
@@ -2488,7 +2878,7 @@ export default function ChatScreen() {
    * persistTurn is NOT called for the removed turn — the post-abort settle
    * path persists the rolled-back (previous) message list, which is correct.
    */
-  const rollbackFailedTurn = useCallback((spec: TurnSpec, kind: LimitKind, serverMessage: string) => {
+  const rollbackFailedTurn = useCallback((spec: TurnSpec, kind: LimitKind | 'ongoing', serverMessage: string) => {
     applyMessages(prev =>
       prev
         .filter(m => m.id !== spec.userMsgId && m.id !== spec.assistantId)
@@ -2515,7 +2905,9 @@ export default function ChatScreen() {
         ? { label: 'Model is busy', hint: 'Try again in a moment or switch to another model.' }
         : kind === 'rate'
           ? { label: 'Rate limit reached', hint: 'Wait a moment and try again.' }
-          : { label: 'Usage limit reached', hint: 'The limit usually resets within an hour.' };
+          : kind === 'ongoing'
+            ? { label: 'A response is still running', hint: 'This message was not sent — it is back in the input. Wait for the running response to finish (or stop it) and send again.' }
+            : { label: 'Usage limit reached', hint: 'The limit usually resets within an hour.' };
     showToast({
       variant: 'warning',
       label: meta.label,
@@ -2524,7 +2916,25 @@ export default function ChatScreen() {
         `${hadFiles ? 'were' : 'was'} put back in the input. ${meta.hint}`,
       duration: 7000,
     });
-  }, [applyMessages]);
+    // [WAVE47] DEAD-CHAT UNBIND: this rollback ended a chat-CREATING episode
+    // (kind !== 'ongoing' — the ongoing class means the chat is ALIVE with
+    // another running turn). The chat never landed server-side ("chat is not
+    // accessible to you"), so the binding must reset — the next manual send
+    // then starts a FRESH chat (web parity: cancel → back to z.ai → step 1),
+    // never a resend into the dead id. Best-effort: drop the dead record
+    // from the history list too (its only row is our user stub).
+    if (spec.createdChat && kind !== 'ongoing' && chatIdRef.current === spec.activeChatId) {
+      chatIdRef.current = null;
+      setChatId(null);
+      setSessionId(null);
+      chatHasAnsweredRef.current = false;
+      setChatHasAnswered(false);
+      historyDrawerRef.current?.refresh();
+      void deleteChat(spec.activeChatId)
+        .then(() => historyDrawerRef.current?.refresh())
+        .catch(() => { /* best-effort — the record may never have landed */ });
+    }
+  }, [applyMessages, setChatId, setSessionId, setChatHasAnswered]);
 
   /**
    * Errors are TOAST-ONLY (user directive): the toast carries the failure —
@@ -2563,9 +2973,82 @@ export default function ChatScreen() {
   }, []);
 
   /**
+   * [WAVE47] FRESH-CHAT RESEND support (Windows ChatScreen's onRecreateChat,
+   * inlined — the engine lives in this component, no hook indirection
+   * needed): a chat-creating turn's retry NEVER rides the dead chat id (the
+   * server never landed the record — its own answer is "chat is not
+   * accessible to you"). Recreate the chat with the SAME user-stub payload
+   * as handleSend (the optimistic user bubble keeps its id — the model never
+   * ran), re-point the screen at the fresh record, and best-effort delete
+   * the dead one so the history list doesn't fill with corpses. Returns the
+   * fresh chat id, or null when creation failed (callers roll the turn
+   * back).
+   */
+  const recreateChatForRetry = useCallback(async (spec: TurnSpec): Promise<string | null> => {
+    const userMsg = messagesRef.current.find(m => m.id === spec.userMsgId && m.role === 'user');
+    if (!userMsg) {
+      console.warn('[chat][recreateChatForRetry] user bubble not found for the fresh-chat retry:', spec.userMsgId);
+      return null;
+    }
+    try {
+      const chat = await createChat({
+        title: 'New Chat',
+        models: [spec.activeModel],
+        messages: [],
+        params: {},
+        currentId: userMsg.id,
+        history: {
+          currentId: userMsg.id,
+          messages: {
+            [userMsg.id]: {
+              id: userMsg.id,
+              parentId: userMsg.parentId,
+              childrenIds: userMsg.childrenIds,
+              role: 'user',
+              content: userMsg.content,
+              timestamp: userMsg.timestamp,
+              models: [spec.activeModel],
+              ...(spec.files.length > 0 ? { files: spec.files } : {}),
+            },
+          },
+        },
+        files: [],
+        // V2 PARITY (web `rr`, worklog R10): the web always rides
+        // message_version: 1 on /chats/new (the server-side storage-row
+        // version marker).
+        message_version: 1,
+        ...(spec.agentMode
+          ? { type: 'general_agent', flags: [spec.cfg.agentScene], timestamp: Date.now() }
+          : { type: 'default', timestamp: Date.now() }),
+      });
+      chatIdRef.current = chat.id;
+      setChatId(chat.id);
+      setSessionId(chat.id);
+      // V2 protocol resolution for the NEW record: per-chat field ?? the
+      // global config (the server stamps new chats per its rollout flag).
+      completionVersionRef.current =
+        chat.completion_version === '1' || chat.completion_version === '2'
+          ? chat.completion_version
+          : getCachedCompletionProtocol();
+      historyDrawerRef.current?.refresh();
+      // Best-effort corpse cleanup: the dead chat never got an answer (its
+      // only row is our user stub); leaving it clutters the history list.
+      if (spec.activeChatId && spec.activeChatId !== chat.id) {
+        void deleteChat(spec.activeChatId)
+          .then(() => historyDrawerRef.current?.refresh())
+          .catch(() => { /* best-effort — the record may never have landed */ });
+      }
+      return chat.id;
+    } catch (err) {
+      console.error('[chat][recreateChatForRetry] fresh chat creation failed:', err);
+      return null;
+    }
+  }, []);
+
+  /**
    * Busy auto-retry (user spec): "after getting one model busy, it will wait
-   * for 7 seconds and resend the message again and again. But this is for the
-   * model busy error. If it hits the 1hour wait error then the retry
+   * for 10 seconds and resend the message again and again. But this is for
+   * the model busy error. If it hits the 1hour wait error then the retry
    * mechanism should stop."
    *
    * Schedules ONE resend of the SAME spec in BUSY_RETRY_DELAY_MS. The turn
@@ -2579,6 +3062,21 @@ export default function ChatScreen() {
    * (busy/capacity text without a machine code). The 1-hour class NEVER
    * reaches here — it takes the rollback path, which also calls
    * clearBusyRetry to stop any already-pending resend.
+   *
+   * 2026-09-26 — the resend is now gated by the RESEND PRE-FLIGHT
+   * (resendPreFlight): 'self' → the turn already started server-side →
+   * LISTEN, never resend; 'other' → another task runs in this chat → roll
+   * back + listen; 'unknown' → re-schedule this retry (self-heals when the
+   * probe can answer; a guest 403 is a definitive 'clear', NOT unknown).
+   * A busy-class rejection is a no-start proof, so the ONLY double-send
+   * risk left is a misreported busy — and the pre-flight catches exactly
+   * that by asking the server for the turn's live truth.
+   *
+   * [WAVE47] a chat-CREATING turn's episode budget is NEW_CHAT_BUSY_RETRY_CAP
+   * (the account block, not the bot flag) and every retry STARTS A FRESH
+   * chat via recreateChatForRetry — the dead id is never resent into (the
+   * "chat is not accessible to you" brick class). Retry 3 (the risky 4th
+   * chat start) is gated on confirmRiskyRetry() INSIDE the timer.
    */
   const scheduleBusyRetry = useCallback((spec: TurnSpec, serverMessage: string) => {
     // Cancel any prior timer WITHOUT resetting the attempt counter — the
@@ -2586,12 +3084,32 @@ export default function ChatScreen() {
     if (busyRetryRef.current) clearTimeout(busyRetryRef.current.timer);
     const attempt = busyRetryAttemptRef.current + 1;
     busyRetryAttemptRef.current = attempt;
+    // [WAVE47] NEW-CHAT cap (web-manual parity): a chat-creating turn's
+    // episode budget is the account block, not the bot flag — 3 rapid
+    // chat-starts, then the 4th draws the "~1 hour" (actually ~5 min)
+    // timeout. Retries 1-2 (sends 2-3) run automatically on a FRESH chat;
+    // retry 3 (send 4) is gated on the risky-4th confirm INSIDE the timer
+    // (below); anything past it never runs. No Alert here — the block
+    // error's own terminal path (classifyBusyRetry's 1-hour class) is the
+    // honest end of this story.
+    if (spec.createdChat && attempt > NEW_CHAT_BUSY_RETRY_CAP) {
+      clearBusyRetry();
+      setIsStreaming(false);
+      rollbackFailedTurn(
+        spec,
+        'concurrency',
+        'Auto-retry stopped after 4 attempts — the model is still busy. Your message is back in the input.',
+      );
+      return;
+    }
     // CAP (user spec): after MAX_BUSY_RETRIES consecutive busy failures, STOP
     // retrying. Hammering a busy/capacity endpoint indefinitely risks the
     // account being flagged as a bot (which can revoke chat access entirely).
     // Roll the turn back (text → composer) and show an Alert. clearBusyRetry
     // resets the counter so the next manual send starts a fresh episode.
-    if (attempt > MAX_BUSY_RETRIES) {
+    // (WAVE 47: EXISTING chats only — a createdChat episode took the
+    // [WAVE47] branch above.)
+    if (!spec.createdChat && attempt > MAX_BUSY_RETRIES) {
       clearBusyRetry();
       setIsStreaming(false);
       Alert.alert(
@@ -2625,10 +3143,17 @@ export default function ChatScreen() {
     });
     // RC3 clamp after the shrink — atomic inside applyMessages now.
     const detail = (serverMessage || '').trim();
+    // [WAVE47] copy fork: a createdChat retry STARTS A FRESH chat (the dead
+    // id is never resent into — the "Sending message to this chat id again"
+    // complaint); an existing chat resends in place.
     showToast({
       variant: 'warning',
       label: 'Model busy',
-      description: `${detail ? `${detail} — ` : ''}resending automatically in 7 s (attempt ${attempt}).`,
+      description:
+        `${detail ? `${detail} — ` : ''}` +
+        (spec.createdChat
+          ? `starting a new chat in 10 s (attempt ${attempt}).`
+          : `resending automatically in 10 s (attempt ${attempt}).`),
       duration: 5000,
     });
     const timer = setTimeout(() => {
@@ -2641,6 +3166,26 @@ export default function ChatScreen() {
       if (abortControllerRef.current !== null) return;
       void (async () => {
         try {
+          // [WAVE47] THE RISKY 4TH: this resend is the 4th rapid chat start
+          // of the episode — the one the platform answers with the "~1
+          // hour" (actually ~5 min) account block. Ask first; a decline
+          // ends the episode (message back in the composer).
+          if (spec.createdChat && attempt === NEW_CHAT_BUSY_RETRY_CAP) {
+            const go = await confirmRiskyRetry();
+            if (!go) {
+              clearBusyRetry();
+              setIsStreaming(false);
+              rollbackFailedTurn(
+                spec,
+                'concurrency',
+                'Auto-retry stopped — your message is back in the input.',
+              );
+              return;
+            }
+            if (chatIdRef.current !== spec.activeChatId) return;
+            if (stoppedTurnIdsRef.current.has(spec.assistantId)) return;
+            if (abortControllerRef.current !== null) return;
+          }
           // FIX A parity: never token-less — mint a fresh param for the
           // resend. No token in 15 s → hand the turn to the parked-captcha
           // machinery (silent solve; 25 s stall → recovery modal).
@@ -2650,14 +3195,88 @@ export default function ChatScreen() {
           if (abortControllerRef.current !== null) return;
           if (!token) {
             setIsStreaming(false);
-            parkTurnForCaptchaRef.current?.(spec);
+            // [WAVE47] parkedFromBusy: the parked retry must recreate the
+            // chat too — the old id is still dead (nothing reached the
+            // server since the busy rejection).
+            parkTurnForCaptchaRef.current?.({ ...spec, parkedFromBusy: true });
             return;
+          }
+          // ── RESEND PRE-FLIGHT (2026-09-26) ──
+          // The server's own /api/tasks/running truth BEFORE the resend
+          // rides the wire. The fire-guards above only see LOCAL state;
+          // this asks the server whether THIS turn (or another) is already
+          // running in the chat — the exact blindness that let the retry
+          // double-send and brick the chat.
+          const gate = await resendPreFlight(spec.activeChatId, spec.assistantId);
+          if (chatIdRef.current !== spec.activeChatId) return;
+          if (stoppedTurnIdsRef.current.has(spec.assistantId)) return;
+          // Post-probe re-check (the probe is async — up to 8 s): a send,
+          // re-attach, or another retry may have taken the wire during the
+          // gap. Full abort-aware check incl. the pending quiet-close
+          // re-attach (which owns this chat's recovery in that window).
+          if (hasLiveSendTransport() || busyRetryRef.current !== null) return;
+          if (gate === 'self') {
+            // The turn ALREADY started server-side (misreported busy /
+            // registration race): re-mount the assistant bubble and LISTEN
+            // to the live turn — the same ids are already on the wire.
+            console.warn('[chat] busy retry stood down: the turn is already running server-side — attaching instead of resending');
+            applyMessages(prev =>
+              prev.some(m => m.id === spec.assistantId) ? prev : [...prev, spec.assistantMsg],
+            );
+            activeTurnAssistantIdRef.current = spec.assistantId;
+            await attachLiveStream(spec.assistantId);
+            return;
+          }
+          if (gate === 'other') {
+            // Another message is running in this chat — a resend would
+            // fight the per-chat generation lock. Roll this turn back
+            // (text back into the composer) and listen to the ongoing
+            // turn; the user re-sends when the chat frees up.
+            console.warn('[chat] busy retry stood down: another task is running in this chat — rolling the turn back');
+            setIsStreaming(false);
+            rollbackFailedTurn(spec, 'ongoing', 'Another message is currently running in this chat.');
+            await probeRunningTasks({ reattach: true });
+            return;
+          }
+          if (gate === 'unknown') {
+            // Probe failed (network/timeout): truth unknown — NEVER
+            // blind-resend. Re-schedule this same retry; it self-heals
+            // once the probe can answer (guest 403 IS a definitive
+            // 'clear', so logged-in-but-offline is the only loop shape,
+            // and stop/detach/chat-switch cancel it).
+            console.warn('[chat] busy retry deferred: running-task probe unavailable — retrying in 10 s');
+            scheduleBusyRetryRef.current?.(spec, serverMessage);
+            return;
+          }
+          // [WAVE47] FRESH-CHAT RESEND: a chat-creating turn's retry NEVER
+          // rides the dead id (the server never landed the record — its
+          // own answer is "chat is not accessible to you"). Recreate the
+          // chat (createChat + re-point + best-effort corpse cleanup) and
+          // run the turn there — the optimistic ids stay (the model never
+          // ran, §19.16 id-reuse parity).
+          let activeSpec = spec;
+          if (spec.createdChat) {
+            const freshId = await recreateChatForRetry(spec);
+            if (!freshId) {
+              console.warn('[chat][scheduleBusyRetry] fresh chat creation failed — rolling the turn back');
+              clearBusyRetry();
+              setIsStreaming(false);
+              rollbackFailedTurn(spec, 'concurrency', 'Could not start a new chat for the retry.');
+              return;
+            }
+            activeSpec = { ...spec, activeChatId: freshId, activeSessionId: freshId };
+            // Post-recreate guards: the screen now points at the FRESH id —
+            // a switch away from IT (or a stop) during the create still
+            // cancels this retry.
+            if (chatIdRef.current !== freshId) return;
+            if (stoppedTurnIdsRef.current.has(spec.assistantId)) return;
+            if (hasLiveSendTransport() || busyRetryRef.current !== null) return;
           }
           const controller = new AbortController();
           abortControllerRef.current = controller;
-          activeTurnAssistantIdRef.current = spec.assistantId;
+          activeTurnAssistantIdRef.current = activeSpec.assistantId;
           setIsStreaming(true);
-          await runStreamRef.current?.(spec, controller, token);
+          await runStreamRef.current?.(activeSpec, controller, token);
         } catch (retryErr) {
           console.error('[chat] busy auto-retry attempt failed:', retryErr);
           showErrorToast(retryErr instanceof Error ? retryErr : new Error(String(retryErr)), 'Auto-retry failed');
@@ -2667,7 +3286,13 @@ export default function ChatScreen() {
       })();
     }, BUSY_RETRY_DELAY_MS);
     busyRetryRef.current = { timer, chatId: spec.activeChatId, assistantId: spec.assistantId };
-  }, [applyMessages, discardFailedAssistant, setIsStreaming, clearBusyRetry, rollbackFailedTurn]);
+  }, [applyMessages, discardFailedAssistant, setIsStreaming, clearBusyRetry, rollbackFailedTurn, attachLiveStream, probeRunningTasks, hasLiveSendTransport, recreateChatForRetry]);
+
+  // TDZ-safe publish (see scheduleBusyRetryRef above): the 'unknown'
+  // pre-flight branch re-schedules through this ref.
+  useEffect(() => {
+    scheduleBusyRetryRef.current = scheduleBusyRetry;
+  }, [scheduleBusyRetry]);
 
   /**
    * Chat-title sync (R2 §5.4 web parity). The server generates the chat
@@ -2791,6 +3416,156 @@ export default function ChatScreen() {
   }, [regenerateTurnIds, clearCaptchaFallback]);
 
   /**
+   * NEW-CHAT RETRY FIX (2026-10-02 — Windows use-chat-stream.ts:1151-1299,
+   * wave 48): the quiet-close decision point for this screen's OWN turn.
+   * The turn's transport ended WITHOUT phase:"done" and something must
+   * recover it. The legacy recovery was ALWAYS attachLiveStream (POST
+   * /api/chat/continue) — but for a turn that never registered server-side
+   * (typical: the FIRST turn of a brand-new chat whose opening request died
+   * before the model ran) the continue finds nothing to replay: the 404
+   * silently kills the turn, the empty assistant bubble wedges done:false,
+   * and the next send trips the "Still generating" guard — the reported
+   * "it tries to load the chat but chat has not started yet" brokenness.
+   *
+   * `turnEverStarted` (runStream's sawStreamLife) splits the recovery:
+   *   · true  — the attempt showed real stream life (tokens / blocks /
+   *             status): the task EXISTS server-side, the continue replay
+   *             is the only correct resume → legacy attach. NEVER resend
+   *             here (the probe's 'clear' for a lived turn means it just
+   *             FINISHED — re-issuing would duplicate the answer).
+   *   · false — zero life signals: the turn provably never started. Ask
+   *             the server (resendPreFlight) before re-issuing:
+   *       'self'    → the "no life" read was wrong / a half-registered
+   *                   attempt IS running → mount the bubble + LISTEN.
+   *       'other'   → another task owns the chat → roll back + listen.
+   *       'unknown' → probe blind → legacy attach fallback (status quo).
+   *       'clear'   → START THE TURN — a fresh completions POST with a
+   *                   fresh captcha token and controller; the chat record
+   *                   itself already exists (handleSend created it before
+   *                   this turn ran).
+   * Re-issues share the busy-retry episode counter (busyRetryAttemptRef)
+   * so a server that keeps accepting-then-dying hits the same caps as the
+   * busy path; a completion / clearBusyRetry anywhere resets the episode.
+   */
+  const resumeOrRestartTurn = useCallback(async (spec: TurnSpec, turnEverStarted: boolean): Promise<void> => {
+    // Legacy path first: a turn with stream life is NEVER re-issued.
+    if (turnEverStarted) {
+      await attachLiveStream(spec.assistantId, { autoRetry: true });
+      return;
+    }
+    // Fire-guards (the busy-retry set): the chat/identity the recovery
+    // belongs to must still be on screen, the turn not explicitly stopped,
+    // and no newer stream / pending retry may own the transport.
+    if (chatIdRef.current !== spec.activeChatId) return;
+    if (stoppedTurnIdsRef.current.has(spec.assistantId)) return;
+    if (hasLiveSendTransport() || busyRetryRef.current !== null) return;
+    const gate = await resendPreFlight(spec.activeChatId, spec.assistantId);
+    if (chatIdRef.current !== spec.activeChatId) return;
+    if (stoppedTurnIdsRef.current.has(spec.assistantId)) return;
+    if (hasLiveSendTransport() || busyRetryRef.current !== null) return;
+    if (gate === 'self') {
+      console.warn('[chat] quiet close stood down: the turn is already running server-side — attaching instead of restarting');
+      applyMessages(prev =>
+        prev.some(m => m.id === spec.assistantId) ? prev : [...prev, spec.assistantMsg],
+      );
+      activeTurnAssistantIdRef.current = spec.assistantId;
+      await attachLiveStream(spec.assistantId);
+      return;
+    }
+    if (gate === 'other') {
+      console.warn('[chat] quiet close stood down: another task is running in this chat — rolling the turn back');
+      setIsStreaming(false);
+      rollbackFailedTurn(spec, 'ongoing', 'Another message is currently running in this chat.');
+      await probeRunningTasks({ reattach: true });
+      return;
+    }
+    if (gate === 'unknown') {
+      // Probe failed (network/timeout): truth unknown — the legacy
+      // continue-listen stays the safe fallback (it degrades into the
+      // attachTried + dead-turn-settle machinery on a 404).
+      console.warn('[chat] quiet close: running-task probe unavailable — falling back to continue-listen');
+      await attachLiveStream(spec.assistantId, { autoRetry: true });
+      return;
+    }
+    // gate === 'clear' — the turn NEVER started server-side. Re-issue the
+    // turn start (the completions POST), same wire shape as the busy
+    // resend: fresh captcha token, fresh controller, SAME spec/ids.
+    const attempt = busyRetryAttemptRef.current + 1;
+    busyRetryAttemptRef.current = attempt;
+    // [WAVE47] a createdChat turn's restart budget is the same 3-send
+    // block budget (conservative: NO dialogue from the quiet-close path —
+    // only the busy path asks before a 4th; a transport-death restart
+    // just stops at the same wall the busy path asks about).
+    if (spec.createdChat && attempt >= NEW_CHAT_BUSY_RETRY_CAP) {
+      clearBusyRetry();
+      setIsStreaming(false);
+      rollbackFailedTurn(
+        spec,
+        'concurrency',
+        'Auto-retry stopped — the chat could not start after repeated attempts. Your message is back in the input.',
+      );
+      return;
+    }
+    if (attempt > MAX_BUSY_RETRIES) {
+      clearBusyRetry();
+      setIsStreaming(false);
+      Alert.alert(
+        'Auto-retry paused',
+        'To prevent the account from being flagged as a bot, we have paused the automatic retry method for a bit — otherwise the chat may no longer be accessible to you.\n\nYour message was put back in the input. Please wait a moment for the model to free up, then send it again manually.',
+        [{ text: 'OK' }],
+      );
+      rollbackFailedTurn(
+        spec,
+        'rate',
+        'Auto-retry paused after 20 attempts to prevent the account from being flagged as a bot.',
+      );
+      return;
+    }
+    try {
+      const token = await requestCaptchaToken(15000);
+      if (chatIdRef.current !== spec.activeChatId) return;
+      if (stoppedTurnIdsRef.current.has(spec.assistantId)) return;
+      if (hasLiveSendTransport() || busyRetryRef.current !== null) return;
+      if (!token) {
+        setIsStreaming(false);
+        // [WAVE47] parkedFromBusy — the parked retry recreates the chat
+        // (the quiet-closed id never landed either).
+        parkTurnForCaptcha({ ...spec, parkedFromBusy: true });
+        return;
+      }
+      // [WAVE47] a createdChat turn's restart rides a FRESH chat (the
+      // quiet-closed id never landed server-side).
+      let activeSpec = spec;
+      if (spec.createdChat) {
+        const freshId = await recreateChatForRetry(spec);
+        if (!freshId) {
+          console.warn('[chat][resumeOrRestartTurn] fresh chat creation failed — rolling the turn back');
+          clearBusyRetry();
+          setIsStreaming(false);
+          rollbackFailedTurn(spec, 'concurrency', 'Could not start a new chat for the retry.');
+          return;
+        }
+        activeSpec = { ...spec, activeChatId: freshId, activeSessionId: freshId };
+        if (chatIdRef.current !== freshId) return;
+        if (stoppedTurnIdsRef.current.has(spec.assistantId)) return;
+        if (hasLiveSendTransport() || busyRetryRef.current !== null) return;
+      }
+      console.warn('[chat] quiet close on a never-started turn — re-issuing the turn start (attempt ' + attempt + ')');
+      activeAttachIdRef.current = null; // a restart is a SEND, not an attach
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+      activeTurnAssistantIdRef.current = activeSpec.assistantId;
+      setIsStreaming(true);
+      await runStreamRef.current?.(activeSpec, controller, token);
+    } catch (restartErr) {
+      console.error('[chat] quiet-close restart failed:', restartErr);
+      showErrorToast(restartErr instanceof Error ? restartErr : new Error(String(restartErr)), 'Auto-retry failed');
+      discardFailedAssistant(spec.assistantId);
+      setIsStreaming(false);
+    }
+  }, [attachLiveStream, applyMessages, setIsStreaming, rollbackFailedTurn, probeRunningTasks, clearBusyRetry, parkTurnForCaptcha, recreateChatForRetry, hasLiveSendTransport, discardFailedAssistant]);
+
+  /**
    * Stream one completion turn. Fully self-contained (optimistic messages
    * are already on screen): runs the SSE request, routes tokens/status/title
    * into the assistant bubble, handles terminal errors, demands-captcha
@@ -2825,7 +3600,33 @@ export default function ChatScreen() {
     // no forced empty bubble in the list; the stop button (isStreaming)
     // is the only indicator until data arrives.
     let assistantMounted = false;
+    // NEW-CHAT RETRY FIX (2026-10-02, Windows wave 48): did THIS attempt show
+    // ANY sign of server-side life? Every callback that mounts the bubble is
+    // a life signal (token / block / status / source / subagent record). A
+    // turn that closed silent with ZERO life signals provably never started
+    // server-side — its quiet-close must RE-ISSUE the turn start (see
+    // resumeOrRestartTurn), never /api/chat/continue ("loading the chat" —
+    // the server has nothing to replay for a turn it never registered). A
+    // turn WITH life signals keeps the legacy continue recovery (the task
+    // exists; the replay is the only correct resume).
+    let sawStreamLife = false;
     const ensureAssistantBubble = () => {
+      sawStreamLife = true;
+      // WAVE49 shape-blind workspace gate (A3 F4 — Windows use-chat-stream
+      // :1634-1685, six fire sites folded here): flip on the FIRST stream-life
+      // signal of ANY shape — answer AND thinking deltas (both funnel here
+      // from onToken), tool-first block/subagent events (onCompletion/
+      // onSubagentRecord), status/source records. The pre-w49 gate flipped
+      // ONLY on phase:'answer' bytes, so a tool-first agent turn (the NORMAL
+      // agent opening) kept the `</>` workspace button hidden for the entire
+      // first response while the tools it exists to monitor ran unseen. The
+      // same flip marks the workspace store's first-answer signal (I19's
+      // ready gate) for the chat that owns THIS turn. Idempotent via the ref.
+      if (!chatHasAnsweredRef.current) {
+        chatHasAnsweredRef.current = true;
+        setChatHasAnswered(true);
+        markFirstAnswerSeen(spec.activeChatId);
+      }
       if (assistantMounted) return;
       assistantMounted = true;
       applyMessages(prev =>
@@ -2959,6 +3760,46 @@ export default function ChatScreen() {
         if (upError) throw upError;
       }
 
+      // "Message ongoing" rejection — the per-chat generation lock. The
+      // z.ai server rejects a completions POST into a chat whose previous
+      // message is still generating (ongoing-class codes/text — chat-api
+      // routes them to onMessageOngoing BEFORE onLimitHit/onError). The
+      // rejection is HARMLESS — the poison was the AUTO-RETRY matching the
+      // same text as "concurrency → busy" and re-POSTing the same
+      // current_user_message_id every 10 s while the server turn ran (the
+      // double-send feedback loop that bricked chats). The recovery is
+      // exact (Windows use-chat-stream.ts:1498-1522):
+      //   1. NEVER auto-resend (no busy retry, no id reuse);
+      //   2. roll THIS turn back (bubbles removed, text back in the
+      //      composer — the message was not consumed);
+      //   3. LISTEN to the ongoing turn (probeRunningTasks reattach) so
+      //      the chat shows the live answer instead of a dead composer.
+      const handleOngoingRejection = (code: string, message: string) => {
+        console.warn('[chat] message-ongoing rejection (chat busy server-side):', code, message);
+        // PERSIST GATE: the server's task for the ONGOING turn is running
+        // right now in this chat — a full-replace here would write our
+        // rolled-back view over its in-flight records. 'live' = never.
+        settleKind = 'live';
+        disarmStreamWatchdog();
+        flushStreamWriteNow();
+        setIsStreaming(false);
+        clearBusyRetry(); // a pending resend must never fire after this
+        clearQuietCloseTimer();
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        rollbackFailedTurn(spec, 'ongoing', message || 'A message is ongoing in this chat.');
+        // Abort LAST: settle()s the transport synchronously; the trailing
+        // onDone sees an aborted controller and owns nothing (the state
+        // transition above already happened), exactly like the terminal
+        // limit path's ordering.
+        controller.abort();
+        // Recover the listener onto the server-side ongoing turn — the
+        // probe re-attaches when the chat's last assistant record is
+        // unfinished (or refreshes the guard's serverRunning truth).
+        void probeRunningTasks({ reattach: true });
+      };
+
       // Liveness watchdog (100%-detection invariant): any byte — token,
       // status, heartbeat — resets it; silence past the thresholds aborts
       // the controller and the quiet-close machinery below re-attaches. A
@@ -3079,10 +3920,8 @@ export default function ChatScreen() {
             return;
           }
           if (phase === 'answer') {
-            if (!chatHasAnsweredRef.current) {
-              chatHasAnsweredRef.current = true;
-              setChatHasAnswered(true);
-            }
+            // WAVE49: the workspace-gate flip moved UP into
+            // ensureAssistantBubble (shape-blind — see its comment).
             answerBuf += delta;
           } else if (phase === 'thinking') {
             // Reasoning-channel accumulation (R2 §5.3) — closes the
@@ -3167,6 +4006,16 @@ export default function ChatScreen() {
           if (completed) {
             // Real completion (phase:"done") — settle exactly as before.
             settleKind = 'completed';
+            // RUN-FINISHED NOTIFICATION (Task-38 contract, Windows
+            // ChatScreen.tsx:1341-1353 + notify.cjs): fire ONLY here, the
+            // real-completion branch — model-busy retries ('pending-retry'
+            // settles), ongoing-rejection rollbacks, stops, captcha parks
+            // and quiet-close re-attach loops all settle through OTHER
+            // classes and must NEVER ping (the old Windows bug: 30 busy
+            // retries produced 30 OS pings). notifyRunFinished self-gates on
+            // AppState focus (suppressed while the user is looking) and
+            // permissions; fire-and-forget, best-effort.
+            void notifyRunFinished({ chatId: spec.activeChatId, completed: true });
             // A successful turn ends any busy-retry episode: reset the
             // consecutive-failure counter so the next busy streak starts
             // fresh (MAX_BUSY_RETRIES counts CONSECUTIVE failures, not a
@@ -3209,7 +4058,13 @@ export default function ChatScreen() {
             quietCloseTimerRef.current = null;
             // Stand down if a newer stream/turn took over while we waited.
             if (abortControllerRef.current !== null || activeAttachIdRef.current !== spec.assistantId) return;
-            void attachLiveStream(spec.assistantId, { autoRetry: true });
+            // Quiet-close recovery split (Windows resumeOrRestartTurn): a
+            // turn that showed stream life attaches (the task exists
+            // server-side — the continue replay is the only correct
+            // resume); a never-started turn re-issues the turn start
+            // instead of wedging on the continue 404 ("it tries to load
+            // the chat but chat has not started yet").
+            void resumeOrRestartTurn(spec, sawStreamLife);
           }, ATTACH_RETRY_BASE_MS);
         },
         // R2 §6.3: FRONTEND_CAPTCHA_REQUIRED (also CAPTCHA_VERIFICATION_FAILED
@@ -3254,7 +4109,7 @@ export default function ChatScreen() {
         },
         // R2 §6.3 limit family: MODEL_CONCURRENCY_LIMIT / 429 / usage-limit
         // codes — plus the busy auto-retry (user spec): model-busy class
-        // failures wait 7 s and resend the SAME turn again and again; the
+        // failures wait 10 s and resend the SAME turn again and again; the
         // 1-hour-wait class (quota family / "wait an hour" text) STOPS the
         // mechanism with the classic rollback (bubbles removed, text +
         // files restored to the composer). Either way the dead transport is
@@ -3265,14 +4120,25 @@ export default function ChatScreen() {
           console.warn('[chat] limit hit:', kind, code, message);
           disarmStreamWatchdog();
           flushStreamWriteNow();
+          // SECOND-LINE ongoing check (2026-09-26): a per-chat
+          // generation-lock rejection whose text ALSO matched the limit
+          // classifier ("a concurrent message is being processed…" →
+          // concurrency) must NEVER reach the busy auto-retry — that is
+          // the double-send poison. chat-api routes ongoing-class first
+          // (onMessageOngoing); this re-check closes the drift window
+          // (e.g. a relay build whose phrasing only matches here).
+          if (isMessageOngoingRejection(code, message)) {
+            handleOngoingRejection(String(code), message);
+            return;
+          }
           const busyClass = classifyBusyRetry(kind, code, message);
           if (busyClass === 'busy' && !turnHasAssistantContent(spec.assistantId)) {
             // Keep isStreaming TRUE: the message is still ours to answer —
             // the send-guard must keep blocking sends into this chat and
             // the pause button must stay (100%-detection invariant).
-            settleKind = 'pending-retry'; // the 7 s resend owns the turn
+            settleKind = 'pending-retry'; // the 10 s resend owns the turn
             controller.abort();
-            abortControllerRef.current = null;
+            if (abortControllerRef.current === controller) abortControllerRef.current = null;
             scheduleBusyRetry(spec, message);
             return;
           }
@@ -3294,6 +4160,12 @@ export default function ChatScreen() {
           rollbackFailedTurn(spec, kind, message);
           controller.abort();
         },
+        // "Message ongoing" rejection — the per-chat generation lock
+        // (chat-api routes ongoing-class failures here BEFORE
+        // onLimitHit/onError). See handleOngoingRejection above for the
+        // full contract: never resend, roll back, listen to the ongoing
+        // turn.
+        onMessageOngoing: handleOngoingRejection,
         // Errors are toast-only (user directive): the toast carries the
         // failure; the chat never shows error cards or [Error: …] markers.
         onError: (error) => {
@@ -3304,14 +4176,23 @@ export default function ChatScreen() {
           if (controller.signal.aborted) return; // settleKind stays 'live'
           console.error('[chat] stream error:', error);
           flushStreamWriteNow();
+          // SECOND-LINE ongoing check (2026-09-26): a transport-level
+          // "HTTP 4xx …message ongoing…" whose text would ALSO match the
+          // busy classifier ("busy/capacity/concurrent" phrasing) must
+          // never schedule a resend — the chat has a live server-side
+          // turn and same-id re-POSTs brick it.
+          if (isMessageOngoingRejection('', error.message)) {
+            handleOngoingRejection('', error.message);
+            return;
+          }
           // Busy-text failures with no machine code ("Model is currently at
           // capacity…") never reach onLimitHit (classifyLimitError returns
           // null) — the auto-retry covers them here, but ONLY on a clean
           // busy (no partial answer yet; a mid-stream failure with content
           // keeps the partial as the outcome).
           if (classifyBusyRetry(null, '', error.message) === 'busy' && !turnHasAssistantContent(spec.assistantId)) {
-            settleKind = 'pending-retry'; // the 7 s resend owns the turn
-            abortControllerRef.current = null;
+            settleKind = 'pending-retry'; // the 10 s resend owns the turn
+            if (abortControllerRef.current === controller) abortControllerRef.current = null;
             scheduleBusyRetry(spec, error.message);
             return;
           }
@@ -3323,6 +4204,13 @@ export default function ChatScreen() {
           showErrorToast(error, 'Stream error');
           discardFailedAssistant(spec.assistantId);
           setIsStreaming(false);
+          // Release the controller ref: a terminal error leaves a NON-aborted
+          // controller here — hasLiveSendTransport() would keep returning
+          // true and the in-flight hard lock (handleSend / handleCaptchaSolved)
+          // would refuse EVERY later send on this chat ("Another message is
+          // already in flight") until a chat switch nulled it. Identity-
+          // guarded: a newer transport's ref is never released.
+          if (abortControllerRef.current === controller) abortControllerRef.current = null;
         },
       }, controller.signal, captchaVerifyParam, protocol);
 
@@ -3357,6 +4245,11 @@ export default function ChatScreen() {
       // itself — see the REMOVED block comment above.)
       console.error('[chat] stream failed:', err);
       classifyTransportFailure();
+      // Same ref-release as the onError terminal branch: a non-aborted
+      // throw (workspace-prep failure, scene-extra resolution, persist
+      // race) must not leave a live-looking controller in the ref — the
+      // in-flight hard lock would refuse every later send on this chat.
+      if (abortControllerRef.current === controller) abortControllerRef.current = null;
       showErrorToast(err, 'Failed to send message');
       discardFailedAssistant(spec.assistantId);
       setIsStreaming(false);
@@ -3369,7 +4262,7 @@ export default function ChatScreen() {
         await persistTurn({ chatId: spec.activeChatId, protocol });
       }
     }
-  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant, attachLiveStream, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer, clearBusyRetry, scheduleBusyRetry, turnHasAssistantContent, armStreamWatchdog, resetStreamWatchdog, disarmStreamWatchdog, setIsStreaming, user]);
+  }, [applyMessages, persistTurn, parkTurnForCaptcha, clearCaptchaFallback, rollbackFailedTurn, scheduleTitleSync, discardFailedAssistant, attachLiveStream, coalesceStreamWrite, flushStreamWriteNow, clearQuietCloseTimer, clearBusyRetry, scheduleBusyRetry, turnHasAssistantContent, armStreamWatchdog, resetStreamWatchdog, disarmStreamWatchdog, setIsStreaming, probeRunningTasks, resumeOrRestartTurn, user]);
 
   // Publish the latest park/runStream for the busy auto-retry (ref avoids
   // the scheduleBusyRetry → parkTurnForCaptcha/runStream declaration cycle).
@@ -3382,7 +4275,13 @@ export default function ChatScreen() {
 
   /** Captcha solved → reset the parked bubble and retry the SAME turn.
    * Idempotent: the captchaTurnRef null-check makes a duplicate solve (late
-   * engine token racing the recovery modal, or double delivery) a no-op. */
+   * engine token racing the recovery modal, or double delivery) a no-op.
+   * 2026-09-26 hardening (Windows retryParkedTurn, use-chat-stream.ts
+   * :2433-2511): the verified retry now clears the IN-FLIGHT HARD LOCK and
+   * the RESEND PRE-FLIGHT before it may ride the wire ('self' → listen,
+   * 'other' → stand down; 'clear' | 'unknown' → proceed — a captcha
+   * rejection is an airtight no-start proof), and a parked-from-busy
+   * new-chat turn recreates its chat first ([WAVE47]). */
   const handleCaptchaSolved = useCallback(async (captchaVerifyParam: string | Record<string, unknown>) => {
     setCaptchaVisible(false);
     setCaptchaFullscreen(false);
@@ -3392,16 +4291,77 @@ export default function ChatScreen() {
     captchaTurnRef.current = null;
     if (!spec) return;
 
+    // ── IN-FLIGHT HARD LOCK (2026-09-26) ──
+    // Same contract as handleSend's lock: a live transport / pending resend
+    // means this verified retry must NOT install a second wire send. Unlike
+    // handleSend this cannot throw into a catch (the captcha-solve callers
+    // float the promise) — the refusal is handled HERE: roll the parked
+    // turn back (text back into the composer) with a clear toast.
+    if (hasLiveSendTransport() || busyRetryRef.current !== null) {
+      console.error('[chat] captcha retry refused: a send/attach transport is already in flight for this chat');
+      rollbackFailedTurn(spec, 'ongoing', 'Another message is already in flight in this chat.');
+      return;
+    }
+    // ── RESEND PRE-FLIGHT (2026-09-26) ──
+    // The captcha rejection is an AIRTIGHT no-start proof (the challenge
+    // gate runs before the model — R2 §3.8), so id reuse is safe and
+    // 'unknown' may proceed (the onMessageOngoing net catches the rare
+    // "another task started meanwhile" miss). But the SERVER's own truth
+    // still wins when we CAN read it: 'self' → the parked turn is ALREADY
+    // running (a half-registered attempt) → listen, never re-send;
+    // 'other' → another message owns the chat → stand down.
+    const gate = await resendPreFlight(spec.activeChatId, spec.assistantId);
+    if (chatIdRef.current !== spec.activeChatId) return; // chat switched under the probe
+    // Post-probe re-check (the probe is async — up to 8 s): a user send or
+    // a quiet-close re-attach may have taken the wire during the gap. If
+    // anything live owns the chat now, this verified retry stands down
+    // instead of installing a second wire send.
+    if (hasLiveSendTransport() || busyRetryRef.current !== null) {
+      console.warn('[chat] captcha retry stood down: a transport took the wire while the pre-flight probe ran');
+      return;
+    }
+    if (gate === 'self') {
+      console.warn('[chat] captcha retry stood down: the parked turn is already running server-side — attaching instead of resending');
+      applyMessages(prev =>
+        prev.some(m => m.id === spec.assistantId) ? prev : [...prev, spec.assistantMsg],
+      );
+      activeTurnAssistantIdRef.current = spec.assistantId;
+      await attachLiveStream(spec.assistantId);
+      return;
+    }
+    if (gate === 'other') {
+      console.warn('[chat] captcha retry stood down: another task is running in this chat — rolling the parked turn back');
+      rollbackFailedTurn(spec, 'ongoing', 'Another message is currently running in this chat.');
+      await probeRunningTasks({ reattach: true });
+      return;
+    }
+    // 'clear' | 'unknown' → the verified retry proceeds.
+    // [WAVE47] A PARKED-FROM-BUSY new-chat turn recreates its chat first:
+    // nothing reached the server since the busy rejection, so the old id is
+    // still dead. (A park fired by an IN-STREAM captcha demand keeps the
+    // same id — the server accepted it before challenging.)
+    let activeSpec = spec;
+    if (spec.createdChat && spec.parkedFromBusy) {
+      const freshId = await recreateChatForRetry(spec);
+      if (!freshId) {
+        console.warn('[chat][handleCaptchaSolved] fresh chat creation failed — rolling the parked turn back');
+        rollbackFailedTurn(spec, 'concurrency', 'Could not start a new chat for the retry.');
+        return;
+      }
+      activeSpec = { ...spec, activeChatId: freshId, activeSessionId: freshId, parkedFromBusy: false };
+      if (chatIdRef.current !== freshId) return;
+      if (hasLiveSendTransport() || busyRetryRef.current !== null) return;
+    }
     // Clear any error state from the challenged attempt; the same assistant
     // bubble keeps collecting the retried stream's tokens.
     applyMessages(prev => prev.map(m =>
-      m.id === spec.assistantId ? { ...m, done: false, error: null } : m
+      m.id === activeSpec.assistantId ? { ...m, done: false, error: null } : m
     ));
     setIsStreaming(true);
     const controller = new AbortController();
     abortControllerRef.current = controller;
-    await runStream(spec, controller, captchaVerifyParam);
-  }, [applyMessages, runStream, clearCaptchaFallback, setIsStreaming]);
+    await runStream(activeSpec, controller, captchaVerifyParam);
+  }, [applyMessages, runStream, clearCaptchaFallback, setIsStreaming, rollbackFailedTurn, hasLiveSendTransport, attachLiveStream, probeRunningTasks, recreateChatForRetry]);
 
   // Task 20 FIX 1c: publish the latest handleCaptchaSolved for
   // parkTurnForCaptcha's background-mint recovery (ref avoids the
@@ -3617,6 +4577,11 @@ export default function ChatScreen() {
       // Create chat if needed
       let activeChatId = chatId;
       let activeSessionId = sessionId;
+      // [WAVE47] THIS send creates the chat — a busy-class failure of this
+      // turn means the chat NEVER landed server-side, so its retries start
+      // FRESH chats (scheduleBusyRetry's new-chat busy path) and a terminal
+      // rollback unbinds the dead id (rollbackFailedTurn).
+      const chatWasCreated = !activeChatId;
 
       if (!activeChatId) {
         // R3 §7.9 create-payload parity: agent-mode chats MUST be filed as
@@ -3723,6 +4688,8 @@ export default function ChatScreen() {
         cfg,
         sentWithParam: !!captchaToken,
         isFirstTurn: firstSend,
+        // [WAVE47] chat-creating turn marker (see the capture above).
+        createdChat: chatWasCreated,
       };
       // Task 39-3: the spec captured the chips — NOW the composer clears
       // them (mirror of the text clearing; from here the files live on the
@@ -3749,6 +4716,20 @@ export default function ChatScreen() {
         return;
       }
 
+      // ── IN-FLIGHT HARD LOCK (2026-09-26 — "the double send must NEVER
+      // happen, even via bug") ──
+      // The render-path send guard above is the FIRST line (isStreaming /
+      // unfinishedTurn / serverRunning). This is the LAST line: the engine
+      // itself refuses to install a second concurrent send when a live
+      // transport, a pending quiet-close re-attach, or a pending busy resend
+      // already owns this chat's wire. A refusal can only mean a UI bug
+      // raced past the guard — we throw, the catch below discards this
+      // turn's leftovers, and NO second completions POST ever rides the
+      // wire for the same chat.
+      if (hasLiveSendTransport() || busyRetryRef.current !== null) {
+        throw new Error('Another message is already in flight in this chat.');
+      }
+
       const controller = new AbortController();
       abortControllerRef.current = controller;
       captchaAttemptsRef.current = 0;
@@ -3759,7 +4740,13 @@ export default function ChatScreen() {
       console.error('[chat] send error:', err);
       showErrorToast(err, 'Failed to send message');
       discardFailedAssistant(assistantId);
-      setIsStreaming(false);
+      // 2026-09-26 hardening: only release the streaming flag when NO live
+      // (non-aborted) transport remains. If the in-flight hard lock refused
+      // this send because another stream still owns the chat's wire (a UI
+      // bug raced past the send guard), blindly flipping streaming false
+      // would kill the LIVE stream's pause button — the refusal must cost
+      // only THIS turn, never the in-flight one.
+      if (!hasLiveSendTransport()) setIsStreaming(false);
       // Task 39-3: createChat failed but the user bubble STAYS (parity) —
       // the message consumed the chips, so clear them like the text
       // (subtractive — later-added chips are the next turn's).
@@ -3769,7 +4756,7 @@ export default function ChatScreen() {
       // Persist the surviving messages — a failed turn must not break the chat.
       await persistTurn();
     }
-  }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream, parkTurnForCaptcha, discardFailedAssistant, attachLiveStream, probeRunningTasks, setIsStreaming, token]);
+  }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream, parkTurnForCaptcha, discardFailedAssistant, attachLiveStream, probeRunningTasks, setIsStreaming, hasLiveSendTransport, token]);
 
   const handleStop = useCallback(() => {
     // Which turn is live? Attach mode listens by message id; an own turn by
@@ -3786,7 +4773,7 @@ export default function ChatScreen() {
       void stopTask(stopId);
     }
     // Kill the quiet-close re-attach loop AND any pending busy auto-resend:
-    // an explicit stop ends the turn locally — no re-attach, no 7 s resend,
+    // an explicit stop ends the turn locally — no re-attach, no 10 s resend,
     // pause button settles to send.
     clearQuietCloseTimer();
     clearBusyRetry();
@@ -4077,6 +5064,16 @@ export default function ChatScreen() {
             //     newest end is auto-scrolled to it whenever content
             //     changes — the NATIVE stick-to-bottom.
             maintainVisibleContentPosition={MCP_CONFIG}
+            // Inverted: the ListHeader renders BEFORE data index 0 = the
+            // VISUAL BOTTOM (below the newest row) — exactly where the
+            // in-flight turn's loader belongs (Windows MessageList.tsx
+            // :198-207 user directive: the dot-grid loader alone rides under
+            // the streaming bubble — NO pill, NO "Responding" text). Mounted
+            // ONLY while a turn streams (own send/attach listener — including
+            // quiet-close re-attach windows, where isStreaming stays true);
+            // StreamLoader self-gates on `visible` and is decorative
+            // (pointerEvents none inside).
+            ListHeaderComponent={isStreaming ? <StreamLoader visible /> : null}
             // Inverted: the ListFooter renders AFTER the last (oldest) item
             // = the VISUAL TOP — exactly where the older-page shimmer
             // belongs (ListHeader would sit at the visual bottom).
@@ -4159,8 +5156,8 @@ export default function ChatScreen() {
           isAgentMode={isAgentMode}
           onToggleMode={handleToggleMode}
           modeLocked={chatStarted}
-          onSync={handleSyncChat}
-          syncing={syncing}
+          onReload={handleReloadChat}
+          reloading={reloading}
           config={config}
           onConfigChange={patchConfig}
           onAssetsPicked={handleAssetsPicked}

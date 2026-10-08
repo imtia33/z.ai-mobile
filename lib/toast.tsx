@@ -52,7 +52,9 @@
  *     ToastManager.hide(ids?: string | string[] | 'all') => void
  *   - variant: 'default' | 'accent' | 'success' | 'warning' | 'danger'
  *   - placement: 'top' | 'bottom' (default 'top'); duration default 4000 ms
- *     ('persistent' disables auto-hide); icon: ReactNode; actionLabel +
+ *     ('persistent' disables auto-hide) — NOTE: this bridge overrides that
+ *     flat 4000 default with the severity table below (SEVERITY_DURATION_MS)
+ *     whenever the caller passes no duration; icon: ReactNode; actionLabel +
  *     onActionPress({ show, hide }) render a variant-styled action Button.
  *   - HeroUINativeProvider wraps its children in ToastProvider UNCONDITIONALLY
  *     (provider.js:75) unless config.toast === false | 'disabled' — our
@@ -98,7 +100,9 @@ export interface ToastInputConfig {
   isSwipeable?: boolean;
   /** Animation configuration (false | 'disabled' | 'disable-all' | custom object). */
   animation?: ToastRootAnimation;
-  /** Auto-hide delay in ms, or 'persistent'. Default: 4000. */
+  /** Auto-hide delay in ms, or 'persistent'. Default: severity-based
+   *  (default/accent/success 10 s · warning 12 s · danger 15 s — see
+   *  SEVERITY_DURATION_MS), NOT heroui's flat 4000 ms. */
   duration?: number | 'persistent';
   /** Explicit id — showing a second toast with the same id is a no-op in heroui. */
   id?: string;
@@ -165,24 +169,78 @@ export function unregisterToastBridge(): void {
 }
 
 /**
+ * Severity-based default auto-hide durations — Windows port (wave-58
+ * src/lib/toast.tsx:180-184 PURGE_TIMEOUT_MS, itself VS Code
+ * notificationsToasts.ts:53-57). Applied when the caller passes NO explicit
+ * `duration`, replacing heroui's flat 4000 ms: errors are this app's main
+ * monitoring surface (stream/SSE failures, send errors) and 4 s is too fast
+ * to read. Nothing is lost — heroui toasts stay swipe-dismissable
+ * (`isSwipeable` defaults true), so longer-lived errors cost nothing.
+ */
+const SEVERITY_DURATION_MS: Record<ToastVariant, number> = {
+  default: 10000,
+  accent: 10000,
+  success: 10000,
+  warning: 12000,
+  danger: 15000,
+};
+
+/**
+ * Default `duration` from the variant. Applied HERE in the module bridge —
+ * not per call site — so plain-string inputs and every existing caller
+ * inherit the severity table with zero edits. Explicit numbers and
+ * 'persistent' (the loading/mini pills pass it) pass through untouched.
+ */
+function applySeverityDuration(input: ToastInput): ToastInput {
+  if (typeof input === 'string') {
+    // String input = 'default' severity → the 10 s info default.
+    return { label: input, duration: SEVERITY_DURATION_MS.default };
+  }
+  if (input.duration === undefined) {
+    return {
+      ...input,
+      duration: SEVERITY_DURATION_MS[input.variant ?? 'default'],
+    };
+  }
+  return input;
+}
+
+/**
  * Show a toast from anywhere — components, api layers, stream callbacks.
  * Accepts a plain string or a ToastInputConfig (see heroui toast.md for the
  * full shape). Queues safely when <ToastHost /> is not mounted yet.
  */
 export function showToast(input: ToastInput): void {
+  const resolved = applySeverityDuration(input);
   if (!bridgeShow) {
     warnUnregistered();
     if (pendingQueue.length >= MAX_QUEUED_TOASTS) pendingQueue.shift();
-    pendingQueue.push(input);
+    pendingQueue.push(resolved);
     return;
   }
-  bridgeShow(input);
+  bridgeShow(resolved);
 }
 
 /** Dismiss every visible toast (e.g. when opening a fresh chat). */
 export function hideAllToasts(): void {
   if (!bridgeHide) return;
   bridgeHide('all');
+}
+
+/**
+ * Dismiss ONE toast by the id it was shown with — Windows wave45 API parity
+ * (src/lib/toast.tsx:298-302). heroui's ToastManager.hide(ids) already accepts
+ * a single id and heroui ids ARE the caller-supplied ids, so unlike Windows no
+ * id side-table is needed: guard and forward. Use case: clear a chat-scoped
+ * persistent toast (e.g. a "reconnecting…" monitoring pill) when its
+ * precondition disappears — without nuking everyone else's toasts via
+ * hideAllToasts(). No current external caller passes `id` (only the internal
+ * loading/mini pills do), so this is pure API completeness.
+ */
+export function hideToastById(id: string): void {
+  if (!id) return;
+  if (!bridgeHide) return;
+  bridgeHide(id);
 }
 
 /** Longest error description kept before truncation (with ellipsis). */
@@ -416,8 +474,10 @@ export function showLoadingToast(config: {
 
   return {
     id,
-    succeed: (label?: string) => settle({ phase: 'success', label }, 900),
-    fail: (label?: string) => settle({ phase: 'error', label }, 1600),
+    // Settle timings per Windows (src/lib/toast.tsx:573-574): the settled
+    // state must stay readable — 900/1600 ms was a near-subliminal flash.
+    succeed: (label?: string) => settle({ phase: 'success', label }, 2000),
+    fail: (label?: string) => settle({ phase: 'error', label }, 3500),
   };
 }
 

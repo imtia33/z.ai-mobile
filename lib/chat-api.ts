@@ -83,6 +83,48 @@ export function classifyLimitError(code: unknown, message: string): LimitKind | 
   return null;
 }
 
+// ─── "Message ongoing" rejection (2026-09-26 — the double-send poison) ──────
+//
+// DEVICE EVIDENCE (user, Windows port): "if a stream is ongoing or a message
+// is ongoing, if another message is sent in that chat, it will fail as
+// message ongoing, but will brick up the chat as well … the retry mechanism
+// is not perfect enough and even though chat started and unable to detect
+// it, it resends again — which bricked it up."
+//
+// The z.ai server holds a PER-CHAT generation lock: while any message is
+// running in a chat, a new completions POST for that chat is REJECTED with
+// an ongoing-class error (machine codes like MESSAGE_IS_ONGOING variants
+// and/or human text like "a message is ongoing in this chat" / "正在生成").
+// The web never sees this rejection because its composer is disabled while
+// a turn runs — but an app whose send guard misses (transport death,
+// re-open race, another device's turn) WILL see it. The rejection itself is
+// harmless — the poison was the AUTO-RETRY: the busy classifier could match
+// the same text ("concurrent…" → concurrency → busy, or "busy/capacity"
+// phrasing) and schedule a 7 s resend of the SAME ids, again and again, while
+// the server-side turn ran — each resend carrying the same
+// current_user_message_id anchor into a chat whose agent session was
+// mid-run. That feedback loop is what bricked the chat.
+//
+// This classifier recognizes the rejection family across machine codes,
+// English phrasings and localized (zh) server text. It MUST be consulted
+// BEFORE any limit/busy classification everywhere a failure is triaged.
+const ONGOING_CODE_RE =
+  /(?:MESSAGE|CHAT|SESSION|TASK|COMPLETION|REQUEST)[_-]?(?:IS[_-])?(?:ONGOING|IN_PROGRESS|INPROGRESS|PROCESSING)|(?:ONGOING|IN_PROGRESS)[_-]?(?:MESSAGE|TASK|CHAT|REQUEST)/i;
+const ONGOING_TEXT_RE =
+  /(?:message|response|reply|task|generation|completion|request)[^\n.。]{0,40}(?:is|are|was|being)[^\n.。]{0,20}(?:ongoing|in progress|running|processing|being processed|being generated)|(?:another|a|one|current|previous|pending)[^\n.。]{0,20}(?:message|response|reply|task|generation)[^\n.。]{0,30}(?:running|processing|progress|ongoing)|still[^\n.。]{0,15}(?:generating|processing|responding|running)|wait[^\n.。]{0,30}(?:for the|until the|till the)?[^\n.。]{0,15}(?:current|previous|ongoing|existing)[^\n.。]{0,15}(?:message|response|reply|task|generation)\s+(?:to\s+)?(?:finish|complete|ends?)|(?:chat|session|conversation)[^\n.。]{0,15}(?:is|has)[^\n.。]{0,15}(?:ongoing|busy|processing|generating)|正在(?:生成|处理|回复|输出|运行)|有[^\n。]{0,8}正在(?:生成|处理|回复)的?(?:消息|回复|内容|任务)|请等待[^\n。]{0,12}(?:完成|结束|生成)|稍候[^\n。]{0,10}(?:当前|上一)(?:条)?(?:消息|回复)/i;
+
+/** Is this failure the server's per-chat generation-lock rejection ("a
+ *  message is ongoing in this chat")? Such a rejection proves the CHAT has
+ *  a live server-side turn — the caller must NEVER auto-resend the same ids
+ *  (the double-send poison) and should instead recover by listening to the
+ *  ongoing turn. */
+export function isMessageOngoingRejection(code: unknown, message: string): boolean {
+  const codeStr = code == null ? '' : String(code);
+  const text = `${codeStr} ${message ?? ''}`;
+  if (ONGOING_CODE_RE.test(codeStr)) return true;
+  return ONGOING_TEXT_RE.test(text);
+}
+
 // ─── Chat list ──────────────────────────────────────────────────────────
 
 // R3 L1 `type` param — LIVE-BUNDLE CORRECTION (worklog Task 24): the web's
@@ -319,6 +361,19 @@ export interface SSECallbacks {
    * a retry, exactly like the web's "restore user input to chat box".
    */
   onLimitHit?: (kind: LimitKind, code: string, message: string) => void;
+  /**
+   * "Message ongoing" rejection (2026-09-26): the server's per-chat
+   * generation lock refused this send because ANOTHER message is already
+   * running in the chat. This is NOT a limit-class failure and NEVER a
+   * retry-class one — the turn did not start, but the CHAT is busy with a
+   * live server-side turn. When wired, ongoing-class errors route here
+   * INSTEAD of onLimitHit/onError (checked BEFORE the limit classifier —
+   * "concurrent message…" text would otherwise classify as busy and
+   * auto-resend the same ids: the double-send poison that bricked chats).
+   * The consumer must roll THIS turn back (it never started) and recover
+   * by listening to the ongoing turn — never by resending.
+   */
+  onMessageOngoing?: (code: string, message: string) => void;
 }
 
 // ─── V2 completion protocol detection (2026-09-27 research, worklog R3/R4/R10) ──
@@ -444,6 +499,15 @@ export async function streamChatCompletion(
     finished = true;
     cleanup?.();
     const error = err instanceof Error ? err : new Error(String(err));
+    // "Message ongoing" rejection (transport-level: HTTP 4xx body carrying
+    // the per-chat generation-lock text, e.g. "HTTP 400 {…message is
+    // ongoing…}"). Checked BEFORE the 429/limit routing — an ongoing-class
+    // body that also says "concurrent"/"busy" must never reach the
+    // busy-retry path (the double-send poison).
+    if (callbacks.onMessageOngoing && isMessageOngoingRejection('', error.message)) {
+      callbacks.onMessageOngoing('', error.message);
+      return;
+    }
     // Limit-family routing for transport-level failures: a native non-200
     // surfaces as "HTTP <status> <body>" — a 429 there is the same
     // rate-limit rollback family as the in-stream codes (R2 §6.3). In-stream
@@ -781,6 +845,16 @@ function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: (viaPh
           callbacks.onCaptchaRequired(code, msg);
           return;
         }
+        // "Message ongoing" rejection — BEFORE the limit classifier (an
+        // ongoing-class text like "a concurrent message is being processed"
+        // would classify as concurrency → busy → 7 s resend of the same ids
+        // while the server turn runs: the double-send poison that bricked
+        // chats). The turn never started; the CHAT is busy — the consumer
+        // rolls this turn back and listens to the ongoing one instead.
+        if (callbacks.onMessageOngoing && isMessageOngoingRejection(code, msg)) {
+          callbacks.onMessageOngoing(String(code), msg);
+          return;
+        }
         // R2 §6.3 limit family: route BEFORE the generic onError so the
         // screen can roll the turn back (bubbles removed + composer text
         // restored) instead of leaving a dead [Error: …] bubble.
@@ -924,9 +998,11 @@ export async function fetchRunningTasks(): Promise<RunningTask[] | null> {
     // empty answer (the callers' settle logic may run). Any other failure
     // (network / timeout / 401-expired) returns null = truth UNKNOWN: the
     // callers then stay on the safe side and never settle a possibly-live
-    // turn on missing data.
+    // turn on missing data. (401 is NOT definitive: the token may be
+    // mid-refresh / recoverable — a definitive empty there could settle a
+    // live turn and unblock a double-send.)
     const status = (e as { status?: unknown } | null)?.status;
-    if (status === 403 || status === 401) return [];
+    if (status === 403) return [];
     return null;
   }
 }

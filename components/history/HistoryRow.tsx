@@ -27,34 +27,60 @@
  *     POST /api/v1/chats/{id}/archive body {archived:true} (R3 P2) and
  *     wire it here.
  *
+ * PERF (Windows round-44 parity): exported as React.memo with a custom
+ * comparator — the drawer's single-open ⋯-menu state re-creates renderItem
+ * on every toggle, which used to re-render ALL visible rows. The contract
+ * below is built for that comparator: the row takes the chat OBJECT plus
+ * drawer-owned STABLE callbacks (no per-row closures baked here) — inline
+ * arrows at the call site would defeat the memo (the Windows drawer still
+ * has that bug; we port the fix, not the bug).
+ *
  * RULES.md: every string inside <Text>; menu items ≥ 44px tall.
  */
-import React from 'react';
+import React, { memo } from 'react';
 import { View, Text, Pressable, useColorScheme, Alert, StyleSheet } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { theme, resolveScheme, dropdownShadowStyle } from '@/constants/tokens';
+import type { ChatSummary } from '@/lib/types';
+
+/**
+ * Row payload — both ChatSummary (R3 L1) and Chat (R3 L2 pinned) satisfy it
+ * structurally. Items keep object identity across drawer re-renders (state
+ * arrays are replaced wholesale on fetch, never mutated in place), which is
+ * what the memo comparator's `chat` identity check relies on.
+ */
+export type HistoryChat = Pick<ChatSummary, 'id' | 'title' | 'type' | 'updated_at'>;
 
 interface HistoryRowProps {
-  /** Chat title (summary). Falls back to the italic "New chat" placeholder. */
-  title: string;
+  /** Drawer row key (FlatList key: `pin-${id}` / `${id}`) — forwarded on
+   *  menu open/close so the drawer tracks its single-open menu without
+   *  per-row closures in the render output. */
+  rowKey: string;
+  /** Row payload (title falls back to the italic "New chat" placeholder). */
+  chat: HistoryChat;
   /** Active-chat highlight (Amplify: urlId === item.urlId). */
   isActive: boolean;
-  /** Current pinned state (drives Pin/Unpin label). */
+  /** Current pinned state (drives Pin/Unpin label + toggle direction). */
   pinned: boolean;
   /** Whether the ⋯ menu is open for this row (drawer-owned, single-open). */
   menuOpen: boolean;
-  onMenuOpenChange: (open: boolean) => void;
-  /** Row press → open the chat (drawer closes itself + calls onOpenChat). */
-  onOpen: () => void;
-  /** Pin/Unpin (POST /pin, explicit {pinned} body — wired in the drawer). */
-  onTogglePin: () => void;
-  /** Delete (DELETE /chats/{id} — confirmed below via Alert.alert). */
-  onDelete: () => void;
+  /** Drawer-owned STABLE callback — (rowKey, open). */
+  onMenuOpenChange: (key: string, open: boolean) => void;
+  /** Drawer-owned STABLE callback — row press → open the chat (the drawer
+   *  closes itself + calls onOpenChat with the row hint). */
+  onOpen: (chat: HistoryChat) => void;
+  /** Drawer-owned STABLE callback — Pin/Unpin (POST /pin, explicit
+   *  {pinned} body — wired in the drawer). */
+  onTogglePin: (chatId: string, next: boolean) => void;
+  /** Drawer-owned STABLE callback — Delete (DELETE /chats/{id} — confirmed
+   *  below via Alert.alert). */
+  onDelete: (chatId: string) => void;
 }
 
-export function HistoryRow({
-  title,
+function HistoryRowImpl({
+  rowKey,
+  chat,
   isActive,
   pinned,
   menuOpen,
@@ -78,23 +104,23 @@ export function HistoryRow({
    * Display label: fall back to "New chat" when no title has been generated
    * yet (HistoryItem.tsx:45 — displayLabel + italic placeholder styling).
    */
-  const displayLabel = title.trim() || 'New chat';
-  const isPlaceholder = !title.trim();
+  const displayLabel = chat.title.trim() || 'New chat';
+  const isPlaceholder = !chat.title.trim();
 
   const handleDeletePress = () => {
-    onMenuOpenChange(false);
+    onMenuOpenChange(rowKey, false);
     Alert.alert(
       'Delete Chat?',
       `You are about to delete ${displayLabel}.\n\nAre you sure you want to delete this chat?`,
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete', style: 'destructive', onPress: onDelete },
+        { text: 'Delete', style: 'destructive', onPress: () => onDelete(chat.id) },
       ],
     );
   };
 
   const handleRenamePress = () => {
-    onMenuOpenChange(false);
+    onMenuOpenChange(rowKey, false);
     // Deferred (review-4e §7.3): no title-only endpoint in R1–R12. Rename
     // needs GET /chats/{id} + POST /chats/{id} full-replace; from a summary
     // row that would clobber server history (LWW trap).
@@ -105,15 +131,15 @@ export function HistoryRow({
   };
 
   const handlePinPress = () => {
-    onMenuOpenChange(false);
-    onTogglePin();
+    onMenuOpenChange(rowKey, false);
+    onTogglePin(chat.id, !pinned);
   };
 
   return (
     <View style={[styles.rowWrap, isActive && { backgroundColor: activeRowBg }]}>
       <Pressable
-        onPress={onOpen}
-        onLongPress={() => onMenuOpenChange(true)}
+        onPress={() => onOpen(chat)}
+        onLongPress={() => onMenuOpenChange(rowKey, true)}
         delayLongPress={350}
         accessibilityRole="button"
         accessibilityLabel={displayLabel}
@@ -136,7 +162,7 @@ export function HistoryRow({
 
       {/* Trailing ⋯ — always-visible row action (hover-actions replacement) */}
       <Pressable
-        onPress={() => onMenuOpenChange(!menuOpen)}
+        onPress={() => onMenuOpenChange(rowKey, !menuOpen)}
         accessibilityRole="button"
         accessibilityLabel="Chat actions"
         hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
@@ -154,7 +180,7 @@ export function HistoryRow({
           {/* Row-local backdrop: tap anywhere on the row to dismiss */}
           <Pressable
             accessibilityLabel="Close actions menu"
-            onPress={() => onMenuOpenChange(false)}
+            onPress={() => onMenuOpenChange(rowKey, false)}
             style={StyleSheet.absoluteFill}
           />
           {/* ⋯ menu — plain RN Views (no new deps) */}
@@ -201,6 +227,36 @@ export function HistoryRow({
     </View>
   );
 }
+
+/**
+ * Memoized HistoryRow — see the PERF note in the file header.
+ *
+ * The comparator covers the FULL prop surface:
+ *  - `chat` by IDENTITY — state array items are replaced wholesale on fetch
+ *    and never mutated, so identity equality implies unchanged title/type;
+ *    a fresh fetch (present()/refresh()/title SSE) naturally re-renders.
+ *  - rowKey / isActive / pinned / menuOpen as scalars — a ⋯-menu toggle
+ *    flips `menuOpen` for exactly ONE row, so only that row re-renders.
+ *  - the four callbacks by reference — all drawer-owned useCallbacks with
+ *    stable deps (inline arrows at the call site would defeat this).
+ *
+ * useColorScheme stays INSIDE the impl: React.memo blocks prop-driven
+ * re-renders, not hook-driven ones, so scheme flips still repaint the row.
+ */
+export const HistoryRow = memo(
+  HistoryRowImpl,
+  (a, b) =>
+    a.chat === b.chat &&
+    a.rowKey === b.rowKey &&
+    a.isActive === b.isActive &&
+    a.pinned === b.pinned &&
+    a.menuOpen === b.menuOpen &&
+    a.onMenuOpenChange === b.onMenuOpenChange &&
+    a.onOpen === b.onOpen &&
+    a.onTogglePin === b.onTogglePin &&
+    a.onDelete === b.onDelete,
+);
+HistoryRow.displayName = 'HistoryRow';
 
 const styles = StyleSheet.create({
   rowWrap: {

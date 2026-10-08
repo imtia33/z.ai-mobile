@@ -10,10 +10,27 @@
  *
  * Structure port: card list ("Agent output"), per-card type icon + name + host, tap →
  * open. If a file happens to be a workspace path (no URL), it hands off to the viewer.
+ *
+ * [I18 — Windows workbench/AgentOutput.tsx (12-F20) portable subset]: the
+ * collapsible section header (VS Code twistie chevron, 120ms ease-out,
+ * expanded by default so first paint matches the old always-open layout)
+ * and the 120ms fade-in entrances for artifact rows. The bridge-mirror
+ * enrichment (working-set strip, Keep/Revert, approval entry, error row,
+ * streaming pin/jump pill) is NOT ported — it consumes the Electron
+ * agent-store mirrors mobile has no bridge for (A12 #9/#10: data-blocked
+ * until the relay/bridge track lands; error/empty stay screen-level in
+ * WorkspaceStates).
  */
 
-import React, { memo, useMemo } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import { Linking, Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import Reanimated, {
+  Easing,
+  FadeIn,
+  useAnimatedStyle,
+  useDerivedValue,
+  withTiming,
+} from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import type { MessageFile } from '../../lib/types';
 import { SetiGlyph } from './SetiGlyph';
@@ -73,6 +90,10 @@ const WEB_DEV = agentScenes.web_dev;
 const SCENE_TEXT = `${WEB_DEV}B3`;
 const SCENE_FILL = `${WEB_DEV}2E`;
 
+/** VS Code tree-twistie timing (Windows AgentHeader: 120ms ease-out).
+ *  Module constant — stable animation-config identity (wave-12 hardening). */
+const TWISTIE_TIMING = { duration: 120, easing: Easing.out(Easing.cubic) } as const;
+
 const createStyles = (t: ColorPalette) =>
   StyleSheet.create({
     section: { marginTop: 8, paddingHorizontal: 12 },
@@ -111,52 +132,84 @@ export const AgentOutput = memo(({ files, onOpenWorkspaceFile }: AgentOutputProp
   const scheme = resolveScheme(useColorScheme()) as IconScheme;
   const t = theme(scheme);
   const styles = useMemo(() => createStyles(t), [t]);
+
+  // [I18] Collapsible artifact section (Windows 12-F20 item 2, portable
+  // subset) — expanded by default so the first paint matches the previous
+  // always-open layout; a manual toggle sticks.
+  const [open, setOpen] = useState(true);
+
+  // Crash-safe twistie rotation (useDerivedValue numeric → stringified DEG —
+  // the ThinkingPanel pattern; never stringify an animation object, that is
+  // the `stod: no conversion` crash family). Closed points right (0°), open
+  // rotates +90°.
+  const twistie = useDerivedValue(() => withTiming(open ? 90 : 0, TWISTIE_TIMING));
+  const twistieStyle = useAnimatedStyle(() => ({
+    transform: [{ rotate: `${twistie.value}deg` }],
+  }));
+
   if (!files || files.length === 0) return null;
 
   return (
     <View style={styles.section}>
-      <View style={styles.sectionHeader}>
+      {/* [I18] Collapsible header (VS Code twistie) — the whole header row
+          toggles; count badge doubles as the collapsed summary. */}
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={open ? 'Collapse agent output' : 'Expand agent output'}
+        accessibilityState={{ expanded: open }}
+        onPress={() => setOpen((v) => !v)}
+        style={styles.sectionHeader}
+        hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+      >
+        <Reanimated.View style={twistieStyle}>
+          <Icon name="chevron-right" size={14} color={WEB_DEV} />
+        </Reanimated.View>
         <Icon name="gesture-tap-button" size={15} color={WEB_DEV} />
         <Text style={styles.sectionTitle}>Agent output</Text>
         <Text style={styles.count}>{files.length}</Text>
-      </View>
-      {files.slice(0, 12).map((file, i) => {
-        const name = file.name || file.url.split('/').pop() || `artifact ${i + 1}`;
-        const def = iconDefFor(file, scheme);
-        const isUrl = typeof file.url === 'string' && file.url.startsWith('http');
-        const handlePress = (): void => {
-          if (isUrl) void Linking.openURL(file.url);
-          else onOpenWorkspaceFile?.(file.url);
-        };
-        return (
-          <Pressable
-            key={`${file.url}-${i}`}
-            accessibilityRole="button"
-            accessibilityLabel={`Open artifact ${name}`}
-            onPress={handlePress}
-            style={({ pressed }) => [styles.card, pressed && { opacity: 0.7 }]}
-          >
-            {/* VS Code file representation — Seti glyph in its 16px box with
-                the theme's own fontColor (unaffected by app palette).
-                boxSize/height are PINNED to the pre-2× tree scale (20/26):
-                these are artifact-card icons, not the file tree, so the 2×
-                tree request (2026-09-23) doesn't inflate them; the height-
-                derived glyph font keeps the rendering pixel-identical. */}
-            <SetiGlyph def={def} boxSize={20} height={26} />
-            <View style={styles.cardText}>
-              <Text style={styles.cardName} numberOfLines={1}>
-                {name}
-              </Text>
-              <Text style={styles.cardMeta} numberOfLines={1}>
-                {file.type ? `${file.type} · ` : ''}
-                {isUrl ? hostOf(file.url) : 'workspace file'}
-              </Text>
-            </View>
-            <Icon name="chevron-right" size={16} color={t.muted} />
-          </Pressable>
-        );
-      })}
-      {files.length > 12 && (
+      </Pressable>
+      {open &&
+        files.slice(0, 12).map((file, i) => {
+          const name = file.name || file.url.split('/').pop() || `artifact ${i + 1}`;
+          const def = iconDefFor(file, scheme);
+          const isUrl = typeof file.url === 'string' && file.url.startsWith('http');
+          const handlePress = (): void => {
+            if (isUrl) void Linking.openURL(file.url);
+            else onOpenWorkspaceFile?.(file.url);
+          };
+          return (
+            // [I18] 120ms fade-in entrance (Windows ao-fadein) — runs on
+            // mount, so a NEW artifact appearing mid-run fades in while
+            // existing keys never re-animate.
+            <Reanimated.View key={`${file.url}-${i}`} entering={FadeIn.duration(120)}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Open artifact ${name}`}
+                onPress={handlePress}
+                style={({ pressed }) => [styles.card, pressed && { opacity: 0.7 }]}
+              >
+                {/* VS Code file representation — Seti glyph in its 16px box with
+                    the theme's own fontColor (unaffected by app palette).
+                    boxSize/height are PINNED to the pre-2× tree scale (20/26):
+                    these are artifact-card icons, not the file tree, so the 2×
+                    tree request (2026-09-23) doesn't inflate them; the height-
+                    derived glyph font keeps the rendering pixel-identical. */}
+                <SetiGlyph def={def} boxSize={20} height={26} />
+                <View style={styles.cardText}>
+                  <Text style={styles.cardName} numberOfLines={1}>
+                    {name}
+                  </Text>
+                  <Text style={styles.cardMeta} numberOfLines={1}>
+                    {file.type ? `${file.type} · ` : ''}
+                    {isUrl ? hostOf(file.url) : 'workspace file'}
+                  </Text>
+                </View>
+                <Icon name="chevron-right" size={16} color={t.muted} />
+              </Pressable>
+            </Reanimated.View>
+          );
+        })}
+      {open && files.length > 12 && (
         <Text style={styles.more}>+{files.length - 12} more artifacts</Text>
       )}
     </View>

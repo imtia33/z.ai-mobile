@@ -92,13 +92,21 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [systemScheme, setSystemScheme] = useState<'light' | 'dark' | null>(() =>
     normalizeScheme(Appearance.getColorScheme()),
   );
+  /** True once the stored pref has been read (the first apply is the
+   *  authoritative one — never stomp Appearance with the boot default).
+   *  Without it the mount-time apply forces the 'dark' default and every
+   *  stored-LIGHT user sees a dark flash until SecureStore resolves. */
+  const [booted, setBooted] = useState(false);
 
   // Boot: load the stored pref (async — render with the dark-first default
   // in the meantime; SecureStore resolves in milliseconds).
   useEffect(() => {
     let alive = true;
     void loadThemePref().then((v) => {
-      if (alive) setPrefState(v);
+      if (alive) {
+        setPrefState(v);
+        setBooted(true);
+      }
     });
     return () => {
       alive = false;
@@ -112,7 +120,12 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // APPLY the pref — this is what every useColorScheme() in the app sees.
+  // Gated on `booted` (Windows parity): until the stored pref is read, RN's
+  // Appearance follows the OS — no forced write of the boot default, so a
+  // stored pref is never stomped mid-boot (the splash screen covers the
+  // interim frame).
   useEffect(() => {
+    if (!booted) return; // wait for the stored pref — no boot-time stomp
     const override = schemeOverrideFor(pref);
     try {
       // 'unspecified' = follow the OS (RN 0.8x setColorScheme contract).
@@ -121,7 +134,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       // Older runtimes without setColorScheme — degrade to OS-following.
       console.warn('[theme] setColorScheme unavailable:', e);
     }
-  }, [pref]);
+  }, [pref, booted]);
 
   const value = useMemo<ThemeContextValue>(() => {
     const override = schemeOverrideFor(pref);

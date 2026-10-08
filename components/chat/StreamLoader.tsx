@@ -1,0 +1,216 @@
+/**
+ * StreamLoader — I18 RN port of the Windows in-flow dot-grid stream loader
+ * (z.ai.windows/src/components/chat/Loader.tsx + loader.module.css, WAVE16).
+ *
+ * The turn's "latest part of the chat" while a stream is in flight: a bare
+ * 8×8 radial-bullseye dot grid whose dots scale 1→0→1 (2s ease-in-out) on a
+ * per-cell delay ladder — NO pill, NO "Responding" text, the loader alone
+ * (Windows user directive 2026-10, quoted in MessageList.tsx:198-207). Agent
+ * I1 mounts this as the INVERTED list's ListHeaderComponent (visual bottom)
+ * while streaming:
+ *
+ *     <StreamLoader visible={isStreaming} />
+ *
+ * CONTRACT: default export, props EXACTLY `{ visible: boolean }` — the
+ * component self-gates (null when hidden), so the mount site can render it
+ * unconditionally or conditionally.
+ *
+ * VERBATIM PORT CONTRACT ("do not improvise", Loader.tsx:1-2): the grid
+ * cells, the size classes and the delay ladder below are byte-identical to
+ * the Windows source (see the per-row comments). The only RN adaptations,
+ * per A12's port notes:
+ *   · CSS grid → 8 flexbox rows of fixed 3.2px cells (place-items: center →
+ *     alignItems/justifyContent on the cell).
+ *   · The CSS radial mask (transparent 2.8px-radius circle at center) → an
+ *     absolutely-positioned centered 5.6×5.6 View in the flat chat
+ *     background color, painted ABOVE the dots (A12: MaskedView is overkill
+ *     for 5.6px). backgroundSquare is display:none in CSS — not ported.
+ *   · The framer mount fade (opacity 0→1, 0.5s) → Reanimated FadeIn.
+ *
+ * Animation note (the ONE deliberate deviation from A12's sketch): the CSS
+ * `animation-delay` is a PHASE offset — it delays the first cycle only, and
+ * the phase offset then persists forever. `withRepeat(withDelay(...))` would
+ * re-apply the delay EVERY iteration and drift the stagger, so the delay
+ * wraps OUTSIDE the repeat: `withDelay(delay, withRepeat(...))` — cycle k of
+ * every dot starts at delay + k×2s, exactly the CSS semantics.
+ *
+ * Worklet conventions (repo / A20): shared values written only inside
+ * effects, no explicit 'worklet' directives (the babel
+ * react-native-worklets/plugin marks them; no remend is imported so the
+ * import-forwarding fragility does not apply), module-constant animation
+ * configs. 60 animated dots (the 4 grid corners are empty cells) = 60
+ * UI-thread nodes — A12 blessed this budget; every dot is a memo'd child
+ * with ONE Animated loop started on mount and released on unmount.
+ */
+import React, { memo, useEffect } from 'react';
+import { StyleSheet, View, useColorScheme } from 'react-native';
+import Reanimated, {
+  Easing,
+  FadeIn,
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
+
+import { resolveScheme, theme } from '@/constants/tokens';
+
+export interface StreamLoaderProps {
+  visible: boolean;
+}
+
+/* ─── VERBATIM grid data (Loader.tsx rows 1-8 + loader.module.css) ──────── */
+
+/** Circle size CLASS per cell (Loader.tsx; 0 = the empty corner cells). */
+const SIZE_CLASSES: number[][] = [
+  [0, 1, 2, 3, 3, 2, 1, 0], // Row 1
+  [2, 3, 4, 5, 5, 4, 3, 2], // Row 2
+  [3, 4, 8, 8, 8, 8, 4, 3], // Row 3
+  [3, 5, 8, 9, 9, 8, 5, 3], // Row 4
+  [3, 5, 8, 9, 9, 8, 5, 3], // Row 5
+  [3, 4, 8, 8, 8, 8, 4, 3], // Row 6
+  [2, 3, 4, 5, 5, 4, 3, 2], // Row 7
+  [0, 1, 2, 3, 3, 2, 1, 0], // Row 8
+];
+
+/** .sizeN → px (loader.module.css .size1/.size2/.size3/.size4/.size5/.size8/.size9). */
+const SIZE_PX: Record<number, number> = { 1: 0.3, 2: 0.6, 3: 1.3, 4: 1.9, 5: 2.6, 8: 3.5, 9: 5.9 };
+
+/** Per-cell animation-delay ladder, seconds — loader.module.css
+ *  `:nth-child(2…65)` verbatim (rows are grid children 2-9, 10-17, … 58-65;
+ *  child 1 is the display:none backgroundSquare). */
+const DELAYS: number[][] = [
+  [0, 0, 0.1, 0.2, 0.2, 0.1, 0, 0], // Row 1 (nth-child 2-9)
+  [0.1, 0.2, 0.3, 0.3, 0.3, 0.2, 0.1, 0], // Row 2 (10-17)
+  [0.1, 0.2, 0.3, 0.4, 0.4, 0.3, 0.2, 0.1], // Row 3 (18-25)
+  [0.2, 0.3, 0.4, 0.5, 0.5, 0.4, 0.3, 0.2], // Row 4 (26-33)
+  [0.2, 0.3, 0.4, 0.5, 0.5, 0.4, 0.3, 0.2], // Row 5 (34-41)
+  [0.1, 0.2, 0.3, 0.4, 0.4, 0.3, 0.2, 0.1], // Row 6 (42-49)
+  [0, 0.1, 0.2, 0.3, 0.3, 0.2, 0.1, 0], // Row 7 (50-57)
+  [0, 0, 0.1, 0.2, 0.2, 0.1, 0, 0], // Row 8 (58-65)
+];
+
+interface DotSpec {
+  size: number;
+  delay: number;
+}
+
+/** The 64-entry [size, delay] table, precomputed once at module scope. */
+const GRID: DotSpec[][] = SIZE_CLASSES.map((row, r) =>
+  row.map((cls, c) => ({ size: cls ? SIZE_PX[cls] : 0, delay: DELAYS[r][c] })),
+);
+
+/* ─── Animation ─────────────────────────────────────────────────────────── */
+
+/** scaleInOut half-cycle: 1s each half, CSS `ease-in-out` =
+ *  cubic-bezier(0.42, 0, 0.58, 1). Module constant — stable identity. */
+const HALF_CYCLE = { duration: 1000, easing: Easing.bezier(0.42, 0, 0.58, 1) } as const;
+
+/** One dot: scale 1→0→1 (2s ease-in-out) infinite, staggered by its delay
+ *  ladder entry (phase offset — see the header note for why the delay wraps
+ *  OUTSIDE withRepeat). Memo'd on primitives; the loop starts on mount and
+ *  dies with the shared value on unmount. */
+const Dot = memo(function Dot({ size, delay, tint }: { size: number; delay: number; tint: string }) {
+  const scale = useSharedValue(1);
+
+  useEffect(() => {
+    scale.value = withDelay(
+      delay * 1000,
+      withRepeat(withSequence(withTiming(0, HALF_CYCLE), withTiming(1, HALF_CYCLE)), -1, false),
+    );
+  }, [scale, delay]);
+
+  const dotStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+
+  return (
+    <View style={styles.cell}>
+      <Reanimated.View
+        style={[{ width: size, height: size, borderRadius: size / 2, backgroundColor: tint }, dotStyle]}
+      />
+    </View>
+  );
+});
+
+/* ─── Component ─────────────────────────────────────────────────────────── */
+
+function StreamLoaderImpl({ visible }: StreamLoaderProps) {
+  const scheme = resolveScheme(useColorScheme());
+  const p = theme(scheme);
+  // Loader.tsx tint classes: dark:bg-[#EDEDF0] bg-[#2D2D31].
+  const tint = scheme === 'dark' ? '#EDEDF0' : '#2D2D31';
+
+  if (!visible) return null;
+
+  return (
+    // loaderRow (MessageList.tsx:820-824): padding '6px 0 4px 2px',
+    // width: fit-content → alignSelf flex-start. Decorative → aria-hidden.
+    <Reanimated.View entering={FadeIn.duration(500)} style={styles.row} aria-hidden pointerEvents="none">
+      {/* gridContainer: repeat(8, 3.2px) cells, gap 0, padding 1.6px,
+          border-radius 0.8px, place-items center, position relative. */}
+      <View style={styles.grid}>
+        {GRID.map((row, r) => (
+          <View key={r} style={styles.gridRow}>
+            {row.map((dot, c) =>
+              dot.size > 0 ? (
+                <Dot key={c} size={dot.size} delay={dot.delay} tint={tint} />
+              ) : (
+                <View key={c} style={styles.cell} />
+              ),
+            )}
+          </View>
+        ))}
+        {/* Radial-mask approximation (A12): transparent circle 2.8px at
+            center → a 5.6×5.6 hole in the flat chat background, painted
+            AFTER the rows so it sits above the dots. */}
+        <View style={[styles.hole, { backgroundColor: p.background }]} />
+      </View>
+    </Reanimated.View>
+  );
+}
+
+const styles = StyleSheet.create({
+  // MessageList.tsx loaderRow — a hair of padding separates the grid from
+  // the last bubble's own rhythm; fit-content so the header row never
+  // paints a full-width touch plane.
+  row: {
+    paddingTop: 6,
+    paddingBottom: 4,
+    paddingLeft: 2,
+    alignSelf: 'flex-start',
+  },
+  grid: {
+    padding: 1.6,
+    borderRadius: 0.8,
+    position: 'relative',
+  },
+  gridRow: {
+    flexDirection: 'row',
+  },
+  // One 3.2px grid cell, centering its dot (place-items: center).
+  cell: {
+    width: 3.2,
+    height: 3.2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // mask: radial-gradient(circle 2.8px at center, transparent 2.8px, …) —
+  // 5.6×5.6 circle centered in the 28.8px grid box. zIndex keeps the hole
+  // above the (transformed) dots deterministically.
+  hole: {
+    position: 'absolute',
+    left: '50%',
+    top: '50%',
+    marginLeft: -2.8,
+    marginTop: -2.8,
+    width: 5.6,
+    height: 5.6,
+    borderRadius: 2.8,
+    zIndex: 1,
+  },
+});
+
+const StreamLoader = memo(StreamLoaderImpl);
+StreamLoader.displayName = 'StreamLoader';
+export default StreamLoader;
