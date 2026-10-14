@@ -39,7 +39,6 @@ import { useRouter } from 'expo-router';
 import Reanimated, { FadeInDown, Easing, cancelAnimation, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
-import { Shimmer } from '@/components/chat/markdown/ThinkingPanel';
 import { theme, resolveScheme, alpha } from '@/constants/tokens';
 
 import { ChatHeader } from '@/components/chat/ChatHeader';
@@ -82,6 +81,7 @@ import {
   MAX_UPLOAD_BYTES,
   MAX_ATTACHMENTS,
   type PickedAsset,
+  type UploadedFile,
 } from '@/lib/files';
 // File-delivery fallback (user directive, 2026-09-27): when a turn carries
 // uploaded files, the outgoing message appends per-file download URLs so the
@@ -107,6 +107,12 @@ import { showWorkspaceLimitModal } from '@/components/workbench/limit-modal';
 import { notifyRunFinished } from '@/lib/notifications';
 import { markFirstAnswerSeen } from '@/components/workbench/workspace-store';
 import StreamLoader from '@/components/chat/StreamLoader';
+// W3-SHIM sweep (Windows 4017baf / wave-12): the older-page footer row's
+// shimmer language — read-only import (FX-2 owns the component).
+import { TextShimmer } from '@/components/chat/TextShimmer';
+// [P-15 / WAVE63-analog] attachment cache-file cleanup goes through the
+// same lazy native-caps contract lib/files.ts uses for uploads.
+import { getFileSystemNext } from '@/lib/native-caps';
 
 // Task 31 (incremental chat loading) → Round 43 (inverted demand render):
 // the full server history lands in `messages`, but the FlatList is INVERTED
@@ -233,9 +239,9 @@ function ChatSpinnerImpl() {
 const ChatSpinner = React.memo(ChatSpinnerImpl);
 
 /** Coalesced stream-flush interval (ms) — the render cadence for streamed
- *  markdown. 280ms ≈ 3.5 renders/s: well under perception lag, and 10-50×
+ *  markdown. 120ms ≈ 8.3 renders/s: well under perception lag, and 10-50×
  *  fewer re-renders than per-token flushing on a fast stream. */
-const STREAM_FLUSH_MS = 280;
+const STREAM_FLUSH_MS = 120;
 /** Quiet-close re-attach loop caps: one listen per interval, growing from
  *  1.5s to the 6s cap, giving up after MAX_ATTACH_RETRIES silent closes in
  *  a row (~1 min of silence) — the partial answer stays, a later chat
@@ -427,6 +433,121 @@ function buildTemplateVariables(userName?: string | null): Record<string, string
   };
 }
 
+// ─── [WAVE14-S3] Regenerate helpers (Windows ChatScreen.tsx:190-290) ───────
+// The transport notes handleSend appends to the outgoing user text are
+// rebuilt fresh by the re-sent turn — strip them from the reused draft so
+// a note can never ride twice.
+
+/** The file-delivery fallback note (lib/file-fallback.ts NOTE_OPEN/CLOSE). */
+const FALLBACK_NOTE_RE = /\[attached-files-fallback\][\s\S]*?\[\/attached-files-fallback\]/g;
+/** Desktop's self-hosted relay note (the >50 MB agent-bridge carrier).
+ *  Mobile never writes one (no bridge/relay exists here), but a record
+ *  created on the DESKTOP app can carry it — stripping keeps the reused
+ *  draft clean either way. */
+const RELAY_NOTE_RE = /<!--\s*file-relay-note\s*-->[\s\S]*?<!--\s*\/file-relay-note\s*-->/g;
+
+/**
+ * Strip the appended transport notes (fallback + relay) from a reused user
+ * text and tidy the seams they leave behind. What remains is the ORIGINAL
+ * draft (the composer trims before onSend — ChatInputBar handleSend — so
+ * the trim here is the same normalization).
+ */
+function stripAppendedFileNotes(content: string): string {
+  return content
+    .replace(FALLBACK_NOTE_RE, '')
+    .replace(RELAY_NOTE_RE, '')
+    .replace(/[ \t]+(?=\n)/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Rebuild the turn's composer chips from the stored user message
+ * (handleRegenerate step d — toMessageFile's inverse). The platform uploads
+ * ride `files` (MessageFile = the wire FileItem with the raw server
+ * FileResponse under `file`). Uploaded chips come back fully armed
+ * (status 'uploaded' + uploadedFile) so handleSend re-rides them on the
+ * completions wire and rebuilds a fresh fallback note; anything
+ * unreconstructable is skipped — the new turn's note/`files` reflect
+ * exactly what was re-attached. (Desktop also re-mounts the note's
+ * self-hosted relay entries as 'self-hosted' chips — N/A-MOBILE: no agent
+ * bridge/relay, and ComposerAttachment has no 'self-hosted' status.)
+ */
+function attachmentsFromTurn(userMsg: Message): ComposerAttachment[] {
+  const chips: ComposerAttachment[] = [];
+  for (const mf of userMsg.files ?? []) {
+    if (typeof mf.id !== 'string' || mf.id.length === 0) continue; // no platform upload ref
+    const raw = (mf.file ?? {}) as UploadedFile['raw'];
+    const meta = raw.meta;
+    let name = typeof mf.name === 'string' && mf.name.length > 0 ? mf.name : 'file';
+    try {
+      name = decodeURIComponent(name); // the wire name is URI-encoded (R6 §4a)
+    } catch {
+      /* keep the raw name */
+    }
+    const metaType = meta && typeof meta.content_type === 'string' ? meta.content_type : '';
+    const contentType =
+      metaType ||
+      (mf.type === 'image' ? 'image/*' : mf.type === 'video' ? 'video/*' : 'application/octet-stream');
+    const metaSize = meta && typeof meta.size === 'number' ? meta.size : 0;
+    const size = typeof mf.size === 'number' ? mf.size : metaSize;
+    chips.push({
+      id: uuidv4(),
+      name,
+      kind: mf.type === 'image' ? 'image' : 'file',
+      size,
+      mimeType: contentType,
+      status: 'uploaded',
+      // (uri intentionally omitted — the original local cache copy is long
+      // gone; the chip renders through the file-chip branch and only
+      // uploadedFile rides the send path)
+      uploadedFile: {
+        id: mf.id,
+        filename: name,
+        size,
+        contentType,
+        collectionName: typeof mf.collection_name === 'string' ? mf.collection_name : '',
+        raw,
+      },
+    });
+  }
+  return chips;
+}
+
+/**
+ * [P-15 / WAVE63-analog] Reclaim the LOCAL CACHE COPIES backing removed
+ * composer chips. Desktop revokes the blob: object URLs at the same drop
+ * sites (chat-helpers.ts releaseAttachmentBlobUrls, WAVE63); RN pickers
+ * instead copy every pick into the app cache (copyToCacheDirectory) and
+ * nothing ever deleted them — unbounded disk growth, up to 50 MB per pick.
+ * Only the LOCAL preview file dies: the uploadedFile server state is
+ * untouched and the sent bubble renders from the wire's file references
+ * (never the chip uri). Rollback-restore chips lose their thumbnail but
+ * stay re-sendable (uploads are server-side) — the same tradeoff desktop
+ * documents. NEVER call this on the rollback-restore path.
+ */
+function releaseAttachmentCacheFiles(list: ComposerAttachment[]): void {
+  if (list.length === 0) return;
+  if (Platform.OS === 'web') return; // web chips carry blob/data URIs — nothing on disk
+  const fs = getFileSystemNext();
+  if (!fs) return; // module unavailable on this build — degrade silently
+  for (const a of list) {
+    const uri = a.uri;
+    // Only ever delete THIS app's own cache copies — never remote/content
+    // URIs (a chip minted from a data: URI or a server URL has no local
+    // file to reclaim).
+    if (!uri || !uri.startsWith('file://')) continue;
+    try {
+      const f = new fs.File(uri);
+      // expo-file-system next API: `exists` is a property, not a method.
+      if (f.exists) f.delete();
+    } catch {
+      // Best-effort cleanup — a dead/already-deleted file is harmless
+      // (desktop: "double-revoke is a no-op per the URL spec").
+    }
+  }
+}
+
 export default function ChatScreen() {
   const router = useRouter();
   // Task 39-3: sessionEpoch bumps on every login/logout/account-switch
@@ -558,7 +679,15 @@ export default function ChatScreen() {
   const [selectedModel, setSelectedModel] = useState('glm-5.3');
   const [selectedModelName, setSelectedModelName] = useState('GLM-5.3');
   const [chatTitle, setChatTitle] = useState('New Chat');
-  const [isAgentMode, setIsAgentMode] = useState(false);
+  // AGENT-MODE DEFAULT (Windows c8269db parity — P-02 §c8269db / P-17 / P-18):
+  // desktop seeds agentMode:true at every fresh-chat boundary (app-store.ts:52
+  // store seed; ChatScreen.tsx:465 initial state seeded from the store;
+  // handleNewChat :2564-2567 and the sessionEpoch reset :2599-2602 both
+  // re-force it). A fresh install / new chat / re-sign-in therefore starts
+  // in AGENT mode — agent sends ride the workspace-up gate + scene flags.
+  // Mobile previously seeded false (chat mode) and kept the last-used mode
+  // across New chat, so it diverged at every fresh-chat boundary.
+  const [isAgentMode, setIsAgentMode] = useState(true);
   const [config, setConfig] = useState<ChatConfig>(DEFAULT_CONFIG);
   // Task 39-3: composer attachments (the screen OWNS them — the composer
   // renders the chips; the rollback path puts them back on failed sends).
@@ -876,7 +1005,10 @@ export default function ChatScreen() {
   // handleModelSelect callback can record a pick without re-creating on
   // every message/mode change.
   const chatStartedRef = useRef(false);
-  const isAgentModeRef = useRef(false);
+  // Seed true to agree with the isAgentMode state seed above (mount-time
+  // state/ref agreement — the desktop V10 fix pattern; a ref left at false
+  // while the state is true would mis-file the very first send's mode).
+  const isAgentModeRef = useRef(true);
   useEffect(() => {
     chatStartedRef.current = messages.length > 0 || !!chatId;
   }, [messages, chatId]);
@@ -906,7 +1038,9 @@ export default function ChatScreen() {
       setSelectedModelName(pref.name);
     });
   }, []);
-  useEffect(() => { applyModelPreference('chat'); }, [applyModelPreference]);
+  // Trigger point 1 of 3 (desktop ChatScreen.tsx:778-781): mount — keyed off
+  // the REF (the seeded mode), never a hard-coded 'chat'.
+  useEffect(() => { applyModelPreference(isAgentModeRef.current ? 'agent' : 'chat'); }, [applyModelPreference]);
 
   /** PROVIDER (Round 43-b, the double gate): the LAST `windowCount` rows of
    *  the STORE (`messages`, oldest→newest), reversed for the inverted list.
@@ -1199,9 +1333,27 @@ export default function ChatScreen() {
     // terminal settle (the run-finished notification's deep-link target
     // below; chatIdRef would by then point at the NEW chat).
     const attachChatId = chatIdRef.current;
+    // Same capture for the run's MODE (mode-aware run-finished copy,
+    // Windows ChatScreen.tsx:1355-1358: agentMode ? "Agent run finished"
+    // : "Your response is ready."): the notification must describe the
+    // chat THIS listener serves, not whatever chat/mode the user has moved
+    // on to by the time a DETACHED listener settles — isAgentModeRef is
+    // re-seeded per chat at open/new-chat/identity-reset, so its value HERE
+    // is this chat's mode.
+    const attachAgentMode = isAgentModeRef.current;
     attachTriedRef.current.add(attachId);
     activeAttachIdRef.current = attachId; // detachStream re-arms on switch-away
     if (!opts?.autoRetry) attachRetryCountRef.current = 0; // manual attach resets the loop
+    // Replay-rebuild hygiene (Windows 4017baf): /api/chat/continue RE-DELIVERS
+    // the message from the start, so the block pipeline must begin FRESH
+    // here. A stale accumulator (same-turn quiet-close re-attach —
+    // runStream's onDone does not reset it — or a blocks turn that settled
+    // without a detach, e.g. after stop()) would DOUBLE every replayed
+    // block or bleed the previous turn's blocks into this message. Mirrors
+    // detachStream's reset above and the replay-replace flags on the legacy
+    // strings below.
+    blockAccumulatorRef.current = null;
+    blocksModeRef.current = false;
     const controller = new AbortController();
     abortControllerRef.current = controller;
     setIsStreaming(true);
@@ -1424,9 +1576,10 @@ export default function ChatScreen() {
             // done — a REAL completion. Fire ONLY here on the attach path:
             // the retry loop's wedged-task recovery settles done WITHOUT
             // completing and must never ping. The attachChatId capture keeps
-            // the deep-link target correct even for a detached listener.
+            // the deep-link target correct even for a detached listener;
+            // attachAgentMode keeps the mode-aware copy correct the same way.
             if (attachChatId) {
-              void notifyRunFinished({ chatId: attachChatId, completed: true });
+              void notifyRunFinished({ chatId: attachChatId, completed: true, agentMode: attachAgentMode });
             }
             // V1-only completeness (worklog R8 gap): a re-attached turn that
             // completes on a LEGACY (completion_version "1") chat still needs
@@ -1824,7 +1977,15 @@ export default function ChatScreen() {
     // restores the previous conversation AND its draft attachments.
     const prevAttachments = attachmentsRef.current;
     const sameChat = id === chatIdRef.current;
-    if (!sameChat) setAttachments([]);
+    // [WAVE63-analog / P-15] the previous chat's draft chips are dropped
+    // forever — reclaim their local cache copies (desktop releases the
+    // blob: URLs at this exact site, ChatScreen.tsx:1941-1946). A failed
+    // open still restores the chips; their thumbnails then fall back to the
+    // chip icon — uploads are server-side, re-send unaffected.
+    if (!sameChat) {
+      releaseAttachmentCacheFiles(prevAttachments);
+      setAttachments([]);
+    }
     // Optimistic header paint (drawer rows already carry title/type): the
     // header + composer mode render from the ROW while the two network
     // round-trips below run; the fetched record then overwrites both with
@@ -1924,7 +2085,13 @@ export default function ChatScreen() {
         // on huge histories). push + reverse yields the same oldest→newest
         // order in O(n).
         const chain: Message[] = [];
-        while (cur && map[cur]) {
+        // Cycle guard (Windows 4017baf): a corrupt server record whose
+        // parentId chain loops must never hang chat open — a well-formed
+        // parent chain visits each id at most once, so the seen-set only
+        // ever fires on corrupt data.
+        const seen = new Set<string>();
+        while (cur && map[cur] && !seen.has(cur)) {
+          seen.add(cur);
           chain.push(map[cur]);
           cur = map[cur].parentId;
         }
@@ -2200,7 +2367,11 @@ export default function ChatScreen() {
       if (cur && map[cur]) {
         // Parent walk leaf(newest) → root(oldest); push + reverse = O(n).
         const chain: Message[] = [];
-        while (cur && map[cur]) {
+        // Cycle guard (Windows 4017baf — same rationale as the open walk): a
+        // corrupt cyclic parentId chain must never hang the reload walk.
+        const seen = new Set<string>();
+        while (cur && map[cur] && !seen.has(cur)) {
+          seen.add(cur);
           chain.push(map[cur]);
           cur = map[cur].parentId;
         }
@@ -2403,7 +2574,11 @@ export default function ChatScreen() {
       // refresh candidate; nothing new.
       const suffix: Message[] = [];
       let cur: string | null = leaf && map[leaf] ? leaf : null;
-      while (cur && map[cur]) {
+      // Cycle guard (Windows 4017baf — same rationale as the open walk): a
+      // corrupt cyclic parentId chain must never hang the sync merge.
+      const seen = new Set<string>();
+      while (cur && map[cur] && !seen.has(cur)) {
+        seen.add(cur);
         const msg = map[cur];
         suffix.push(msg);
         if (cur !== leaf && localIds.has(cur)) break;
@@ -2574,11 +2749,19 @@ export default function ChatScreen() {
     chatHasAnsweredRef.current = false;
     setChatHasAnswered(false);
     // Task 39-3: a new chat = a new draft — attachments do not carry over
-    // (web clears on chat switch/new chat).
+    // (web clears on chat switch/new chat). [WAVE63-analog / P-15] the
+    // dropped draft chips' local cache copies are reclaimed (desktop
+    // releaseAttachmentBlobUrls at the same site, ChatScreen.tsx:2561-2562).
+    releaseAttachmentCacheFiles(attachmentsRef.current);
     setAttachments([]);
+    // Default to agent mode for fresh chat (Windows c8269db parity —
+    // ChatScreen.tsx:2564-2567 re-forces agent mode at this exact boundary;
+    // the mobile used to keep the last-used mode).
+    setIsAgentMode(true);
+    isAgentModeRef.current = true;
     // Fresh chat — restore the mode's remembered model (lib/model-prefs).
-    void applyModelPreference(isAgentMode ? 'agent' : 'chat');
-  }, [detachStream, applyMessages, isAgentMode, applyModelPreference, armListReveal, setPagedToTopSync, persistBeforeClear]);
+    void applyModelPreference('agent');
+  }, [detachStream, applyMessages, applyModelPreference, armListReveal, setPagedToTopSync, persistBeforeClear]);
 
   // Task 39-3 (39-2 wiring): sessionEpoch bumps on boot/signIn/signOut/
   // switchAccount. The FIRST epoch after mount is the baseline — any LATER
@@ -2607,7 +2790,16 @@ export default function ChatScreen() {
     armListReveal(0);
     setChatLoading(false);
     setIsStreaming(false);
+    // [WAVE63-analog / P-15] identity-reset drops the draft chips forever —
+    // reclaim their local cache copies (desktop ChatScreen.tsx:2596-2597).
+    releaseAttachmentCacheFiles(attachmentsRef.current);
     setAttachments([]);
+    // Default to agent mode for fresh chat (Windows identity-change parity,
+    // ChatScreen.tsx:2599-2602 — the epoch reset re-forces agent mode; the
+    // app-store deliberately does NOT reset agentMode, the remounted screen
+    // re-asserts it at this exact point).
+    setIsAgentMode(true);
+    isAgentModeRef.current = true;
     chatHasAnsweredRef.current = false;
     setChatHasAnswered(false);
     // 100%-detection hygiene: nothing carries across identities — the old
@@ -2624,7 +2816,10 @@ export default function ChatScreen() {
     setCaptchaVisible(false);
     setCaptchaFullscreen(false);
     historyDrawerRef.current?.close();
-  }, [sessionEpoch, detachStream, applyMessages, clearCaptchaFallback, clearBusyRetry, armListReveal, setIsStreaming, setPagedToTopSync]);
+    // Fresh identity = fresh chat — restore the agent mode's remembered
+    // model (desktop ChatScreen.tsx:2611, the epoch-reset tail).
+    void applyModelPreference('agent');
+  }, [sessionEpoch, detachStream, applyMessages, applyModelPreference, clearCaptchaFallback, clearBusyRetry, armListReveal, setIsStreaming, setPagedToTopSync]);
 
   // Post-stream persistence (review 3-f P0): the z.ai server chat MUST be
   // updated after every turn. Timestamps use unix SECONDS per R3 §2.6.
@@ -4014,8 +4209,10 @@ export default function ChatScreen() {
             // classes and must NEVER ping (the old Windows bug: 30 busy
             // retries produced 30 OS pings). notifyRunFinished self-gates on
             // AppState focus (suppressed while the user is looking) and
-            // permissions; fire-and-forget, best-effort.
-            void notifyRunFinished({ chatId: spec.activeChatId, completed: true });
+            // permissions; fire-and-forget, best-effort. agentMode comes from
+            // the spec — the run's own mode truth (mode-aware copy,
+            // Windows ChatScreen.tsx:1355-1358).
+            void notifyRunFinished({ chatId: spec.activeChatId, completed: true, agentMode: spec.agentMode });
             // A successful turn ends any busy-retry episode: reset the
             // consecutive-failure counter so the next busy streak starts
             // fresh (MAX_BUSY_RETRIES counts CONSECUTIVE failures, not a
@@ -4449,13 +4646,17 @@ export default function ChatScreen() {
     const serverRunning = !!chatIdRef.current && runningChatIdsRef.current.has(chatIdRef.current);
     if (isStreamingRef.current || unfinishedTurn || serverRunning) {
       const attachFailed = !!lastAssistant && attachTriedRef.current.has(lastAssistant.id);
-      if (unfinishedTurn && !isStreamingRef.current && attachFailed && !serverRunning && runningTasksKnownRef.current) {
-        // Attach already failed this session AND the server DEFINITIVELY
-        // (a successful tasks/running read — a guest 403 counts) lists no
-        // running task for this chat ⇒ the turn is DEAD (worker gone
-        // before it could finish). Settle it locally — partial content
-        // stays, the bubble unblocks — and let THIS send proceed. The chat
-        // must never be held hostage by a turn nobody can listen to.
+      if (unfinishedTurn && !isStreamingRef.current && !serverRunning && runningTasksKnownRef.current) {
+        // DEAD turn (NEW-CHAT RETRY FIX, 2026-10-02 — Windows ff3c3f9): the
+        // worker is gone — settle it locally (partial stays) and let THIS
+        // send proceed. Server truth (a successful tasks/running read — a
+        // guest 403 counts — lists no running task for this chat + nothing
+        // streams locally) is the sole gate now; the previous extra
+        // `attachFailed` requirement forced every failed first turn through
+        // one wasted attach round (the "it tries to load the chat but chat
+        // has not started yet" report) before the guard was allowed to
+        // recover. The chat must never be held hostage by a turn nobody can
+        // listen to.
         applyMessages(prev => prev.map(m => (m.id === lastAssistant!.id ? { ...m, done: true } : m)));
       } else {
         showToast({
@@ -4467,9 +4668,13 @@ export default function ChatScreen() {
         // attempt settles or the re-attach inside the probe reconnects the
         // listener, so this guard can never wedge into a permanent block.
         void probeRunningTasks({ reattach: true });
-        // Recover the listener if the turn runs but nothing is attached —
-        // the user sees the pause button again instead of a dead composer.
-        if (lastAssistant && unfinishedTurn && !isStreamingRef.current && !attachFailed) {
+        // Recover the listener ONLY when there is server-side evidence the
+        // turn actually runs (serverRunning — the running-task map lists
+        // this chat). NEW-CHAT RETRY FIX: a never-started turn (fresh chat
+        // whose first request died) has no task to continue — attaching
+        // here 404'd and wedged the chat; the probe above owns recovery
+        // for every case where a task genuinely exists.
+        if (lastAssistant && unfinishedTurn && !isStreamingRef.current && !attachFailed && serverRunning) {
           void attachLiveStream(lastAssistant.id);
         }
         return;
@@ -4698,7 +4903,12 @@ export default function ChatScreen() {
       // keeps its files through the retry. SUBTRACTIVE clear: chips the
       // user added while this send was in flight (createChat + captcha mint
       // can take seconds) belong to the NEXT turn and must survive.
+      // [WAVE63-analog / P-15] the sent chips leave the composer for good
+      // unless a rollback restores them — desktop's withoutComposerAttachments
+      // reclaims at this exact site; a rollback-restore chip then loses only
+      // its local thumbnail (uploads are server-side, re-send unaffected).
       if (composerAttachments.length > 0) {
+        releaseAttachmentCacheFiles(composerAttachments);
         setAttachments(prev => prev.filter(a => !composerAttachments.some(c => c.id === a.id)));
       }
 
@@ -4750,7 +4960,10 @@ export default function ChatScreen() {
       // Task 39-3: createChat failed but the user bubble STAYS (parity) —
       // the message consumed the chips, so clear them like the text
       // (subtractive — later-added chips are the next turn's).
+      // [WAVE63-analog / P-15] desktop releases at the catch-path clear too
+      // (withoutComposerAttachments, ChatScreen.tsx:1887-1889).
       if (composerAttachments.length > 0) {
+        releaseAttachmentCacheFiles(composerAttachments);
         setAttachments(prev => prev.filter(a => !composerAttachments.some(c => c.id === a.id)));
       }
       // Persist the surviving messages — a failed turn must not break the chat.
@@ -4811,14 +5024,10 @@ export default function ChatScreen() {
     if (!chatStarted) void applyModelPreference(next ? 'agent' : 'chat');
   }, [isAgentMode, chatStarted, applyModelPreference]);
 
-  /** Drawer header selector (chat ⇄ agent) — SAME state the composer toggle
-   * flips, so the two stay synced (user directive). The drawer re-filters
-   * through the mode prop round-trip; only reachable when no chat is active
-   * (modeLocked), so this never mutates a running conversation. */
-  const handleHistoryModeChange = useCallback((next: 'chat' | 'agent') => {
-    setIsAgentMode(next === 'agent');
-    if (!chatStarted) void applyModelPreference(next);
-  }, [chatStarted, applyModelPreference]);
+  // (The old handleHistoryModeChange — the pre-round-12 drawer/composer SYNC
+  // seam — is REMOVED with the dead drawer props: the drawer's Chat/Agent
+  // tabs are drawer-OWNED local filter state (Windows round-12 decoupling,
+  // P-01/P-18) and never touch the composer's mode.)
 
   // ── Task 39-3: the real upload pipeline ────────────────────────────────
   // AttachSheet picked natively → assets arrive here. Chips are added
@@ -4954,6 +5163,13 @@ export default function ChatScreen() {
   }, [token]);
 
   const handleRemoveAttachment = useCallback((id: string) => {
+    // [P-15 / WAVE63-analog] chip removal discards the attachment for good —
+    // delete its local cache copy too (the ✕ sites were the one drop class
+    // desktop's WAVE63 sweep missed; on RN the leak is DISK, not just RAM).
+    // The rollback-restore path never routes here, so a restored chip is
+    // never reclaimed (rollbackFailedTurn is the NEVER-release path).
+    const removed = attachmentsRef.current.find(a => a.id === id);
+    if (removed) releaseAttachmentCacheFiles([removed]);
     setAttachments(prev => prev.filter(a => a.id !== id));
   }, []);
 
@@ -4971,19 +5187,184 @@ export default function ChatScreen() {
   useEffect(() => {
     handleSendRef.current = handleSend;
   }, [handleSend]);
-  const renderMessage = useCallback(({ item }: { item: Message }) => (
-    <RowMountReporterMemo id={item.id} onMounted={handleRowMounted}>
-      <ChatMessageBubble
-        message={item}
-        isStreaming={
-          isStreamingRef.current
-          && item.id === messagesRef.current[messagesRef.current.length - 1]?.id
-          && item.role === 'assistant'
+
+  // ── [WAVE14-S3] The deferred regenerate re-send (Windows ChatScreen.tsx
+  // :2899-2917) ──────────────────────────────────────────────────────────
+  // Declared AFTER the handleSendRef publisher above ON PURPOSE: in the
+  // commit that lands handleRegenerate's store removal, the publisher
+  // re-binds handleSendRef to the FRESH messages closure first (messages is
+  // a handleSend dep — declaration order runs it before this effect), so the
+  // re-sent turn's user message anchors on the POST-removal tail — the
+  // branch point — instead of the removed rows. That anchor is not cosmetic:
+  // it is the local tree's parentId AND the wire's
+  // current_user_message_parent_id (a stale anchor would fork the
+  // regenerated turn under the OLD response; the correct one replaces it,
+  // VS Code tree-branch semantics). The ref clears BEFORE the call, so a
+  // StrictMode double-invoke (or any re-run) can never double-send.
+  const pendingRegenerateRef = useRef<{ text: string; attachments: ComposerAttachment[] } | null>(null);
+  useEffect(() => {
+    const pending = pendingRegenerateRef.current;
+    if (!pending) return;
+    pendingRegenerateRef.current = null;
+    void handleSendRef.current?.(pending.text, pending.attachments);
+  }, [messages]);
+
+  // ── REGENERATE / Retry (WAVE14-S3 — VS Code chatTitleActions.ts:172
+  // "Retry" parity; Windows ChatScreen.tsx:2926-3043) ─────────────────────
+  // The user-facing regenerate on the LAST completed assistant row (the
+  // bubble's Retry pill → renderMessage's onRetry). NO client-side
+  // branching tree: the turn is removed LOCALLY (optimistic — v2 chats are
+  // server-owned, the re-sent turn supersedes; a reload restores the
+  // server's rows if the re-send never lands) and the turn's ORIGINAL user
+  // text — stripped of the transport notes handleSend appends, attachments
+  // re-attached — is re-sent through the PUBLIC controller (handleSendRef),
+  // exactly like onAskSubmit. The captcha retry machinery
+  // (regenerateTurnIds) is untouched — this is purely the user-facing
+  // affordance.
+  const handleRegenerate = useCallback(
+    (messageId: string) => {
+      // ── Guards (handleSend's send-guard trio, re-read synchronously): the
+      // pill is hidden while anything streams, but a raced click during the
+      // deferred-bubble window (streamingMessageId is still null while the
+      // turn is in flight) must NEVER double-send.
+      if (isStreamingRef.current) {
+        showToast({
+          variant: 'warning',
+          label: 'Still generating',
+          description: 'The previous response is still running in this chat. Stop it or wait for it to finish.',
+        });
+        return;
+      }
+      if (captchaTurnRef.current) {
+        // A parked captcha turn is invisible to isStreaming — its retry may
+        // still fire; a second send under it would race the pre-flight lock.
+        showToast({
+          variant: 'warning',
+          label: 'Verification in progress',
+          description: 'A security check is running for your last message — retry once it finishes.',
+        });
+        return;
+      }
+      const activeChatId = chatIdRef.current;
+      if (activeChatId && runningChatIdsRef.current.has(activeChatId)) {
+        showToast({
+          variant: 'warning',
+          label: 'Still generating',
+          description: 'The previous response is still running in this chat. Stop it or wait for it to finish.',
+        });
+        void probeRunningTasks({ reattach: true });
+        return;
+      }
+
+      // (a) Tree walk: the target assistant row → its parent user row. The
+      // store list is the linearized chain (oldest→newest, parentId links).
+      const store = messagesRef.current;
+      const assistantIdx = store.findIndex((m) => m.id === messageId);
+      if (assistantIdx < 0) return; // vanished (chat switched) — nothing to do
+      const assistant = store[assistantIdx];
+      // Defensive re-validation of the UI's visibility contract.
+      if (assistant.role !== 'assistant' || assistant.done !== true || assistant.error) return;
+      for (let i = assistantIdx + 1; i < store.length; i++) {
+        if (store[i].role === 'assistant') return; // not the last response
+      }
+      let userIdx = -1;
+      if (typeof assistant.parentId === 'string') {
+        userIdx = store.findIndex((m) => m.id === assistant.parentId);
+      }
+      if (userIdx < 0) {
+        // Normalized histories can lose the link — fall back to the nearest
+        // preceding user row.
+        for (let i = assistantIdx - 1; i >= 0; i--) {
+          if (store[i].role === 'user') {
+            userIdx = i;
+            break;
+          }
         }
-        onAskSubmit={(text: string) => handleSendRef.current(text, [])}
-      />
-    </RowMountReporterMemo>
-  ), [handleRowMounted]);
+      }
+      if (userIdx < 0) return; // no user row to re-send
+      const userMsg = store[userIdx];
+
+      // (c) The ORIGINAL draft: strip the transport notes (the file-delivery
+      // fallback note; the desktop relay note for cross-platform records) —
+      // the fresh chips below make handleSend rebuild them identically on
+      // the new turn.
+      const lastUserText = stripAppendedFileNotes(userMsg.content);
+      // (d) Re-attach the turn's original attachments (platform uploads
+      // rebuilt from the stored MessageFile — attachmentsFromTurn).
+      const turnAttachments = attachmentsFromTurn(userMsg);
+      if (!lastUserText && turnAttachments.length === 0) return; // nothing to re-send
+
+      // (b) Remove the turn — the parent user row → the store tail (the
+      // target assistant + anything trailing it; only user rows can trail
+      // the last response, i.e. turns whose assistant was discarded after an
+      // error). Optimistic + local; the new turn supersedes.
+      applyMessages((prev) => {
+        const idx = prev.findIndex((m) => m.id === userMsg.id);
+        if (idx < 0) return prev; // vanished (chat switched) — nothing to do
+        const next = prev.slice(0, idx);
+        // Sever the removed user id from the NEW tail's back-link so the
+        // chain stays coherent for the re-send's back-link writer.
+        const tail = next[next.length - 1];
+        if (tail && tail.childrenIds.includes(userMsg.id)) {
+          next[next.length - 1] = {
+            ...tail,
+            childrenIds: tail.childrenIds.filter((cid) => cid !== userMsg.id),
+          };
+        }
+        return next;
+      });
+      // The regenerated turn is a fresh send — re-engage the follower (the
+      // new user row's re-arm-on-send lands the list on the newest end).
+      followBottomRef.current = true;
+
+      // (e) Re-send through the public controller — DEFERRED one commit (the
+      // effect above): the store write must render (and handleSendRef must
+      // re-bind to the fresh messages closure) so the new user message
+      // anchors on the post-removal tail. On a limit-hit rollback,
+      // rollbackFailedTurn removes the NEW turn's bubbles and restores this
+      // exact text + chips into the composer — the draft survives intact.
+      pendingRegenerateRef.current = { text: lastUserText, attachments: turnAttachments };
+    },
+    [applyMessages, probeRunningTasks],
+  );
+
+  // [WAVE14-S3] Retry visibility — VS Code "Retry" parity (desktop
+  // MessageList.tsx:599-611 + the per-row canRetry :638-645): the LAST
+  // assistant row of the store is the only candidate; the per-row gate
+  // additionally requires done + no error + nothing streaming anywhere
+  // (isStreamingRef — it covers the deferred-bubble window where the
+  // streaming row id is still null but a turn is already in flight).
+  // handleRegenerate re-validates the full guard trio synchronously on
+  // click. Presence of onRetry IS eligibility (FX-2 contract).
+  const renderMessage = useCallback(({ item }: { item: Message }) => {
+    let lastAssistantId: string | null = null;
+    for (let i = messagesRef.current.length - 1; i >= 0; i--) {
+      if (messagesRef.current[i].role === 'assistant') {
+        lastAssistantId = messagesRef.current[i].id;
+        break;
+      }
+    }
+    const canRetry =
+      !isStreamingRef.current
+      && item.role === 'assistant'
+      && item.id === lastAssistantId
+      && item.done === true
+      && !item.error;
+    return (
+      <RowMountReporterMemo id={item.id} onMounted={handleRowMounted}>
+        <ChatMessageBubble
+          message={item}
+          isStreaming={
+            isStreamingRef.current
+            && item.id === messagesRef.current[messagesRef.current.length - 1]?.id
+            && item.role === 'assistant'
+          }
+          onAskSubmit={(text: string) => handleSendRef.current(text, [])}
+          onRetry={canRetry ? () => handleRegenerate(item.id) : undefined}
+        />
+      </RowMountReporterMemo>
+    );
+  }, [handleRowMounted, handleRegenerate]);
 
   return (
     <ScreenContainer>
@@ -5080,9 +5461,15 @@ export default function ChatScreen() {
             ListFooterComponent={
               loadingOlder ? (
                 <View style={{ paddingVertical: 10, alignItems: 'center' }}>
-                  <Shimmer duration={1}>
-                    <Text style={{ fontSize: 12, color: c.muted }}>Loading earlier messages…</Text>
-                  </Shimmer>
+                  {/* W3-SHIM sweep (Windows 4017baf / wave-12): the chat
+                      surface carries ONE shimmer language — the seamless
+                      linear-infinite TextShimmer sweep replaces the legacy
+                      ease-in-out opacity pulse here (desktop MessageList's
+                      older-page row). Color is owned by the shimmer;
+                      reduced motion is handled inside TextShimmer. */}
+                  <TextShimmer duration={1} style={{ fontSize: 12 }}>
+                    Loading earlier messages…
+                  </TextShimmer>
                 </View>
               ) : null
             }
@@ -5146,6 +5533,9 @@ export default function ChatScreen() {
       <View style={{ paddingBottom: 6 }}>
         <ChatInputBar
           ref={inputBarRef}
+          // Per-chat draft persistence (FX-3 contract): the ACTIVE chat's id —
+          // undefined while brand-new/unsent (desktop's null-key semantics).
+          chatId={chatId ?? undefined}
           onSend={handleSend}
           onStop={handleStop}
           isStreaming={isStreaming}
@@ -5168,19 +5558,21 @@ export default function ChatScreen() {
       </View>
       </KeyboardAvoidingView>
 
-      {/* Chat history sidebar — Amplify ProjectSidebar port (build-6d/7-d),
-          filtered by the selected mode (user directive 7-d). The user bar
-          lives in the drawer FOOTER now (moved from the header); opening
-          Settings closes the drawer first so the screen pushes above the
-          base screen. */}
+      {/* Chat history sidebar — Amplify ProjectSidebar port (build-6d/7-d).
+          The drawer's Chat/Agent tabs are DRAWER-OWNED local state (Windows
+          round-12 decoupling — purely the history-list FILTER, default
+          'agent', never locked, never synced with the composer's toggle),
+          so the superseded mode/onModeChange/modeLocked sync props are NOT
+          passed (P-01/P-18: desktop round-12 removed the store→screen
+          reverse sync; the props are deprecated no-ops on the drawer).
+          The user bar lives in the drawer FOOTER now (moved from the
+          header); opening Settings closes the drawer first so the screen
+          pushes above the base screen. */}
       <ChatHistoryDrawer
         ref={historyDrawerRef}
         onOpenChat={handleOpenChat}
         onNewChat={handleNewChat}
         activeChatId={chatId ?? undefined}
-        mode={isAgentMode ? 'agent' : 'chat'}
-        onModeChange={handleHistoryModeChange}
-        modeLocked={chatStarted}
         onOpenSettings={() => {
           historyDrawerRef.current?.close();
           router.push('/(chat)/settings');
