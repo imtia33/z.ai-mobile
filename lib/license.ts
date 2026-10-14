@@ -779,6 +779,9 @@ export async function activate(licenseKeyInput: string, rebindToken?: string | n
     REVOKED: 'This license has been revoked. Contact support.',
     LAPSED: 'This subscription has expired. Ask the administrator to renew it.',
     DENY_NEW_DEVICE: 'This license is already activated on another phone. Paste the rebind code from the administrator below.',
+    // SEAT_TAKEN = the backend mobile-bind vocabulary for the same situation
+    // (the ONE mobile seat is held by another phone) — same rebind remedy.
+    SEAT_TAKEN: 'This license is already activated on another phone. Paste the rebind code from the administrator below.',
     INVALID_REBIND_TOKEN: 'That rebind code is invalid, already used, or expired. Ask the administrator for a new one.',
     RATE_LIMITED: 'Too many attempts. Wait a few minutes and try again.',
     BAD_REQUEST: 'The server rejected the request payload.',

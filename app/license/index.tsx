@@ -312,7 +312,9 @@ export function LicenseScreen({ controller }: { controller?: LicenseGateControll
       } else {
         setMsg({ kind: 'err', text: (r && r.message) || 'Activation failed.' });
         // license-window.js:90-92 — these errors imply a rebind is needed.
-        if (r && (r.code === 'DENY_NEW_DEVICE' || r.code === 'INVALID_REBIND_TOKEN')) {
+        // SEAT_TAKEN is the mobile-bind endpoint's vocabulary for the same
+        // situation (the one mobile seat is held by another phone).
+        if (r && (r.code === 'DENY_NEW_DEVICE' || r.code === 'SEAT_TAKEN' || r.code === 'INVALID_REBIND_TOKEN')) {
           setRebindOpen(true);
         }
       }
