@@ -39,6 +39,26 @@
  * multiline inputs, so sending stays on the explicit send button (standard
  * mobile pattern); stop is the visible button state swap while streaming.
  *
+ * [Task 9-e port] PER-CHAT DRAFT PERSISTENCE: the composer text is keyed by
+ * the chatId prop through lib/use-chat-draft (desktop c5be84c parity) — a
+ * chat switch flushes the old chat's draft and restores the new chat's own
+ * (fixes the old cross-chat draft leak); drafts survive app restarts via a
+ * JSON store (native) / localStorage (web).
+ *
+ * [WAVE14-S1] LONG PROMPT → TEXT-FILE ATTACHMENT (desktop 9f8c521 + 8d7126e
+ * parity, user-ordered): drafts over 20,000 chars convert AT SEND CLICK
+ * into a prompt-*.txt attachment through the same onAssetsPicked pipeline
+ * (lib/long-prompt), the composer keeps an 800-char lead-in + pointer line,
+ * a muted hint row warns above the chips while over the threshold, and a
+ * toast confirms the conversion. Failed mint → plain raw-text send (the
+ * draft is never lost).
+ *
+ * [W13-F3 RN adaptation] PASTE→ATTACH: RN TextInput paste events cannot
+ * carry files, so the clipboard IMAGE is probed on composer focus
+ * (expo-clipboard) and offered as a one-tap attach row here plus the
+ * AttachSheet's "Paste from clipboard" entry (lib/files
+ * pickedAssetFromClipboardImage) — same pipeline as the pickers.
+ *
  * Touch targets: all buttons ≥44pt effective (visual size + hitSlop).
  * Every text string sits inside <Text> (RULES.md §6).
  */
@@ -59,7 +79,20 @@ import { AgentIcon, SlidersIcon, ChatModeIcon } from '@/components/icons/amplify
 import { ModelPicker } from './ModelPicker';
 import { AttachSheet, type AttachSheetRef } from './AttachSheet';
 import { ConfigSheet, type ChatConfig, type ConfigSheetRef } from './ConfigSheet';
-import type { PickedAsset, UploadedFile } from '@/lib/files';
+import {
+  clipboardHasImage,
+  pickedAssetFromClipboardImage,
+  type PickedAsset,
+  type UploadedFile,
+} from '@/lib/files';
+import { useChatDraft } from '@/lib/use-chat-draft';
+import {
+  LONG_PROMPT_THRESHOLD_CHARS,
+  LONG_PROMPT_LEAD_IN_CHARS,
+  mintPromptAttachment,
+  splitLongPromptLeadIn,
+} from '@/lib/long-prompt';
+import { showToast } from '@/lib/toast';
 import { theme, resolveScheme, alpha, generateAlphaPalette, primitives } from '@/constants/tokens';
 
 /* ── Composer attachment model (R6 file pipeline, live in Task 39-3) ──────
@@ -87,6 +120,13 @@ interface Props {
   onStop: () => void;
   isStreaming: boolean;
   disabled?: boolean;
+  // Per-chat draft persistence (Task 9-e port): the ACTIVE chat's id — the
+  // composer keys its draft store by this id (lib/use-chat-draft), so a
+  // chat switch flushes the old chat's draft and restores the new chat's
+  // own (fixes the cross-chat draft leak). undefined = brand-new/unsent
+  // chat → desktop's null-key semantics (memory-only draft, cleared on
+  // swap; nothing leaks across different fresh chats).
+  chatId?: string;
   // model (Popover-based, lockable mid-conversation)
   selectedModel: string;
   modelName: string;
@@ -159,6 +199,7 @@ const SCRIM_55 = generateAlphaPalette(primitives.gray[950])[55];
 
 export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInputBar({
   onSend, onStop, isStreaming, disabled,
+  chatId,
   selectedModel, modelName, modelLocked = false, onModelSelect,
   isAgentMode = false,
   onToggleMode,
@@ -176,6 +217,20 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
   const scheme = resolveScheme(colorScheme); // dark-first (RULES.md §5)
   const c = theme(scheme);
   const [text, setText] = useState('');
+  /* ── Per-chat draft persistence (Task 9-e port of desktop use-chat-draft,
+   * commit c5be84c): the composer's text is saved per chat id, debounced,
+   * restored on every id change, and dropped on send — a chat switch can
+   * never show chat A's half-typed draft in chat B (the old behavior). A
+   * brand-new chat has no id yet (chatId undefined → null): its draft stays
+   * memory-only until the first send mints one (edge documented in
+   * lib/use-chat-draft.ts). Restore is a plain state set — it never fires
+   * input events, so IME composition and the multiline autosize behave
+   * exactly like the existing limit-rollback ref.setText path. */
+  const { notifySent } = useChatDraft({
+    chatId: chatId ?? null,
+    text,
+    onRestore: setText,
+  });
   const inputRef = useRef<TextInput>(null);
   const attachSheetRef = useRef<AttachSheetRef>(null);
   const configSheetRef = useRef<ConfigSheetRef>(null);
@@ -200,16 +255,100 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
   const borderColor = c.border;          // elements-borderColor
   const accentColor = c.workbenchAccent; // R12 accent (4-f)
 
+  /* ── [WAVE14-S1] Long prompt → text-file attachment (user direct order:
+   * "too long prompt → convert into text file and attach it"; desktop
+   * commits 9f8c521 + 8d7126e, findings P-08 #112 / P-17 §Area 2). Drafts
+   * over LONG_PROMPT_THRESHOLD_CHARS (20k, boundary EXCLUSIVE) convert AT
+   * SEND CLICK — no modal, the same auto-attach precedent as the paste
+   * path: the full draft becomes a prompt-*.txt PickedAsset through the
+   * SAME onAssetsPicked pipeline the AttachSheet uses (chips + upload +
+   * guards in the screen's handleAssetsPicked), the composer keeps a
+   * ~800-char lead-in + pointer line (lib/long-prompt), and a toast
+   * explains it. THIS click does not send: the chip mounts 'uploading' and
+   * canSend blocks on hasUploading until it settles — the next click sends
+   * lead-in + file (the wire's buildFileFallbackNote appends the file's
+   * URL so the agent opens it). A failed mint (no FS module on this
+   * build) falls back to the plain raw-text send — the draft is never
+   * lost. */
+  const convertLongPrompt = useCallback(
+    async (draft: string, list: ComposerAttachment[]) => {
+      const asset = await mintPromptAttachment(draft);
+      if (!asset) {
+        // Never lose the draft: mirror handleSend's normal path below
+        // (the send button's canSend gate already passed at click time).
+        const trimmed = draft.trim();
+        if (!trimmed && list.length === 0) return;
+        onSend(trimmed, list);
+        notifySent();
+        setText('');
+        return;
+      }
+      onAssetsPicked?.([asset]);
+      setText(splitLongPromptLeadIn(draft, asset.name));
+      showToast({
+        variant: 'default',
+        label: 'Long prompt attached',
+        description: `${asset.name} — it sends with your message once uploaded. The composer now holds a ${LONG_PROMPT_LEAD_IN_CHARS}-char lead-in.`,
+      });
+    },
+    [onAssetsPicked, onSend, notifySent],
+  );
+
   /* Send delivers text AND the attachment chips; the composer clears only
    * its own text — the screen clears the chips AFTER the turn spec captures
    * them (so a failed send can put both back, Task 39-3 rollback). */
   const handleSend = useCallback(() => {
+    // WAVE14-S1 intercept — BEFORE the empty/streaming guards (spec): a
+    // >20k draft converts instead of sending this round. The send button's
+    // canSend gate has already filtered disabled/streaming/uploading, so
+    // the only sends reaching here with a long draft are genuine clicks.
+    if (text.length > LONG_PROMPT_THRESHOLD_CHARS) {
+      void convertLongPrompt(text, attachments ?? []);
+      return;
+    }
     const trimmed = text.trim();
     const list = attachments ?? [];
     if ((!trimmed && list.length === 0) || isStreaming || disabled) return; // SendButton disabled gate
     onSend(trimmed, list);
+    // Task 9-e: the screen accepted the turn (the optimistic user bubble is
+    // enqueued synchronously inside onSend) — drop THIS chat's draft key
+    // now, before the composer clears. The limit-rollback ref.setText path
+    // re-enters the save loop and re-persists a restored unsent message.
+    notifySent();
     setText('');
-  }, [text, attachments, isStreaming, disabled, onSend]);
+  }, [text, attachments, isStreaming, disabled, onSend, notifySent, convertLongPrompt]);
+
+  /* ── [W13-F3 paste→attachments, RN adaptation] Clipboard image
+   * auto-offer: RN has no paste-with-files event, so on composer FOCUS the
+   * clipboard is probed (expo-clipboard hasImageAsync — cheap) and a muted
+   * affordance row surfaces above the card when an image is detected.
+   * Attaching routes through the SAME onAssetsPicked pipeline as the
+   * AttachSheet's "Paste from clipboard" row (lib/files
+   * pickedAssetFromClipboardImage). Dismissal lasts until the next focus
+   * (per-focus offer — P-06's recommended affordance). */
+  const [clipboardOffer, setClipboardOffer] = useState(false);
+  const clipboardOfferDismissedRef = useRef(false);
+
+  const probeClipboardImage = useCallback(async () => {
+    clipboardOfferDismissedRef.current = false;
+    const has = await clipboardHasImage();
+    setClipboardOffer(has && !clipboardOfferDismissedRef.current);
+  }, []);
+
+  const attachClipboardImage = useCallback(async () => {
+    setClipboardOffer(false);
+    clipboardOfferDismissedRef.current = true;
+    const asset = await pickedAssetFromClipboardImage();
+    if (!asset) {
+      showToast({
+        variant: 'default',
+        label: 'No image in clipboard',
+        description: 'Copy an image first, then try again.',
+      });
+      return;
+    }
+    onAssetsPicked?.([asset]);
+  }, [onAssetsPicked]);
 
   /* SendButton.client.tsx semantics: `disabled` blocks the click entirely.
    * Task 39-3: attachments make an otherwise-empty message sendable; an
@@ -234,6 +373,29 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
 
   return (
     <View>
+      {/* ── [WAVE14-S1] Long-prompt hint row (desktop ChatInputBar.tsx:1181
+          parity): a small muted line shown the moment the draft crosses the
+          conversion threshold so the send click's auto-attach is never a
+          surprise (the file name is minted at click time; prompt-*.txt is
+          the pattern it will match). Sits ABOVE the chips, like desktop. */}
+      {text.length > LONG_PROMPT_THRESHOLD_CHARS && (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            paddingTop: 10,
+            paddingHorizontal: 4,
+          }}
+        >
+          <Icon name="file-document-outline" size={14} color={mutedColor} />
+          <Text numberOfLines={1} style={{ fontSize: 12, color: mutedColor, flexShrink: 1 }}>
+            Long prompt ({text.length.toLocaleString()} chars) — it will be attached as
+            prompt-*.txt when you send.
+          </Text>
+        </View>
+      )}
+
       {/* ── Attachment preview strip (ChatBox 733-783 / FilePreview port) ── */}
       {hasAttachments && (
         <View
@@ -417,6 +579,46 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
         </View>
       )}
 
+      {/* ── [W13-F3 RN adaptation] Clipboard-image offer (focus-time probe):
+          tap the row to attach through the standard pipeline; ✕ dismisses
+          until the next composer focus. */}
+      {clipboardOffer && !disabled && (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            paddingTop: 6,
+            paddingHorizontal: 4,
+          }}
+        >
+          <Icon name="clipboard-outline" size={14} color={mutedColor} />
+          <Pressable
+            onPress={() => void attachClipboardImage()}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel="Attach the image from the clipboard"
+            style={{ flexShrink: 1 }}
+          >
+            <Text numberOfLines={1} style={{ fontSize: 12, color: mutedColor }}>
+              Clipboard image detected — tap to attach it.
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => {
+              clipboardOfferDismissedRef.current = true;
+              setClipboardOffer(false);
+            }}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Dismiss clipboard image offer"
+            style={{ padding: 2 }}
+          >
+            <Icon name="close" size={13} color={mutedColor} />
+          </Pressable>
+        </View>
+      )}
+
       {/* ── Input card — bg-depth-2 / border / rounded-2xl / shadow-xl / p-3 / gap-2 ── */}
       <View
         style={{
@@ -453,6 +655,11 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
             textAlignVertical: 'top',
           }}
           editable={!disabled}
+          onFocus={() => {
+            // W13-F3 RN adaptation: probe the clipboard for an image on
+            // focus — surfaces the one-tap attach offer below when found.
+            void probeClipboardImage();
+          }}
         />
 
         {/* ── Bottom action row ── */}

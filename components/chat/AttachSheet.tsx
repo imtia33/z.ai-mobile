@@ -1,10 +1,14 @@
 /**
  * AttachSheet — the "+" button's bottom sheet (user directive).
- * Three options: Camera, Photos, Files — ALL REAL (Task 39-3, user:
- * "file upload, are you handling it?").
+ * Four options: Camera, Photos, Files, Paste from clipboard — ALL REAL
+ * (Task 39-3, user: "file upload, are you handling it?").
  *   Photos → expo-image-picker library (multi-select, quality 0.8)
  *   Camera → expo-image-picker camera (quality 0.8)
  *   Files  → expo-document-picker (multiple, copyToCacheDirectory)
+ *   Paste  → expo-clipboard image read (W13-F3 paste→attachments, RN
+ *           adaptation — desktop 8f74b47 parity; an RN paste event cannot
+ *           carry files, so the clipboard IMAGE is read on demand and
+ *           minted into a cache-file PickedAsset by lib/files)
  *
  * Native modules are NOT in the current dev build — every launch goes
  * through lib/native-caps guards + try/catch; when a guard trips the user
@@ -23,8 +27,8 @@
  * generous bottom padding.
  */
 import { alpha, resolveScheme, theme } from '@/constants/tokens';
-import type { PickedAsset } from '@/lib/files';
-import { getDocumentPicker, getImagePicker } from '@/lib/native-caps';
+import { getClipboard, getDocumentPicker, getImagePicker } from '@/lib/native-caps';
+import { pickedAssetFromClipboardImage, type PickedAsset } from '@/lib/files';
 import { showToast } from '@/lib/toast';
 import {
     BottomSheetModal,
@@ -35,7 +39,7 @@ import React, { forwardRef, useCallback, useImperativeHandle, useRef } from 'rea
 import { Pressable, Text, useColorScheme, View } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
-export type AttachSource = 'camera' | 'photos' | 'files';
+export type AttachSource = 'camera' | 'photos' | 'files' | 'clipboard';
 
 export interface AttachSheetRef extends BottomSheetMethods {}
 
@@ -53,6 +57,9 @@ const OPTIONS: Array<{
   { id: 'camera', icon: 'camera-outline', label: 'Camera', description: 'Take a new photo' },
   { id: 'photos', icon: 'image-multiple-outline', label: 'Photos', description: 'Choose from your library' },
   { id: 'files', icon: 'file-document-outline', label: 'Files', description: 'Documents and other files' },
+  // [W13-F3 RN adaptation] desktop 8f74b47 paste→attachments parity: the
+  // clipboard IMAGE rides the same pipeline (P-06 #89 / P-17 §6d).
+  { id: 'clipboard', icon: 'clipboard-outline', label: 'Paste from clipboard', description: 'Attach an image copied to the clipboard' },
 ];
 
 /** The dev-build toast (native modules not linked yet — lib/native-caps). */
@@ -161,14 +168,38 @@ export const AttachSheet = forwardRef<AttachSheetRef, Props>(({ onAssets }, ref)
     }
   }, [onAssets]);
 
+  /* [W13-F3 RN adaptation] Read the clipboard IMAGE and mint it as a
+   * cache-file PickedAsset (lib/files pickedAssetFromClipboardImage —
+   * expo-clipboard getImageAsync + expo-file-system base64 write). Same
+   * pipeline as the pickers: identical chips, uploads, 10-file/50 MB
+   * guards. Distinguishes "module missing" (rebuild toast, native-caps
+   * contract) from "no image" (a plain hint toast). */
+  const pickClipboardImage = useCallback(async () => {
+    if (!getClipboard()) {
+      showRebuildToast();
+      return;
+    }
+    const asset = await pickedAssetFromClipboardImage();
+    if (!asset) {
+      showToast({
+        variant: 'default',
+        label: 'No image in clipboard',
+        description: 'Copy an image first, then try Paste from clipboard.',
+      });
+      return;
+    }
+    onAssets([asset]);
+  }, [onAssets]);
+
   const handlePick = useCallback(
     (source: AttachSource) => {
       sheetRef.current?.close();
       if (source === 'photos') void pickPhotos();
       else if (source === 'camera') void pickCamera();
+      else if (source === 'clipboard') void pickClipboardImage();
       else void pickFiles();
     },
-    [pickPhotos, pickCamera, pickFiles],
+    [pickPhotos, pickCamera, pickFiles, pickClipboardImage],
   );
 
   return (

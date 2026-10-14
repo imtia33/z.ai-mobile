@@ -27,7 +27,7 @@
 import { Platform } from 'react-native';
 
 import { api } from '@/lib/api';
-import { getFileSystemNext } from '@/lib/native-caps';
+import { getClipboard, getFileSystemNext } from '@/lib/native-caps';
 import type { MessageFile } from '@/lib/types';
 
 const CHAT_BASE = api.chatBaseUrl; // https://chat.z.ai
@@ -219,4 +219,78 @@ export function toMessageFile(u: UploadedFile): MessageFile {
     uploadedAt: Date.now(),
     file: u.raw,
   };
+}
+
+/* ─── Clipboard image → attachment (W13-F3 paste→attachments, mobile) ────── */
+
+/**
+ * [W13-F3] Paste→attachments, RN adaptation (desktop 8f74b47 turned
+ * clipboard files + data-URI screenshots into PickedAsset[] through
+ * extractPastedAssets; parity findings P-06 #89 / P-17 §6d). An RN
+ * TextInput paste event cannot carry files — the mobile equivalent is
+ * clipboard IMAGE detection via expo-clipboard (hasImageAsync /
+ * getImageAsync), surfaced as the AttachSheet "Paste from clipboard" row
+ * and the composer's focus-time auto-offer. The minted asset rides the
+ * SAME PickedAsset pipeline as the pickers (same chips, uploads,
+ * 10-file/50 MB guards in the chat screen's handleAssetsPicked).
+ */
+
+/** True when the system clipboard currently holds an image (best-effort:
+ *  false when the clipboard module is missing on this build or the probe
+ *  throws — the affordance simply never offers). */
+export async function clipboardHasImage(): Promise<boolean> {
+  try {
+    const clipboard = getClipboard();
+    if (!clipboard) return false;
+    return await clipboard.hasImageAsync();
+  } catch {
+    return false;
+  }
+}
+
+/** Decoded byte size of a base64 string (optionally a data: URL) — feeds
+ *  PickedAsset.size for the 50 MB guard + the chip's size label. */
+function base64ByteLength(b64: string): number {
+  let s = b64.trim();
+  // Tolerate a data-URL prefix ("data:image/png;base64,....").
+  if (s.startsWith('data:') && s.includes(',')) s = s.slice(s.indexOf(',') + 1);
+  s = s.replace(/\s+/g, '');
+  const padding = s.endsWith('==') ? 2 : s.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((s.length * 3) / 4) - padding);
+}
+
+/**
+ * Read the clipboard IMAGE (if any) and mint it as a cache-file PickedAsset
+ * — `pasted-image-<ts>.png` (desktop's paste naming), written through the
+ * modern expo-file-system root API so uploadChatFile's native File.upload
+ * transport streams it off disk exactly like a picker cache copy. Web keeps
+ * the base64 data URI as the asset URI (the browser upload branch fetches
+ * it into a Blob). Returns null when there is no image, the clipboard/FS
+ * module is unavailable on this build, or the read/write throws — callers
+ * degrade to a toast, never a crash (native-caps contract).
+ */
+export async function pickedAssetFromClipboardImage(): Promise<PickedAsset | null> {
+  try {
+    const clipboard = getClipboard();
+    if (!clipboard) return null;
+    if (!(await clipboard.hasImageAsync())) return null;
+    // ClipboardImage.data arrives as a full data URI ("data:image/png;base64,…").
+    const image = await clipboard.getImageAsync({ format: 'png' });
+    const data = image?.data;
+    if (typeof data !== 'string' || data.length === 0) return null;
+    const name = `pasted-image-${Date.now()}.png`;
+    if (Platform.OS === 'web') {
+      // Data URI as-is — the browser upload branch's fetch(blob) consumes it.
+      return { uri: data, name, mimeType: 'image/png', size: base64ByteLength(data), kind: 'image' };
+    }
+    const fs = getFileSystemNext();
+    if (!fs) return null;
+    const file = new fs.File(fs.Paths.cache, name);
+    // Strip the data-URL envelope — the File takes the RAW base64 payload.
+    const b64 = data.slice(data.indexOf(',') + 1);
+    file.write(b64, { encoding: 'base64' });
+    return { uri: file.uri, name, mimeType: 'image/png', size: base64ByteLength(b64), kind: 'image' };
+  } catch {
+    return null;
+  }
 }
