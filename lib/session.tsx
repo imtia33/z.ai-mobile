@@ -69,6 +69,7 @@ import { api, type AuthMethod, type SessionUser } from './api';
 import { invalidateCaptchaTokenCache } from './captcha-session';
 import { clearJar } from './cookie-jar';
 import { extractUserIdFromToken } from './signature';
+import { resetIdentityScopedWorkspaceState } from '@/components/workbench/workspace-store';
 
 function log(...args: unknown[]) {
 }
@@ -127,6 +128,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const refreshInflight = useRef<Promise<void> | null>(null);
 
   const bumpEpoch = useCallback(() => {
+    // Identity-era change — reset the workspace store's identity-scoped
+    // singletons BEFORE the epoch lands (mobile's equivalent of the Windows
+    // appStore.bumpSessionEpoch() residue reset, desktop commit 22c26b7:
+    // activeChatId/activeChatType/chatStarted/firstAnswerChatId nulled in
+    // the same set() that bumps the epoch). Mobile's workspace-store holds
+    // this store's share of that list (active workspace binding,
+    // manualChatId, firstAnswer signal); the chat screen's own epoch-keyed
+    // state covers the rest. Without this, an A→B account switch leaves the
+    // workbench resolving A's chatId under B's token (cross-account 403
+    // race) and A's stale firstAnswer signal blocks B's workbench gate.
+    resetIdentityScopedWorkspaceState();
     setSessionEpoch((e) => e + 1);
   }, []);
 

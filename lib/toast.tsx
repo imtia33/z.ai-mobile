@@ -54,8 +54,10 @@
  *   - placement: 'top' | 'bottom' (default 'top'); duration default 4000 ms
  *     ('persistent' disables auto-hide) — NOTE: this bridge overrides that
  *     flat 4000 default with the severity table below (SEVERITY_DURATION_MS)
- *     whenever the caller passes no duration; icon: ReactNode; actionLabel +
- *     onActionPress({ show, hide }) render a variant-styled action Button.
+ *     whenever the caller passes no duration — EXCEPT danger, which is
+ *     STICKY (persistent until cleared — see the c9ae875 note there); icon:
+ *     ReactNode; actionLabel + onActionPress({ show, hide }) render a
+ *     variant-styled action Button.
  *   - HeroUINativeProvider wraps its children in ToastProvider UNCONDITIONALLY
  *     (provider.js:75) unless config.toast === false | 'disabled' — our
  *     _layout passes no toast config, so toast context covers every screen.
@@ -101,8 +103,8 @@ export interface ToastInputConfig {
   /** Animation configuration (false | 'disabled' | 'disable-all' | custom object). */
   animation?: ToastRootAnimation;
   /** Auto-hide delay in ms, or 'persistent'. Default: severity-based
-   *  (default/accent/success 10 s · warning 12 s · danger 15 s — see
-   *  SEVERITY_DURATION_MS), NOT heroui's flat 4000 ms. */
+   *  (default/accent/success 10 s · warning 12 s · danger STICKY — persists
+   *  until cleared, see applySeverityDuration), NOT heroui's flat 4000 ms. */
   duration?: number | 'persistent';
   /** Explicit id — showing a second toast with the same id is a no-op in heroui. */
   id?: string;
@@ -176,20 +178,40 @@ export function unregisterToastBridge(): void {
  * monitoring surface (stream/SSE failures, send errors) and 4 s is too fast
  * to read. Nothing is lost — heroui toasts stay swipe-dismissable
  * (`isSwipeable` defaults true), so longer-lived errors cost nothing.
+ *
+ * DANGER IS STICKY (desktop c9ae875 parity — "danger variant +
+ * duration === undefined → PERSISTENT: errors stay until cleared; explicit
+ * durations honored"): the table's danger entry is kept only as the
+ * documented VS Code purge value (15 s) — applySeverityDuration never
+ * applies it. An unseen error message must not self-destruct on mobile
+ * (audit P-06: mobile auto-hid danger at 15 s while desktop kept errors
+ * until the user cleared them); a Dismiss action is attached so the sticky
+ * toast always has an explicit dismiss affordance (tap Dismiss), and the
+ * swipe-to-dismiss gesture keeps working.
  */
 const SEVERITY_DURATION_MS: Record<ToastVariant, number> = {
   default: 10000,
   accent: 10000,
   success: 10000,
   warning: 12000,
-  danger: 15000,
+  danger: 15000, // documented only — danger defaults to STICKY, see above
 };
+
+/** Counter for auto-assigned ids of sticky danger toasts (see applySeverityDuration). */
+let stickyToastCounter = 0;
 
 /**
  * Default `duration` from the variant. Applied HERE in the module bridge —
  * not per call site — so plain-string inputs and every existing caller
- * inherit the severity table with zero edits. Explicit numbers and
+ * inherit the severity policy with zero edits. Explicit numbers and
  * 'persistent' (the loading/mini pills pass it) pass through untouched.
+ *
+ * DANGER STICKINESS (desktop c9ae875): a danger toast with NO explicit
+ * duration becomes 'persistent' — errors stay on screen until the user
+ * clears them — and gets a "Dismiss" action button so the affordance is
+ * always visible (tap to dismiss; swipe-to-dismiss keeps working too).
+ * Caller-provided actionLabel/onActionPress are never clobbered, and an
+ * explicit id (if any) is kept so the caller can still hideToastById().
  */
 function applySeverityDuration(input: ToastInput): ToastInput {
   if (typeof input === 'string') {
@@ -197,9 +219,25 @@ function applySeverityDuration(input: ToastInput): ToastInput {
     return { label: input, duration: SEVERITY_DURATION_MS.default };
   }
   if (input.duration === undefined) {
+    const variant = input.variant ?? 'default';
+    if (variant === 'danger') {
+      const id = input.id ?? `danger-toast-${++stickyToastCounter}-${Date.now()}`;
+      return {
+        ...input,
+        id,
+        duration: 'persistent',
+        actionLabel: input.actionLabel ?? 'Dismiss',
+        onActionPress:
+          input.onActionPress ??
+          ((helpers) => {
+            // Tap-to-dismiss: the sticky error's own action button closes it.
+            helpers.hide(id);
+          }),
+      };
+    }
     return {
       ...input,
-      duration: SEVERITY_DURATION_MS[input.variant ?? 'default'],
+      duration: SEVERITY_DURATION_MS[variant],
     };
   }
   return input;
@@ -278,7 +316,8 @@ function extractErrorMessage(error: unknown): string | undefined {
 /**
  * Error-reporting helper with sane defaults — the standard way this app
  * surfaces failures ("for errors use the hero ui toasts"):
- *   variant: 'danger' (verified heroui variant string),
+ *   variant: 'danger' (verified heroui variant string) → STICKY until
+ *   dismissed (see applySeverityDuration),
  *   label: title ?? 'Something went wrong',
  *   description: error message truncated to 140 chars (omitted when empty).
  * Handles Error, string, { message }, and arbitrary thrown values.

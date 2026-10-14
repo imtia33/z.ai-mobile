@@ -23,6 +23,11 @@
  * forces the "Choose an account" page (with "Use another account") instead of
  * silently continuing with the only available session.
  *
+ * NAVIGATION ALLOW-LIST: only the auth flow's own hosts (z.ai + the three
+ * OAuth provider families + their asset/WAF CDNs — see AUTH_NAV_ALLOW_RE)
+ * may load in this sheet; every other http(s) navigation is blocked
+ * (Windows electron/auth.cjs onNavigation parity, commit f641986).
+ *
  * Per Rule 4.5: uses @expo/ui BottomSheet, never HeroUI.
  */
 import { resolveScheme, theme } from '@/constants/tokens';
@@ -71,6 +76,35 @@ export function forceSelectAccount(url: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * NAVIGATION ALLOW-LIST (Windows electron/auth.cjs:184 parity, final form
+ * after desktop commit f641986 "add github.com to OAuth navigation allow-
+ * list"). Desktop hardens its sign-in window with the same enumeration — the
+ * intent is defense-in-depth: enumerate EVERY domain the auth flow
+ * legitimately touches, and stop everything else (desktop's onNavigation:
+ * off-list navigations are stopped, not killed — `win.webContents.stop()`;
+ * the mobile equivalent in onShouldStartLoadWithRequest is `return false`).
+ *
+ * Covers all three OAuth providers chat.z.ai/auth offers plus their asset/
+ * WAF CDNs (Windows auth.cjs comment, verbatim list):
+ *   Google → accounts.google.com / googleusercontent.com / google.com / gstatic.com
+ *   GitHub → github.com / githubusercontent.com / github.io (OAuth + asset CDN)
+ *   Z.ai   → chat.z.ai + alicdn / aliyuncs / aliyun.com / aliapp / z-cdn (Aliyun WAF)
+ */
+const AUTH_NAV_ALLOW_RE =
+  /chat\.z\.ai|accounts\.google\.com|googleusercontent\.com|google\.com|gstatic\.com|github\.com|githubusercontent\.com|github\.io|alicdn|aliyuncs|aliyun\.com|aliapp|z-cdn/i;
+
+/**
+ * Allow-list gate for a navigation request in the auth sheet. Non-http(s)
+ * internal loads (about:blank etc.) pass — they never reach desktop's
+ * will-navigate hook either; off-list http/https navigations (redirect/
+ * phishing hosts) are blocked, exactly as desktop stops them.
+ */
+function isAuthNavigationAllowed(url: string): boolean {
+  if (!/^https?:\/\//i.test(url)) return true;
+  return AUTH_NAV_ALLOW_RE.test(url);
 }
 
 /** document-start stale-token removal for add-account modes — origin-scoped
@@ -497,6 +531,16 @@ export const AuthBottomSheet = forwardRef<
             debugLog('Native token exchange error: ' + (err instanceof Error ? err.message : String(err)));
           }
         })();
+      }
+
+      // NAVIGATION ALLOW-LIST (Windows auth.cjs onNavigation parity):
+      // after the chooser rewrite and token capture above, every http(s)
+      // navigation must hit an allow-listed host — a z.ai-side redirect (or
+      // injected page) trying to steer this auth sheet to an arbitrary
+      // phishing domain is blocked here instead of loading freely.
+      if (!isAuthNavigationAllowed(e.url)) {
+        debugLog('Navigation BLOCKED by auth allow-list: ' + redactUrl(e.url));
+        return false;
       }
 
       return true;

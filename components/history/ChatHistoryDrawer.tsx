@@ -225,6 +225,20 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
     // Role colors — all token reads now (was isDark hex/rgba ternaries):
     const textColor = c.foreground;
     const mutedColor = c.muted;
+    // History-tabs idle contrast (Windows round-14 parity — desktop
+    // globals.css --zai-tab-idle, commit e426d27): desktop diagnosed the
+    // unselected history tab's var(--muted) paint (oklch 55%, ≈2.9:1 on the
+    // sidebar panel — "unfocused text is not quite visible") and replaced
+    // it with
+    //   color-mix(in oklab, var(--foreground) 68%, var(--zai-sidebar))
+    // scoped to the history tabs. RN cannot consume color-mix(), so the same
+    // 68/32 oklab mix is precomputed against this drawer's own token
+    // endpoints: light foreground #18181B over panel #F5F5F5 → #565658
+    // (≈6.7:1, up from muted #71717A's 4.4:1 — the exact value desktop
+    // diagnosed as too faint); dark foreground #FCFCFC over #060607 →
+    // #A2A2A3 (≈7.9:1). Both remain clearly subordinate to the selected
+    // tab's accent/scene paint.
+    const tabIdleColor = scheme === 'light' ? '#565658' : '#A2A2A3';
     const rowBg = c.surfaceSecondary;
     const borderColor = c.border;
     const sheetBg = c.background;
@@ -726,15 +740,15 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                         {/* THE agent icon (fluent:agents-16-filled) — same
                             identity as the composer toggle + chat badges. */}
                         {m === 'agent' ? (
-                          <AgentIcon size={13} color={active ? segColor : mutedColor} />
+                          <AgentIcon size={13} color={active ? segColor : tabIdleColor} />
                         ) : (
-                          <ChatModeIcon size={13} color={active ? segColor : mutedColor} />
+                          <ChatModeIcon size={13} color={active ? segColor : tabIdleColor} />
                         )}
                         <Text
                           style={{
                             fontSize: 11,
                             fontWeight: '600',
-                            color: active ? segColor : mutedColor,
+                            color: active ? segColor : tabIdleColor,
                           }}
                         >
                           {m === 'agent' ? 'Agent' : 'Chat'}
