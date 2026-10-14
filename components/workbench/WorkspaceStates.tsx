@@ -3,11 +3,20 @@
  *   · Veil           — "Initializing project…" full-panel veil (Workbench.client showVeil,
  *                      streamed && !hasFiles) with spinner + pulse text
  *   · LoadingState   — "Loading workspace…" center state (Workbench.client !hasFiles body)
- *   · EmptyState     — folder-open + title + hint (FileTree/Preview empty parity)
+ *   · EmptyState     — folder-open + title + hint (FileTree/Preview empty parity),
+ *                      [12-F14 restyle] geometry mirrors VS Code's
+ *                      editorplaceholder.css (container gap 10 + padding 0 16,
+ *                      48px icon, 14px label fontWeight 400 max-width 450,
+ *                      13px hint) — Windows 53e7a54 port
  *   · ErrorState     — message + Retry (Amplify toast.error contexts, surfaced inline)
  *   · StatusDot      — workspace-up indicator for the header
  * Dark-first, 44px touch targets on interactive rows. Colors come from the
  * sanctioned theme() palette (scheme-aware via resolveScheme).
+ *
+ * [12-F14] The `hints` keybinding-watermark rows and `actions` placeholder
+ * button container the Windows restyle added are keyboard-only UX / local
+ * editor affordances — N/A on touch (documented deviation; the geometry
+ * values below are the ported half).
  */
 
 import React, { useMemo } from 'react';
@@ -38,8 +47,28 @@ const createStyles = (t: ColorPalette) =>
     center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32 },
     centerText: { color: t.foreground, fontSize: 14, fontWeight: '600' },
     mutedTop: { marginTop: 10, color: t.muted, fontWeight: '500' },
-    emptyTitle: { color: t.foreground, fontSize: 14, fontWeight: '600', marginTop: 14, textAlign: 'center' },
-    emptyHint: { color: t.muted, fontSize: 12, marginTop: 6, textAlign: 'center', lineHeight: 18 },
+    // [12-F14] editorplaceholder.css:6-14 — EmptyState root: flex column,
+    // centered, gap 10px, padding 0 16px, text-align center.
+    placeholder: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 10,
+      paddingHorizontal: 16,
+      textAlign: 'center',
+    },
+    // [12-F14] editorplaceholder.css:42-49 — label 14px, max-width 450px,
+    // centered, word-break; the VS Code label carries NO bold (was 600 here).
+    emptyTitle: {
+      color: t.foreground,
+      fontSize: 14,
+      fontWeight: '400',
+      maxWidth: 450,
+      textAlign: 'center',
+    },
+    // [12-F14 / mission §5] the dim line under the label — 13px, muted
+    // (was 12px pre-restyle; lineHeight 18 kept for readability).
+    emptyHint: { color: t.muted, fontSize: 13, textAlign: 'center', lineHeight: 18 },
     retryBtn: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -95,8 +124,9 @@ export function EmptyState({
 }) {
   const { t, styles } = useWorkbenchStyles();
   return (
-    <View style={styles.center}>
-      <Icon name={icon} size={44} color={t.muted} />
+    // [12-F14] the restyled placeholder container (gap rhythm, not margins).
+    <View style={styles.placeholder}>
+      <Icon name={icon} size={48} color={t.muted} />
       <Text style={styles.emptyTitle}>{title}</Text>
       {hint ? <Text style={styles.emptyHint}>{hint}</Text> : null}
       {children}

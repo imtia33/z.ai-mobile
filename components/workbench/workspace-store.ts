@@ -84,3 +84,39 @@ export function setManualChatId(chatId: string | null): void {
 export function getManualChatId(): string | null {
   return manualChatId;
 }
+
+/**
+ * Identity-era residue reset (Windows app-store bumpSessionEpoch parity,
+ * desktop commit 22c26b7): called by lib/session.tsx's bumpEpoch() on every
+ * login/logout/account-switch/boot — the single identity-reset point.
+ *
+ * The singletons above are IDENTITY-SCOPED: after an account switch they
+ * still hold the PREVIOUS account's chat bindings, so `useWorkspace`'s
+ * `explicit = paramsChatId || getManualChatId() || boundRef.current` keeps
+ * resolving account A's chatId under account B's token — the cross-account
+ * 403 race Windows fixed ("open chat as A, switch to B → GET chat-of-A as B
+ * → 403 no permission + workbench gate flash"). The stale `firstAnswer`
+ * signal additionally keeps the workbench ready gate mis-blocked for the new
+ * account (useWorkspace sets idle when `signal.chatId !== explicit`).
+ *
+ * Reset list = this store's share of desktop's atomic bumpSessionEpoch set()
+ * (app-store.ts:91-99 resets activeChatId/activeChatType/chatStarted/
+ * firstAnswerChatId; agentMode intentionally kept):
+ *   active        ← activeChatId   (the resolved workspace binding)
+ *   manualChatId  ← the in-app chat handoff (desktop: route params/appStore)
+ *   firstAnswer   ← firstAnswerChatId (workbench ready-gate signal)
+ * Desktop's chatStarted/activeChatType resets live in the chat screen's
+ * epoch-keyed state on mobile (app/(chat)/index.tsx consumes sessionEpoch
+ * from useSession() and re-keys its chat state there).
+ *
+ * Listeners are notified with the same contract as markFirstAnswerSeen so a
+ * mounted useWorkspace re-evaluates its ready gate rather than continuing to
+ * act on the wiped signal (post-reset the gate's no-signal no-op rule steps
+ * aside; the epoch-keyed remount owns the full reset).
+ */
+export function resetIdentityScopedWorkspaceState(): void {
+  active = null;
+  manualChatId = null;
+  firstAnswer = null;
+  firstAnswerListeners.forEach((notify) => notify());
+}

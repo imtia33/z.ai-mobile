@@ -4,6 +4,10 @@
  * Route compatibility: the workbench lives on `files` (Code | Preview | Logs segmented
  * tabs); this route stays reachable for deep links and renders the SAME PreviewPane
  * component with the workspace resolved from params or the workspace store.
+ *
+ * [R-12 note] flags here are the workspace store's REAL chat.meta.flags — the
+ * old hard-coded `flags: ['web_dev']` mislabeled every deep-linked chat as
+ * Full-Stack (Windows 8c5805f fixed the same class at the toggle gate).
  */
 
 import React, { useMemo } from 'react';
@@ -26,10 +30,24 @@ export default function PreviewScreen() {
 
   const ws = useMemo<ActiveWorkspace | null>(() => {
     if (typeof params.chatId === 'string' && params.chatId) {
+      // Prefer the store's record for THIS chat — it carries the chat's REAL
+      // meta.flags (set by useWorkspace when the workbench resolved it). The
+      // old hard-coded `flags: ['web_dev']` fabricated Full-Stack for every
+      // deep link; absent a store record the honest value is "unknown"
+      // (empty array — exactly the Windows "unknown keeps the toggle"
+      // semantics, ActivityBar.tsx:186-190).
+      const active = getActiveWorkspace();
+      if (active && active.chatId === params.chatId) {
+        return {
+          ...active,
+          workspaceId:
+            typeof params.workspace_id === 'string' ? params.workspace_id : active.workspaceId,
+        };
+      }
       return {
         chatId: params.chatId,
         workspaceId: typeof params.workspace_id === 'string' ? params.workspace_id : undefined,
-        flags: ['web_dev'],
+        flags: [],
       };
     }
     return getActiveWorkspace();

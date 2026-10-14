@@ -2,10 +2,12 @@
  * WorkbenchScreen (route: `/(chat)/workspace/files`) — the Amplify Workbench port.
  *
  * Amplify anatomy (Workbench.client.tsx + Header Slider), mobile-adapted:
- *   · ONE header row — back | Code|Preview WorkbenchSlider | version popup |
- *     URL path | publish (icons only, user directive). The old title/subtitle
- *     text and the second (MobileWorkbenchTabBar) bar are gone; the terminal
- *     is not ported (no z.ai terminal API).
+ *   · ONE header row — back | Code|Preview WorkbenchSlider (hidden for
+ *     non-Full-Stack scenes, [R-12] Windows 8c5805f) | version popup |
+ *     URL path | archive download (Code mode — Windows ExplorerHeader
+ *     affordance #1) | publish (icons only, user directive). The old title/
+ *     subtitle text and the second (MobileWorkbenchTabBar) bar are gone; the
+ *     terminal is not ported (no z.ai terminal API).
  *   · Version popup — z.ai's git version history ("what version of the git it
  *     is"): GET /web-dev/workspaces/git/log (web query "workspace:version_
  *     history", "Latest changes" = HEAD) + POST git/checkout to restore.
@@ -21,11 +23,11 @@
  * redirects '/(chat)/workspace' → '/(chat)/workspace/files'.
  */
 
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useColorScheme } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
-import { GitIcon } from '@/components/icons/amplify-icons';
+import { DownloadIcon, GitIcon } from '@/components/icons/amplify-icons';
 import { PressableFeedback } from 'heroui-native';
 import { pressScaleIcon } from '@/lib/motion';
 import { ScreenContainer } from '@/components/ScreenContainer';
@@ -43,6 +45,10 @@ import {
   previewUrlFor,
   type GitVersion,
 } from '@/components/workbench/workspace-api';
+import {
+  downloadWorkspaceArchive,
+  downloadWorkspaceFile,
+} from '@/components/workbench/workspace-downloads';
 import { showToast, showErrorToast } from '@/lib/toast';
 import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
 import type { MessageFile } from '@/lib/types';
@@ -70,6 +76,64 @@ export default function WorkbenchScreen() {
   const [currentRoute, setCurrentRoute] = useState('/');
   const [selectedFile, setSelectedFile] = useState<string | undefined>(undefined);
   const { refreshTree } = ws;
+
+  // ── [R-12] Scene gating (Windows 8c5805f) ──────────────────────────────
+  // Non-Full-Stack cloud sandboxes (general_agent/write/analysis) have NO
+  // preview server — a dead Preview toggle pointed at preview-chat-<id>
+  // .space-z.ai would just fail. `cloudPreviewCapable` mirrors the Windows
+  // rule (ActivityBar.tsx:189-190): unknown/absent flags KEEP the toggle
+  // (legacy flags-less chats, resolution still in flight — useWorkspace
+  // defaults empty→['web_dev'], the same "unknown keeps the toggle" intent);
+  // a known first flag of anything but web_dev hides it.
+  const cloudPreviewCapable = !ws.flags?.length || ws.flags[0] === 'web_dev';
+  // [R-12 CLAMP] If the toggle hides while the pane is in Preview (flags
+  // arriving after a switch), snap back to Code — non-Full-Stack sandboxes
+  // have no preview server to strand into.
+  useEffect(() => {
+    if (!cloudPreviewCapable && view === 'preview') setView('code');
+  }, [cloudPreviewCapable, view]);
+
+  // ── Downloads (Windows WAVE18 — 3 affordances, RN share-sheet port) ────
+  const [archiveDownloading, setArchiveDownloading] = useState(false);
+  const [downloadingPath, setDownloadingPath] = useState<string | null>(null);
+
+  /** Affordance #2 — file-tree row download: saves ONE file directly.
+   *  Toast copy mirrors the Windows handleFileDownload
+   *  (WorkbenchPanel.tsx:2192-2204). */
+  const handleFileDownload = useCallback(
+    (filePath: string) => {
+      if (!ws.chatId || downloadingPath) return;
+      setDownloadingPath(filePath);
+      showToast({ variant: 'default', label: 'Downloading…', description: filePath.split('/').pop() ?? filePath });
+      downloadWorkspaceFile(ws.chatId, filePath, ws.workspaceId)
+        .then((name) => {
+          showToast({ variant: 'success', label: 'Download ready', description: name });
+        })
+        .catch((err: unknown) => showErrorToast(err, 'Download failed'))
+        .finally(() => setDownloadingPath(null));
+    },
+    [ws.chatId, ws.workspaceId, downloadingPath],
+  );
+
+  /** Affordance #1 — the header's workspace download: EVERY file + folder in
+   *  one archive. [WAVE18] WEB-IDENTICAL to the z.ai web's S0e: the raw
+   *  server tar is saved byte-untouched as `workspace-<id>.tar` (RN: cache
+   *  file + share sheet). The opt-in zip repack is desktop-only (no JSZip on
+   *  mobile — the raw tar is the web-identical default). */
+  const handleArchiveDownload = useCallback(() => {
+    if (!ws.chatId || archiveDownloading) return;
+    setArchiveDownloading(true);
+    downloadWorkspaceArchive(ws.chatId, ws.workspaceId)
+      .then((name) => {
+        showToast({
+          variant: 'success',
+          label: 'Workspace downloaded',
+          description: `Saved as ${name} — the exact file the z.ai web saves.`,
+        });
+      })
+      .catch((err: unknown) => showErrorToast(err, 'Workspace download failed'))
+      .finally(() => setArchiveDownloading(false));
+  }, [ws.chatId, ws.workspaceId, archiveDownloading]);
 
   // ── Consolidated header state (version popup / URL path / publish) ──────
   const [versionOpen, setVersionOpen] = useState(false);
@@ -234,6 +298,7 @@ export default function WorkbenchScreen() {
             paths={ws.paths}
             selectedFile={selectedFile}
             onFileSelect={openFile}
+            onFileDownload={handleFileDownload}
           />
         </View>
       );
@@ -267,7 +332,14 @@ export default function WorkbenchScreen() {
           <Icon name="arrow-left" size={22} color={c.foreground} />
         </PressableFeedback>
         <View style={styles.headerCenter}>
-          <WorkbenchSlider selected={view} options={VIEW_OPTIONS} onSelect={setView} />
+          {cloudPreviewCapable ? (
+            <WorkbenchSlider selected={view} options={VIEW_OPTIONS} onSelect={setView} />
+          ) : (
+            // [R-12] Non-Full-Stack cloud scene — the Code|Preview toggle is
+            // hidden (Windows: previewToggleVisible = platform === 'local' ||
+            // cloudPreviewCapable); the Code label keeps the row legible.
+            <Text style={styles.codeOnlyLabel}>Code</Text>
+          )}
         </View>
 
         {/* Version popup — z.ai git history (both modes) */}
@@ -284,17 +356,36 @@ export default function WorkbenchScreen() {
         </PressableFeedback>
 
         {view === 'code' ? (
-          /* Code mode: workspace tree refresh */
-          <PressableFeedback
-            onPress={ws.refresh}
-            hitSlop={6}
-            animation={pressScaleIcon}
-            style={styles.headerBtn}
-            accessibilityRole="button"
-            accessibilityLabel="Refresh workspace"
-          >
-            <Icon name="refresh" size={20} color={c.muted} />
-          </PressableFeedback>
+          <>
+            {/* Code mode: workspace archive download (Windows ExplorerHeader
+                affordance #1 — raw tar via files/archive, share-sheet save) */}
+            <PressableFeedback
+              onPress={handleArchiveDownload}
+              isDisabled={!ws.chatId || archiveDownloading}
+              hitSlop={6}
+              animation={pressScaleIcon}
+              style={styles.headerBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Download workspace archive"
+            >
+              {archiveDownloading ? (
+                <ActivityIndicator size="small" color={c.elements.loaderProgress} />
+              ) : (
+                <DownloadIcon size={20} color={ws.chatId ? c.muted : c.separator} />
+              )}
+            </PressableFeedback>
+            {/* Code mode: workspace tree refresh */}
+            <PressableFeedback
+              onPress={ws.refresh}
+              hitSlop={6}
+              animation={pressScaleIcon}
+              style={styles.headerBtn}
+              accessibilityRole="button"
+              accessibilityLabel="Refresh workspace"
+            >
+              <Icon name="refresh" size={20} color={c.muted} />
+            </PressableFeedback>
+          </>
         ) : (
           <>
             {/* Preview mode: URL path row toggle */}
@@ -508,6 +599,7 @@ const createStyles = (c: ColorPalette) =>
     },
     headerBtn: { width: 40, height: 44, alignItems: 'center', justifyContent: 'center' },
     headerCenter: { flex: 1, alignItems: 'center' },
+    codeOnlyLabel: { color: c.foreground, fontSize: 13, fontWeight: '600' },
     sheet: {
       paddingHorizontal: 12,
       paddingVertical: 6,

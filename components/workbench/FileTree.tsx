@@ -54,17 +54,15 @@
  *    599-612); tapping a file opens it (:613-620).
  *
  * I7 PORT (Windows WAVE14-S7 + WAVE13-S3 + comparers — A11 findings 1-3):
- *  · files.exclude IS the row-visibility source now (WAVE14-S7): the old
+ *  · files.exclude IS the row-visibility source (WAVE14-S7): the old
  *    DEFAULT_HIDDEN_FILES regex list became the FILES_EXCLUDE_DEFAULT glob
- *    object (~36 patterns: node_modules, dist, build, out, .next, .nuxt,
- *    .output, .svelte-kit, coverage, __pycache__, .venv/venv, .mypy_cache,
- *    .pytest_cache, .turbo, .vercel, .cache, .parcel-cache, .gradle, vendor,
- *    bin, obj, .idea, .expo, .dart_tool, Pods, .astro + VS Code's own
- *    .git/.svn/.hg/.jj/.DS_Store/Thumbs.db) compiled through
- *    excludePatternToRegExp / createFilesExcludeMatcher with SEGMENT-EXACT
- *    tails — the double-star "dist" pattern hides dist/ and dist/… but NOT
- *    dist.txt (the old '/\.next' prefix regexes also hid '.nextx'; that bug
- *    is gone). The desktop useRawSetting persistence hook is NOT ported (mobile has no
+ *    object compiled through excludePatternToRegExp / createFilesExcludeMatcher
+ *    with SEGMENT-EXACT tails — the double-star "dist" pattern hides dist/ and
+ *    dist/… but NOT dist.txt (the old '/\.next' prefix regexes also hid
+ *    '.nextx'; that bug is gone). [WAVE-59 HIDE-NOTHING] the default is now
+ *    EXACTLY VS Code's own desktop default — the six VCS/OS-junk patterns
+ *    and NOTHING else (see the FILES_EXCLUDE_DEFAULT block below). The
+ *    desktop useRawSetting persistence hook is NOT ported (mobile has no
  *    settings bridge — the default object binds statically).
  *  · Sort: VS Code comparers.ts:14-21 — one shared Intl.Collator with numeric
  *    ordering (file2 < file10; the old toLowerCase() lexical compare sorted
@@ -81,6 +79,11 @@
  *    rides the row (TreeFindMatchType.Fuzzy default). `expanded` is never
  *    VISUALLY mutated while filtering — the user's collapse state restores
  *    when the pattern clears. Keyboard match navigation is desktop-only.
+ *  · [WAVE18 affordance #2] file rows carry a trailing download button when
+ *    the host passes onFileDownload (Windows FileTree.tsx:1529-1544 — the
+ *    hover download icon; RN has no hover, so it renders as a compact
+ *    always-visible trailing icon that stops propagation — tapping it never
+ *    opens the file).
  *
  * Data source (PORT CHARTER): R8 `POST /workspaces/files/ls-tree` string[] —
  * the server sandbox is authoritative; read-only.
@@ -90,6 +93,7 @@ import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View, useColorScheme, type StyleProp, type TextStyle } from 'react-native';
 import { CodiconGlyph, SetiGlyph } from './SetiGlyph';
 import { resolveSetiIcon, type IconScheme } from './seti-icons';
+import { DownloadIcon } from '@/components/icons/amplify-icons';
 import {
   INDENT_PER_LEVEL,
   ROW_HEIGHT,
@@ -113,57 +117,34 @@ import { createMatches, prepareQuery, scoreFuzzy, type IMatch, type IPreparedQue
 // Record<string, boolean> of glob patterns where only `true` rules hide.
 // Desktop reads the setting through the settings bridge (useRawSetting);
 // mobile has no settings model, so the INLINE DEFAULT below applies
-// statically. The default = VS Code's own default set
-// (files.contribution.ts:156-158, desktop — '**/.git', '**/.svn', '**/.hg',
-// '**/.jj', '**/.DS_Store', '**/Thumbs.db') MERGED with the app's shipped
-// lists (the old LocalExplorer EXCLUDED_DIRS names — matched by NAME at every
-// walk depth, which is exactly '**/name' semantics — plus the old FileTree
-// DEFAULT_HIDDEN_FILES targets, now glob-shaped with segment-exact tails).
+// statically.
+//
+// [WAVE-59 — VS CODE PARITY, USER DIRECTIVE: "parity with VS Code, not to
+// hide anything; if it's hidden from the workspace it cannot be worked on."
+// — Windows 4a1c1ce] The shipped default is now EXACTLY VS Code's own
+// desktop default (files.contribution.ts:156-158) — the six VCS/OS-junk
+// patterns and NOTHING else. The ~28 app-shipped hide patterns this port
+// used to carry (node_modules, dist, build, out, bin, obj, vendor, venv,
+// coverage, Pods, .idea, .expo, .astro, …) are REMOVED: VS Code's explorer
+// shows every one of those by default, and a hidden folder cannot be
+// opened, edited or worked on. The SAME cloud workspace now shows the SAME
+// rows on both platforms.
 export const FILES_EXCLUDE_SETTING_KEY = 'files.exclude';
 
-/** Shipped default for `files.exclude` (see block above for the merge).
+/** Shipped default for `files.exclude` — VS Code's EXACT desktop default
+ *  (files.contribution.ts:156-158): VCS internals + OS junk ONLY. Every
+ *  build/dependency/editor folder (node_modules, dist, build, bin, vendor,
+ *  …) stays VISIBLE — parity with the VS Code explorer.
  *  Plain (non-frozen) object — the const is a shared fallback identity that
  *  must stay referentially stable, and mutation is not a supported path. */
 export const FILES_EXCLUDE_DEFAULT: Record<string, boolean> = {
-  // VS Code desktop defaults (files.contribution.ts:156-158)
+  // VS Code desktop defaults (files.contribution.ts:156-158) — nothing else.
   '**/.git': true,
   '**/.svn': true,
   '**/.hg': true,
   '**/.jj': true,
   '**/.DS_Store': true,
   '**/Thumbs.db': true,
-  // App-shipped list (was LocalExplorer EXCLUDED_DIRS — matched by NAME at
-  // every walk depth, which is exactly '**/name' semantics)
-  '**/node_modules': true,
-  '**/dist': true,
-  '**/build': true,
-  '**/out': true,
-  '**/.next': true,
-  '**/.nuxt': true,
-  '**/.output': true,
-  '**/.svelte-kit': true,
-  '**/coverage': true,
-  '**/__pycache__': true,
-  '**/.venv': true,
-  '**/venv': true,
-  '**/.mypy_cache': true,
-  '**/.pytest_cache': true,
-  '**/.turbo': true,
-  '**/.vercel': true,
-  '**/.cache': true,
-  '**/.parcel-cache': true,
-  '**/.gradle': true,
-  '**/vendor': true,
-  '**/bin': true,
-  '**/obj': true,
-  '**/.idea': true,
-  '**/.expo': true,
-  '**/.dart_tool': true,
-  '**/Pods': true,
-  // App-shipped list (was FileTree DEFAULT_HIDDEN_FILES regexes — the old
-  // '/\.next' prefix regexes are narrowed to exact segments here, which is
-  // the glob-correct '**/.next' behavior VS Code itself ships)
-  '**/.astro': true,
 };
 
 /** Compile ONE files.exclude pattern into a segment-boundary PREFIX regex
@@ -472,11 +453,15 @@ interface FileTreeProps {
   paths: string[]; // R8 ls-tree output
   selectedFile?: string;
   onFileSelect?: (filePath: string) => void;
+  /** [WAVE18 affordance #2] Row download — when provided, file rows render a
+   *  trailing download icon (Windows FileTree.tsx:1529-1544). Tapping it
+   * downloads WITHOUT selecting/opening the file. */
+  onFileDownload?: (filePath: string) => void;
   /** Ancestor paths to reveal (explorer.autoReveal): decompress + expand. */
   initialExpanded?: string[];
 }
 
-export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpanded = [] }: FileTreeProps) => {
+export const FileTree = memo(({ paths, selectedFile, onFileSelect, onFileDownload, initialExpanded = [] }: FileTreeProps) => {
   const scheme = resolveScheme(useColorScheme()) as IconScheme;
   const p = explorerPalette(scheme);
   const styles = useMemo(() => createStyles(p), [p]);
@@ -755,6 +740,23 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
                   highlightColor={highlightColor}
                 />
               </View>
+              {/* [WAVE18 affordance #2] Row download (Windows hover-action
+                  pattern — RN renders it always; stopPropagation so the tap
+                  never opens the file). */}
+              {onFileDownload ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Download ${item.name}`}
+                  hitSlop={6}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    onFileDownload(item.fullPath);
+                  }}
+                  style={styles.downloadBtn}
+                >
+                  <DownloadIcon size={15} color={labelColor} />
+                </Pressable>
+              ) : null}
             </>
           )}
         </Pressable>
@@ -766,6 +768,7 @@ export const FileTree = memo(({ paths, selectedFile, onFileSelect, initialExpand
       filterMatches,
       filterQuery,
       highlightColor,
+      onFileDownload,
       onFileSelect,
       p,
       scheme,
@@ -872,6 +875,16 @@ const createStyles = (p: ReturnType<typeof explorerPalette>) =>
     },
     // focused compressed segment underlines (explorerviewlet.css:77-88)
     segmentPressed: { textDecorationLine: 'underline' },
+    // [WAVE18 affordance #2] Row-right download target (Windows .ftx-dl —
+    // 28px square icon slot at the row's trailing edge; opacity 0.65 keeps
+    // it quieter than the label until pressed).
+    downloadBtn: {
+      width: 28,
+      height: ROW_HEIGHT,
+      alignItems: 'center',
+      justifyContent: 'center',
+      opacity: 0.65,
+    },
     compressionSeparator: {
       fontSize: LABEL_FONT_SIZE,
       lineHeight: LABEL_LINE_HEIGHT,

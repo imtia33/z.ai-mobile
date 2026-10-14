@@ -15,6 +15,7 @@
  *   deployments   GET  /api/v1/web-dev/deployments?chatId=…        → {deployments:[...]}
  *   ls-tree       POST /api/v1/web-dev/workspaces/files/ls-tree    {chatId} → string[]
  *   content       POST /api/v1/web-dev/workspaces/files/content    {chatId,rev:"HEAD",filepath} → union
+ *   archive       POST /api/v1/web-dev/workspaces/files/archive    {chatId,rev:"HEAD"} → raw .tar bytes
  *   pfs-files     GET  /storage/pfs/chats/{id}/files               → JSON array (R6 §1 #7, best-effort)
  *
  * Terminal note (R8 §5.5/§6.1): there is NO standalone terminal endpoint and NO WebSocket
@@ -57,12 +58,89 @@ export interface UserWorkspace {
   chat_updated_at: number;
 }
 
-/** R8 §4.3 — RN adaptation: binary types cannot use URL.createObjectURL; the caller
- *  materializes a notice (no expo blob→file pipeline is wired for v1). */
+/** R8 §4.3 — the content-response classification union. [WAVE63] the RN
+ *  branch no longer pre-classifies in the fetch (the old fetchFileContent
+ *  returned kind + EMPTY content for binaries): fetchWorkspaceEntry hands the
+ *  RAW bytes + Content-Type to the viewer, which classifies locally via
+ *  binaryKind + isTextualContentType (the "binary file" notice days are over —
+ *  real image/SVG/PDF/HTML/MD viewers render the fetched file). The union is
+ *  kept for the kind vocabulary (binaryKind's return type, viewer state). */
 export type FileContentResponse =
   | { blob: false; content: string }
   | { blob: 'html' | 'latex'; content: string }
   | { blob: 'image' | 'audio' | 'video' | 'pdf' | 'xlsx' | 'csv' | 'docx' | 'pptx' | 'not supported'; content: '' };
+
+/** [WAVE63] Text-vs-binary predicate for a fetched entry (the OLD
+ *  fetchFileContent branches 1+2, one function). SVG is deliberately NOT
+ *  textual here even when served as text/xml — the viewer re-stamps it
+ *  image/svg+xml so the image viewer renders it (see the viewer's local
+ *  classification, Windows viewer-screen.tsx:202-207). */
+export function isTextualContentType(contentType: string): boolean {
+  return (
+    contentType.startsWith('text/') ||
+    contentType.includes('application/json') ||
+    contentType.includes('application/xml')
+  );
+}
+
+/** [WAVE63] A single-fetch workspace file entry: the RAW bytes + the
+ *  response Content-Type — the viewer classifies locally from these two
+ *  facts.
+ *
+ *  Replaces the old fetchFileContent pipeline, which left the body phase
+ *  UNBOUNDED: authedFetch's abort timer is cleared the moment HEADERS
+ *  arrive, so a stalled body stream (CDN hiccup, sandbox under load) hung
+ *  the file viewer spinner FOREVER (the exact "images and svgs show just
+ *  infinite loading" class the Windows WAVE63 commit d3cf144 fixed). Here
+ *  ONE fetch keeps the abort timer armed through the body read, so a stall
+ *  surfaces as an honest error + Retry instead of an infinite spinner. */
+export interface WorkspaceEntryPayload {
+  bytes: Uint8Array;
+  contentType: string;
+}
+
+export async function fetchWorkspaceEntry(
+  chatId: string,
+  filepath: string,
+  workspaceId?: string,
+  timeoutMs = 60_000,
+): Promise<WorkspaceEntryPayload> {
+  const token = await api.getToken();
+  const controller = new AbortController();
+  // ONE timer that stays armed through the body read — the whole operation
+  // (dial + headers + body) is bounded, unlike authedFetch's header-only
+  // abort window. 60s covers slow sandboxes serving multi-MB binaries.
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${BASE}/api/v1/web-dev/workspaces/files/content`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ chatId, rev: 'HEAD', filepath, workspace_id: workspaceId }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null);
+      throw new Error(detail?.detail || `content failed: HTTP ${res.status}`);
+    }
+    const contentType = res.headers.get('Content-Type') || 'application/octet-stream';
+    // Body inside the try — a stalled stream aborts at timeoutMs (the old
+    // pipeline's unbounded body read was the infinite-spinner root cause).
+    return { bytes: new Uint8Array(await res.arrayBuffer()), contentType };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      // Honest, actionable message (the raw abort says only "aborted").
+      throw new Error(
+        `The file took longer than ${Math.round(timeoutMs / 1000)}s to load — check your connection and retry.`,
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export interface DeploymentInfo {
   deploymentId: string;
@@ -255,7 +333,7 @@ export async function fetchFileTree(chatId: string, workspaceId?: string): Promi
   return data.filter((p): p is string => typeof p === 'string');
 }
 
-const BINARY_KINDS: Array<[RegExp, NonNullable<FileContentResponse['blob']>]> = [
+const BINARY_KINDS: Array<[RegExp, NonNullable<BinaryFileKind>]> = [
   [/^image\//, 'image'],
   [/^audio\//, 'audio'],
   [/^video\//, 'video'],
@@ -265,7 +343,13 @@ const BINARY_KINDS: Array<[RegExp, NonNullable<FileContentResponse['blob']>]> = 
   [/presentationml|ms-powerpoint/, 'pptx'],
 ];
 
-function binaryKind(contentType: string, filepath: string): FileContentResponse['blob'] {
+/** The binary-kind subset of the content union — the classification
+ *  vocabulary binaryKind returns (the Windows NonNullable<
+ *  FileContentResponse['blob']> idiom, tightened to the branch that actually
+ *  carries kinds so consumers can index Records by it). */
+export type BinaryFileKind = Extract<FileContentResponse, { content: '' }>['blob'];
+
+function binaryKind(contentType: string, filepath: string): BinaryFileKind {
   for (const [re, kind] of BINARY_KINDS) if (re.test(contentType)) return kind;
   const ext = filepath.split('.').pop()?.toLowerCase();
   if (ext && ['png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'bmp', 'svg'].includes(ext)) return 'image';
@@ -279,43 +363,91 @@ function binaryKind(contentType: string, filepath: string): FileContentResponse[
 }
 
 /**
- * POST /files/content — response type depends on Content-Type (R8 §4.3 discriminated union).
- * Web returns URL.createObjectURL for binaries; RN returns an empty string + kind so the
- * viewer can render a "binary file" notice instead of a blob URL.
+ * [Task 4-a → WAVE63 REMOVED] fetchFileContent was the kind-probe pipeline
+ * whose binary branch drained+discarded the body and whose abort window died
+ * at headers. It is replaced by the single bounded fetchWorkspaceEntry above:
+ * one download, abort coverage through the body read (no infinite spinner),
+ * local classification in the viewer via binaryKind + isTextualContentType
+ * (both re-exported for it — Windows workspace-api.ts:369-378 parity).
  */
-export async function fetchFileContent(
+export { binaryKind };
+
+// ─── §6 Downloads (user directive: 3 affordances — Windows WAVE18) ────────
+//
+//   1. workspace header → FULL archive (files + folders)
+//   2. file-tree row → direct single-file download
+//   3. file viewer header → download the open file
+//
+// [WAVE18 parity audit] the z.ai web's own flow (S0e/QC, prod-fe-1.1.98):
+//   S0e (archive):  POST /api/v1/web-dev/workspaces/files/archive
+//                     {chatId, rev:"HEAD", workspace_id: chat.meta?.bot_id}
+//                   → the RAW response bytes saved UNTOUCHED as
+//                   `workspace-${chatId}.tar`. No tar parsing, no repack, no
+//                   filename sniffing, NO TIMEOUT (abort only via the user).
+//   QC  (one file): POST /api/v1/web-dev/workspaces/files/content
+//                     {chatId, rev, filepath, workspace_id}
+//                   → saved by the last path segment, same bytes either way.
+//
+// Windows saves through <a download> (saveBlob); RN has no <a download> —
+// the byte layer here hands the raw bytes to workspace-downloads.ts, which
+// writes them to the cache dir via expo-file-system and surfaces the OS
+// share sheet via expo-sharing (the RN idiom for a browser save: the user
+// picks Save to Files / Downloads / any app). The opt-in zip repack
+// (downloadWorkspaceArchiveAsZip, a JSZip desktop affordance) is NOT ported
+// — no zip dependency on mobile; the raw tar is the web-identical default.
+//
+// Timeouts: the web never aborts these calls; both downloads run with
+// timeout 0 (authedFetch: 0 = no timer) so a slow big archive can't die
+// mid-transfer.
+
+/** Raw bytes + Content-Type of a download response (archive or single file). */
+export interface DownloadBytesPayload {
+  bytes: Uint8Array;
+  contentType: string;
+}
+
+/** [Affordances #2/#3] POST /files/content — the raw bytes for a single-file
+ *  save. [WAVE18] timeout 0 — the web (QC) never aborts this call, and a 60s
+ *  cap killed big binary downloads mid-transfer (the "download does not
+ *  always work" report). Windows re-blobs text with the response Content-Type
+ *  and passes binaries through; the RN save path writes Uint8Array bytes
+ *  either way — byte-identical result without the web-idiom re-blob hop. */
+export async function fetchWorkspaceFileBytes(
   chatId: string,
   filepath: string,
   workspaceId?: string,
-): Promise<FileContentResponse> {
+): Promise<DownloadBytesPayload> {
   const res = await authedFetch('/api/v1/web-dev/workspaces/files/content', {
     method: 'POST',
     body: JSON.stringify({ chatId, rev: 'HEAD', filepath, workspace_id: workspaceId }),
-  });
+  }, 0);
   if (!res.ok) {
     const detail = await res.json().catch(() => null);
-    throw new Error(detail?.detail || `content failed: HTTP ${res.status}`);
+    throw new Error(detail?.detail || `download failed: HTTP ${res.status}`);
   }
+  const contentType = res.headers.get('Content-Type') || 'application/octet-stream';
+  return { bytes: new Uint8Array(await res.arrayBuffer()), contentType };
+}
 
-  const contentType = res.headers.get('Content-Type') || '';
-
-  // 1. JSON → text
-  if (contentType.includes('application/json')) {
-    return { blob: false, content: await res.text() };
+/** [Affordance #1] POST /files/archive — [WAVE18] WEB-IDENTICAL: the raw
+ *  response bytes are handed back UNTOUCHED for a `workspace-<chatId>.tar`
+ *  save with zero client processing, exactly like the web's S0e. This is the
+ *  default affordance and the one that can NEVER drop files. NO timeout — the
+ *  web aborts only via the user. */
+export async function fetchWorkspaceArchiveBytes(
+  chatId: string,
+  workspaceId?: string,
+): Promise<DownloadBytesPayload> {
+  const res = await authedFetch('/api/v1/web-dev/workspaces/files/archive', {
+    method: 'POST',
+    body: JSON.stringify({ chatId, rev: 'HEAD', workspace_id: workspaceId }),
+  }, 0); // web parity: no timeout
+  if (!res.ok) {
+    const detail = await res.json().catch(() => null);
+    throw new Error(detail?.detail || `archive failed: HTTP ${res.status}`);
   }
-  // 2. text/* or application/xml → text (html/latex flagged for special rendering)
-  if (contentType.startsWith('text/') || contentType.includes('application/xml')) {
-    const content = await res.text();
-    if (contentType.includes('html') || /\.html?$/i.test(filepath)) return { blob: 'html', content };
-    if (contentType.includes('latex') || contentType.includes('x-latex') || /\.latex$|\.tex$/i.test(filepath)) {
-      return { blob: 'latex', content };
-    }
-    return { blob: false, content };
-  }
-  // 3. Binary branch — RN: kind only, no object URL
-  const kind = binaryKind(contentType, filepath);
-  await res.blob().catch(() => null); // drain so the socket is released
-  return { blob: kind, content: '' };
+  const contentType = res.headers.get('Content-Type') || 'application/x-tar';
+  return { bytes: new Uint8Array(await res.arrayBuffer()), contentType };
 }
 
 // ─── §2 workspaces/up — SSE lifecycle ─────────────────────────────────────
