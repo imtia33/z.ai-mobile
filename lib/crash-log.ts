@@ -161,11 +161,11 @@ export function formatRecentCrashesForCopy(limit = 3): string {
     const files = listCrashFiles().slice(0, limit);
     if (!files.length) return 'No crash reports stored on this device.';
     const parts = files.map((f) => readCrashFile(f.name) ?? `/* ${f.name}: unreadable */`);
-    return `Zai crash reports (${files.length} most recent of ${MAX_CRASH_FILES} kept):\n\n${parts.join(
+    return `Zynx crash reports (${files.length} most recent of ${MAX_CRASH_FILES} kept):\n\n${parts.join(
       '\n\n----\n\n',
     )}`;
   } catch {
-    return 'Zai crash reports: could not be read.';
+    return 'Zynx crash reports: could not be read.';
   }
 }
 

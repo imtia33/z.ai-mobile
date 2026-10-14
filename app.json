@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Zai",
+    "name": "Zynx",
     "slug": "zai-mobile",
     "version": "1.2.0",
     "orientation": "portrait",
@@ -55,13 +55,13 @@
       [
         "expo-image-picker",
         {
-          "cameraPermission": "Allow Zai to take photos for chat attachments"
+          "cameraPermission": "Allow Zynx to take photos for chat attachments"
         }
       ],
       [
         "expo-media-library",
         {
-          "savePhotosPermission": "Allow Zai to save generated images and videos to your gallery"
+          "savePhotosPermission": "Allow Zynx to save generated images and videos to your gallery"
         }
       ],
       [

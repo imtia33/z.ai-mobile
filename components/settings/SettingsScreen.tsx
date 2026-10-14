@@ -576,7 +576,7 @@ function WorkspacePane({ t }: { t: Palette }) {
   );
 }
 
-// ─── License pane (FX-5 — desktop license-window + LICENSING-SERVER-URL.md) ──
+// ─── License pane (FX-5 — desktop license-window parity) ──
 
 /** Status label for the summary card (desktop status-pill vocabulary). */
 function licenseStatusLabel(s: LicenseSummary | null): { label: string; degradedNote?: string } {
@@ -590,14 +590,6 @@ function licenseStatusLabel(s: LicenseSummary | null): { label: string; degraded
   if (s.mode === 'BRICKED') return { label: `Locked — ${s.reason ?? 'license problem'}`, degradedNote: s.message };
   if (s.mode === 'NEEDS_ACTIVATION') return { label: 'Not activated', degradedNote: s.message };
   return { label: 'Unknown' };
-}
-
-function licenseServerHost(url: string): string {
-  try {
-    return url.replace(/^https?:\/\//i, '').split('/')[0] || url;
-  } catch {
-    return url;
-  }
 }
 
 function formatLeaseEpoch(epochS: number): string {
@@ -697,13 +689,7 @@ function LicensePane({ t }: { t: Palette }) {
               label="Seat"
               description="One license = one Windows PC + one phone"
               control={<ValueText value="PC + phone" t={t} />}
-              t={t}
-            />
-            <SettingsRow
-              label="License server"
-              description={summary?.serverUrl ?? '—'}
               last
-              control={<ValueText value={summary ? licenseServerHost(summary.serverUrl) : '—'} t={t} />}
               t={t}
             />
           </>

@@ -1,5 +1,5 @@
 /**
- * lib/license.ts — Zai mobile device licensing (FX-5).
+ * lib/license.ts — Zynx mobile device licensing (FX-5).
  *
  * RN port of the desktop licensing state machine (Zynx, electron/license.cjs —
  * commits #207-#219, final architecture). The desktop file is the reference;
@@ -8,8 +8,7 @@
  *
  *   · ENDPOINTS: POST /api/license/verify (startup ping + heartbeat) and
  *     POST /api/license/mobile-bind (activation — the pre-designed phone-seat
- *     endpoint named in LICENSING-SERVER-URL.md; backend contract: 1 license
- *     = 1 Windows PC + 1 phone).
+ *     endpoint; backend contract: 1 license = 1 Windows PC + 1 phone).
  *   · REQUEST SIGNING (verify): x-req-timestamp / x-req-nonce / x-req-signature
  *     = HMAC-SHA256(deviceSecret, `${ts}\n${nonce}\n${sha256hex(body)}`) —
  *     byte-identical to license.cjs:236-247.
@@ -41,7 +40,7 @@
  *     the tag protects against logic-level tampering from any other JS in the
  *     bundle (desktop: userData/license.json + .license-local.key, 0600).
  *   · SERVER URL: the PRODUCTION backend is baked in byte-exact
- *     (https://glm-workspace.amplytic.dev — license.cjs:60); only dev builds
+ *     (license.cjs:60); only dev builds
  *     honor an override (EXPO_PUBLIC_ZAI_LICENSE_SERVER). Only http(s) URLs,
  *     trailing slashes trimmed, resolved once per session.
  *
@@ -97,7 +96,7 @@ export const LICENSE_PUBKEYS_HEX: string[] = (() => {
   return [LICENSE_PUBKEY_HEX, extra].filter((k) => /^[0-9a-f]{64}$/.test(k));
 })();
 
-// ─── §2 Server URL (license.cjs:47-111 + LICENSING-SERVER-URL.md) ────────────
+// ─── §2 Server URL (license.cjs:47-111) ───────────────────────────────────────
 
 /** PRODUCTION license backend (baked default, byte-exact from license.cjs:60).
  * Dev override: EXPO_PUBLIC_ZAI_LICENSE_SERVER (dev builds only — the shipped
@@ -647,7 +646,7 @@ export async function startupCheck(): Promise<GateDecision> {
     return {
       mode: 'NEEDS_ACTIVATION',
       reason: 'NOT_ACTIVATED',
-      message: 'Enter your license key to activate Zai on this phone.',
+      message: 'Enter your license key to activate Zynx on this phone.',
     };
   }
   const lease = verifyLeaseToken(state.lease);
@@ -727,7 +726,7 @@ export async function recheck(): Promise<GateDecision> {
  * optional (needed only when the seat is held by a DIFFERENT device).
  *
  * Mobile uses the pre-designed phone-seat endpoint POST /api/license/mobile-bind
- * (LICENSING-SERVER-URL.md:8; backend contract "1 license = 1 PC + 1 phone").
+ * (backend contract "1 license = 1 PC + 1 phone").
  * Request mirrors the desktop activate body with phone identity; the response
  * is expected in the same shape as activate ({ lease, device: { id },
  * deviceSecret, license?, serverTime? }).
@@ -1071,7 +1070,7 @@ export function useLicenseGate(): {
       if (gate.mode === 'ACTIVATED' && status.phase === 'locked') {
         // Desktop main.cjs:952-963 — a revived "Check again" hands over to
         // the product after the same 600ms the activate path uses: the
-        // license screen shows "License verified. Opening Zai…" while the
+        // license screen shows "License verified. Opening Zynx…" while the
         // gate flips (the returned decision drives the handover view).
         setTimeout(
           () => {

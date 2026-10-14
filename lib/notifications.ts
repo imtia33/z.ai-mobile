@@ -9,7 +9,7 @@
  * them "it's done" is an OS-level local notification. Windows fires exactly
  * one such toast per completed turn (ChatScreen.tsx:1355-1358: the TITLE is
  * the brand — "Z.ai" at wave 33, "Zynx" after the rebrand; this app's
- * brand is "Zai" — and the BODY varies by the run's mode: agentMode
+ * brand is "Zynx" — and the BODY varies by the run's mode: agentMode
  * ? "Agent run finished" : "Your response is ready.") and focus-gates it in
  * the main process (notify.cjs:40,:56 — "the Slack/Teams/Discord rule":
  * never toast a window the user is looking at).
@@ -24,7 +24,7 @@
  *     loops and transport deaths must NEVER ping. Callers pass the same
  *     `completed` flag the onDone settle path already computes.
  *   · Copy follows Windows ChatScreen.tsx:1355-1358: the TITLE is the brand
- *     ("Zai" here — desktop titles its own brand, "Zynx" post-rebrand)
+ *     ("Zynx" here — desktop titles its own brand, "Zynx" post-rebrand)
  *     and the BODY varies by the run's mode: agentMode ? "Agent run
  *     finished" : "Your response is ready.". Omitted agentMode defaults to
  *     the agent variant (monitoring is this app's mission).
@@ -83,11 +83,11 @@ const AGENT_RUNS_CHANNEL_ID = 'agent-runs';
 /**
  * Run-finished toast copy (Windows ChatScreen.tsx:1355-1358 parity): the
  * TITLE is the brand — desktop titles its own ("Z.ai" at wave 33, "Zynx"
- * after the rebrand; this app's brand is "Zai") — and the BODY varies by
+ * after the rebrand; this app's brand is "Zynx") — and the BODY varies by
  * the run's mode. agentMode omitted → the agent variant (monitoring is this
  * app's mission); both I1 call sites pass the run's own mode truth.
  */
-const RUN_FINISHED_TITLE = 'Zai';
+const RUN_FINISHED_TITLE = 'Zynx';
 const RUN_FINISHED_BODY_AGENT = 'Agent run finished';
 const RUN_FINISHED_BODY_CHAT = 'Your response is ready.';
 

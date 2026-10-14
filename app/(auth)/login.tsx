@@ -22,6 +22,7 @@ import {
   Text,
   Pressable,
   ScrollView,
+  Image,
   ActivityIndicator,
   useColorScheme,
 } from 'react-native';
@@ -123,22 +124,15 @@ export default function LoginScreen() {
         contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 24, justifyContent: 'center' }}
         keyboardShouldPersistTaps="handled"
       >
-        {/* Brand block */}
+        {/* Brand block — the actual Zynx app icon (same asset as the launcher /
+            sidebar brand row; the PNG carries its own dark rounded-square mark). */}
         <View style={{ alignItems: 'center', marginBottom: 36, marginTop: 48 }}>
-          <View
-            style={{
-              width: 64,
-              height: 64,
-              borderRadius: 16,
-              backgroundColor: t.primary,
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginBottom: 16,
-            }}
-          >
-            <Text style={{ fontSize: 30, fontWeight: 'bold', color: t.accentForeground }}>Z</Text>
-          </View>
-          <Text style={{ fontSize: 24, fontWeight: 'bold', color: t.text }}>Welcome to Zai</Text>
+          <Image
+            source={require('@/assets/images/icon.png')}
+            alt="Zynx"
+            style={{ width: 64, height: 64, borderRadius: 14, marginBottom: 16 }}
+          />
+          <Text style={{ fontSize: 24, fontWeight: 'bold', color: t.text }}>Welcome to Zynx</Text>
           <Text style={{ fontSize: 14, color: t.muted, marginTop: 4 }}>Sign in to continue</Text>
         </View>
 
@@ -165,7 +159,7 @@ export default function LoginScreen() {
 
         {/* Footer */}
         <View style={{ flexDirection: 'row', justifyContent: 'center', marginBottom: 32 }}>
-          <Text style={{ fontSize: 14, color: t.muted }}>New to Zai? </Text>
+          <Text style={{ fontSize: 14, color: t.muted }}>New to Zynx? </Text>
           <Pressable onPress={() => router.push('/(auth)/signup')} hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
             <Text style={{ fontSize: 14, color: t.primary, fontWeight: '500' }}>Create account</Text>
           </Pressable>

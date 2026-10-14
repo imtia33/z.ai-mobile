@@ -5501,14 +5501,14 @@ export default function ChatScreen() {
            that settles in with one gentle spring — no chrome, pure focus. */
         <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 40, paddingBottom: 24 }}>
           <Reanimated.View entering={FadeInDown.duration(450).easing(Easing.out(Easing.cubic))} style={{ alignItems: 'center' }}>
-            {/* The ACTUAL Z.ai app icon (user: "in the chat not started
+            {/* The ACTUAL Zynx app icon (user: "in the chat not started
                 state show that icon as well instead of a normal icon") —
                 the same asset as the launcher / sidebar brand row. The PNG
                 carries its own dark rounded-square background, so the old
                 accent tile frame is dropped. */}
             <Image
               source={require('@/assets/images/icon.png')}
-              alt="Z.ai"
+              alt="Zynx"
               style={{
                 width: 64,
                 height: 64,

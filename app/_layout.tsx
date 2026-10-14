@@ -187,7 +187,7 @@ class LicenseCrashBoundary extends Component<{ children: ReactNode }, CrashBound
               SOMETHING WENT WRONG
             </Text>
             <Text style={{ color: '#e4e4e7', fontSize: 20, fontWeight: '700', marginBottom: 10 }}>
-              Zai hit an unexpected error
+              Zynx hit an unexpected error
             </Text>
             <Text style={{ color: '#8b8b93', fontSize: 13, lineHeight: 19, marginBottom: 6 }} numberOfLines={4}>
               {e?.message || String(e)}

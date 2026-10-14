@@ -1,5 +1,5 @@
 /**
- * BrandLogo — the Z.ai brand mark.
+ * BrandLogo — the Zynx brand mark.
  *
  * Task 5-b: this component previously ported Amplify's sidebar logo block
  * verbatim (amplify.jsx SVG glyph path on the #131415 / #EAEAEA tiles with
@@ -14,7 +14,7 @@
  * tile frame / accent fill is layered under it anymore; a small borderRadius
  * only keeps the clip crisp across sizes.
  *
- *   - an optional wordmark: "Z.ai" + optional subtitle line (unchanged).
+ *   - an optional wordmark: "Zynx" + optional subtitle line (unchanged).
  *
  * Sizes: `sizeVariant` sm(28) / md(40) / lg(56). md matches the history
  * drawer's brand row (the login tile is the lg-class 64 box built inline
@@ -33,7 +33,7 @@ export type BrandLogoProps = {
   sizeVariant?: SizeVariant;
   /** Render the wordmark next to the tile (default true). */
   showWordmark?: boolean;
-  /** Optional second line under "Z.ai" (rendered only when provided). */
+  /** Optional second line under "Zynx" (rendered only when provided). */
   subtitle?: string;
   /** Force a scheme (defaults to the device scheme, resolved dark-first). */
   scheme?: SchemeName;
@@ -62,7 +62,7 @@ export function BrandLogo({
           at the small sidebar sizes. */}
       <Image
         source={require('@/assets/images/icon.png')}
-        alt="Z.ai"
+        alt="Zynx"
         style={{ width: size, height: size, borderRadius: Math.round(size * 0.22) }}
       />
 
@@ -78,7 +78,7 @@ export function BrandLogo({
                 color: c.foreground,
               }}
             >
-              Z.ai
+              Zynx
             </Text>
             {subtitle ? (
               <Text

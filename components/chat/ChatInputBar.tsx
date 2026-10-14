@@ -9,7 +9,7 @@
  *   2. Input card: `w-full bg-background-depth-2 border border-borderColor
  *      rounded-2xl shadow-xl p-3 flex flex-col gap-2`.
  *   3. Textarea: bg-transparent, text-sm, placeholder "How can Amplify help
- *      you today?" (→ "How can Zai help you today?"), react-textarea-autosize
+ *      you today?" (→ "How can Zynx help you today?"), react-textarea-autosize
  *      min 32px / max 200-400px → RN multiline TextInput min 40 / max 112
  *      (~5 lines, mobile directive).
  *   4. Bottom action row (`justify-between pt-1`):
@@ -641,7 +641,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
           ref={inputRef}
           value={text}
           onChangeText={setText}
-          placeholder={placeholder || (isAgentMode ? 'Describe a task for the agent…' : 'How can Zai help you today?')}
+          placeholder={placeholder || (isAgentMode ? 'Describe a task for the agent…' : 'How can Zynx help you today?')}
           placeholderTextColor={mutedColor}
           multiline
           style={{

@@ -1,5 +1,5 @@
 /**
- * app/license/index.tsx — Zai activation & license screen (FX-5).
+ * app/license/index.tsx — Zynx activation & license screen (FX-5).
  *
  * RN port of the desktop activation window (electron/license-window.html +
  * license-window.js + license-preload.cjs). Two mounting contexts:
@@ -26,7 +26,7 @@
  *     DEVICE_REPLACED / OFFLINE_EXPIRED / LAPSED.
  *   · DENY_NEW_DEVICE / INVALID_REBIND_TOKEN errors auto-reveal the rebind
  *     row (license-window.js:90-92).
- *   · ACTIVATED gate → "License verified. Opening Zai…" handover view.
+ *   · ACTIVATED gate → "License verified. Opening Zynx…" handover view.
  *   · Fixed dark palette from license-window.html (the desktop window is
  *     dark-only by design; this screen sits above the theme provider).
  */
@@ -35,6 +35,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -49,7 +50,6 @@ import { SplashScreen, useRouter } from 'expo-router';
 import {
   activate as activateLicense,
   getLicenseSummary,
-  getServerUrl,
   recheck as recheckLicense,
   type ActivateResult,
   type GateDecision,
@@ -71,7 +71,6 @@ const C = {
   ghostBorder: '#27272a',
   ghostText: '#a1a1aa',
   footer: '#4c4c53',
-  serverLine: '#52525b',
   act: { bg: '#0d2416', text: '#86e2ab' },
   brick: { bg: '#2a1214', text: '#fca5a5' },
   new: { bg: '#0f1c33', text: '#9ec1ff' },
@@ -107,21 +106,13 @@ const BRICK_COPY: Record<string, [string, string]> = {
     'ACTIVATION DATA INVALID',
     'The stored activation is not valid. Re-enter your license key to re-activate this device.',
   ],
-  NOT_ACTIVATED: ['ACTIVATION REQUIRED', 'Enter your license key to activate Zai on this phone.'],
+  NOT_ACTIVATED: ['ACTIVATION REQUIRED', 'Enter your license key to activate Zynx on this phone.'],
 };
 
 /** license-window.js renderGate per-reason button visibility (lines 60-61). */
 const SHOW_CHECK_AGAIN = (reason?: string) => reason !== 'REVOKED' && reason !== 'DEVICE_REPLACED';
 const SHOW_ENTER_KEY = (reason?: string) =>
   reason === 'DEVICE_REPLACED' || reason === 'OFFLINE_EXPIRED' || reason === 'LAPSED';
-
-function serverHost(url: string): string {
-  try {
-    return url.replace(/^https?:\/\//i, '').split('/')[0] || url;
-  } catch {
-    return url;
-  }
-}
 
 // ─── Shared atoms ─────────────────────────────────────────────────────────────
 
@@ -308,7 +299,7 @@ export function LicenseScreen({ controller }: { controller?: LicenseGateControll
         : await activateLicense(k, token.trim() || null);
       if (r && r.ok) {
         setJustActivated(true);
-        setMsg({ kind: 'ok', text: 'Activated on this device. Starting Zai…' });
+        setMsg({ kind: 'ok', text: 'Activated on this device. Starting Zynx…' });
       } else {
         setMsg({ kind: 'err', text: (r && r.message) || 'Activation failed.' });
         // license-window.js:90-92 — these errors imply a rebind is needed.
@@ -335,7 +326,7 @@ export function LicenseScreen({ controller }: { controller?: LicenseGateControll
         const gate = await controller.recheck();
         if (gate && gate.mode === 'ACTIVATED') {
           setJustActivated(true);
-          setMsg({ kind: 'ok', text: 'License verified. Opening Zai…' });
+          setMsg({ kind: 'ok', text: 'License verified. Opening Zynx…' });
         }
       } else {
         const g = await recheckLicense();
@@ -440,21 +431,15 @@ export function LicenseScreen({ controller }: { controller?: LicenseGateControll
               padding: 24,
             }}
           >
-            {/* Logo row (license-window.html .logo) */}
+            {/* Logo row (license-window.html .logo) — the Zynx mark, the same
+                asset as the launcher / sidebar brand row (the desktop window
+                uses the actual icon too). */}
             <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
-              <View
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 10,
-                  backgroundColor: C.focus,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                <Text style={{ color: '#ffffff', fontSize: 17, fontWeight: '700' }}>Z</Text>
-              </View>
-              <Text style={{ color: C.text, fontSize: 17, fontWeight: '600', marginLeft: 12 }}>Zai</Text>
+              <Image
+                source={require('@/assets/images/icon.png')}
+                style={{ width: 34, height: 34, borderRadius: 8 }}
+              />
+              <Text style={{ color: C.text, fontSize: 17, fontWeight: '600', marginLeft: 12 }}>Zynx</Text>
             </View>
 
             <StatusPill kind={pill.kind} text={pill.text} />
@@ -463,8 +448,7 @@ export function LicenseScreen({ controller }: { controller?: LicenseGateControll
             {!isGateMode && summary ? (
               <View style={{ marginBottom: 14 }}>
                 <InfoRow label="License" value={summary.licenseKeyTail ? `•••• ${summary.licenseKeyTail}` : '—'} />
-                <InfoRow label="Valid until" value={summary.exp ? formatEpoch(summary.exp) : '—'} />
-                <InfoRow label="License server" value={serverHost(summary.serverUrl)} last />
+                <InfoRow label="Valid until" value={summary.exp ? formatEpoch(summary.exp) : '—'} last />
               </View>
             ) : null}
 
@@ -544,7 +528,7 @@ export function LicenseScreen({ controller }: { controller?: LicenseGateControll
             {view === 'handover' ? (
               <View>
                 <Text style={{ color: C.muted, fontSize: 12.5, lineHeight: 20, marginVertical: 8 }}>
-                  License verified. Opening Zai…
+                  License verified. Opening Zynx…
                 </Text>
                 <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 6 }}>
                   <ActivityIndicator size="small" color={C.act.text} />
@@ -556,13 +540,10 @@ export function LicenseScreen({ controller }: { controller?: LicenseGateControll
 
             {msg ? <Msg kind={msg.kind} text={msg.text} /> : null}
 
-            {/* Footer (license-window.html .footer + .server-line) */}
+            {/* Footer (license-window.html .footer) */}
             <Text style={{ color: C.footer, fontSize: 11, lineHeight: 18, marginTop: 26 }}>
               The app verifies the license with the server periodically (about every 6 hours). If the server cannot
               be reached for 24 hours, the app locks until the next successful check.
-            </Text>
-            <Text style={{ color: '#3f3f46', fontSize: 10.5, fontFamily: 'monospace', marginTop: 8 }}>
-              license server: <Text style={{ color: C.serverLine }}>{serverHost(getServerUrl())}</Text>
             </Text>
           </View>
         </ScrollView>

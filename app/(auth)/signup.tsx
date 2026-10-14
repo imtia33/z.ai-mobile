@@ -21,6 +21,7 @@ import {
   Text,
   Pressable,
   ScrollView,
+  Image,
   ActivityIndicator,
   useColorScheme,
   Linking,
@@ -149,21 +150,14 @@ export default function SignupScreen() {
           <Icon name="arrow-left" size={24} color={t.text} />
         </Pressable>
 
-        {/* Brand block */}
+        {/* Brand block — the actual Zynx app icon (same asset as the launcher /
+            sidebar brand row; the PNG carries its own dark rounded-square mark). */}
         <View style={{ alignItems: 'center', marginBottom: 28, marginTop: 48 }}>
-          <View
-            style={{
-              width: 64,
-              height: 64,
-              borderRadius: 16,
-              backgroundColor: t.primary,
-              alignItems: 'center',
-              justifyContent: 'center',
-              marginBottom: 16,
-            }}
-          >
-            <Text style={{ fontSize: 30, fontWeight: 'bold', color: t.accentForeground }}>Z</Text>
-          </View>
+          <Image
+            source={require('@/assets/images/icon.png')}
+            alt="Zynx"
+            style={{ width: 64, height: 64, borderRadius: 14, marginBottom: 16 }}
+          />
           <Text style={{ fontSize: 24, fontWeight: 'bold', color: t.text }}>Create your account</Text>
           <Text style={{ fontSize: 14, color: t.muted, marginTop: 4 }}>Account creation happens on chat.z.ai</Text>
         </View>

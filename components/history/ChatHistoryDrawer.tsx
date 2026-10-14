@@ -662,14 +662,14 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
             >
               {/* Brand block — ProjectSidebar.tsx:688–716 STRUCTURE (brand
                   tile + wordmark; brand click = guarded new chat, 697–703).
-                  The mark is the Z.ai BrandLogo — since Task 10 it renders
+                  The mark is the Zynx BrandLogo — since Task 10 it renders
                   the REAL app icon (assets/images/icon.png, the launcher
-                  mark) + the "Z.ai" wordmark, per user directive. */}
+                  mark) + the "Zynx" wordmark, per user directive. */}
               <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                 <Pressable
                   onPress={handleNewChatPress}
                   accessibilityRole="button"
-                  accessibilityLabel="Z.ai — start new chat"
+                  accessibilityLabel="Zynx — start new chat"
                   style={({ pressed }) => ({
                     flex: 1,
                     flexDirection: 'row',

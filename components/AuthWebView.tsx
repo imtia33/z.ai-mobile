@@ -572,7 +572,7 @@ export const AuthBottomSheet = forwardRef<
               ? 'Add your Google account first'
               : mode === 'add'
                 ? 'Add a z.ai account'
-                : 'Sign in to Zai'}
+                : 'Sign in to Zynx'}
           </Text>
           <Text style={{ color: c.muted, fontSize: 12, marginTop: 2 }}>
             {mode === 'google-prep'
