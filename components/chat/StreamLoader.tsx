@@ -17,15 +17,17 @@
  *
  * VERBATIM PORT CONTRACT ("do not improvise", Loader.tsx:1-2): the grid
  * cells, the size classes and the delay ladder below are byte-identical to
- * the Windows source (see the per-row comments). The only RN adaptations,
- * per A12's port notes:
+ * the Windows source (see the per-row comments). The RN adaptations:
  *   · CSS grid → 8 flexbox rows of fixed 3.2px cells (place-items: center →
  *     alignItems/justifyContent on the cell).
- *   · The CSS radial mask (transparent 2.8px-radius circle at center) → an
- *     absolutely-positioned centered 5.6×5.6 View in the flat chat
- *     background color, painted ABOVE the dots (A12: MaskedView is overkill
- *     for 5.6px). backgroundSquare is display:none in CSS — not ported.
- *   · The framer mount fade (opacity 0→1, 0.5s) → Reanimated FadeIn.
+ *   · framer mount fade (opacity 0→1, 0.5s) → Reanimated FadeIn.
+ *   · The CSS radial mask (transparent 2.8px circle at the grid center) is
+ *     NOT ported: the A12 approximation (an opaque background-colored circle
+ *     painted ABOVE the dots) read on-device as a solid "black dot" overlay —
+ *     user directive 2026-10-14: "the black dot is not needed — that's making
+ *     it look weird". Exact Windows parity = the bare 64-dot grid itself
+ *     (sizes, tints, delay ladder, cell pitch — all verbatim); no overlay.
+ *   · backgroundSquare is display:none in CSS — not ported.
  *
  * Animation note (the ONE deliberate deviation from A12's sketch): the CSS
  * `animation-delay` is a PHASE offset — it delays the first cycle only, and
@@ -41,6 +43,12 @@
  * configs. 60 animated dots (the 4 grid corners are empty cells) = 60
  * UI-thread nodes — A12 blessed this budget; every dot is a memo'd child
  * with ONE Animated loop started on mount and released on unmount.
+ *
+ * NATIVE THREAD (user question 2026-10-14): YES — runs on the UI thread.
+ * Every dot is a Reanimated shared value (withDelay/withRepeat/withTiming)
+ * read via useAnimatedStyle; after the one-shot mount start (a JS effect),
+ * the whole 2s loop + stagger ladder execute on the UI thread — no JS
+ * involvement per frame, immune to stream-burst JS load.
  */
 import React, { memo, useEffect } from 'react';
 import { StyleSheet, View, useColorScheme } from 'react-native';
@@ -55,7 +63,7 @@ import Reanimated, {
   withTiming,
 } from 'react-native-reanimated';
 
-import { resolveScheme, theme } from '@/constants/tokens';
+import { resolveScheme } from '@/constants/tokens';
 
 export interface StreamLoaderProps {
   visible: boolean;
@@ -137,7 +145,6 @@ const Dot = memo(function Dot({ size, delay, tint }: { size: number; delay: numb
 
 function StreamLoaderImpl({ visible }: StreamLoaderProps) {
   const scheme = resolveScheme(useColorScheme());
-  const p = theme(scheme);
   // Loader.tsx tint classes: dark:bg-[#EDEDF0] bg-[#2D2D31].
   const tint = scheme === 'dark' ? '#EDEDF0' : '#2D2D31';
 
@@ -161,10 +168,8 @@ function StreamLoaderImpl({ visible }: StreamLoaderProps) {
             )}
           </View>
         ))}
-        {/* Radial-mask approximation (A12): transparent circle 2.8px at
-            center → a 5.6×5.6 hole in the flat chat background, painted
-            AFTER the rows so it sits above the dots. */}
-        <View style={[styles.hole, { backgroundColor: p.background }]} />
+        {/* No center overlay — the Windows radial-mask hole is not ported
+            (see header): the bare 64-dot grid is the exact parity target. */}
       </View>
     </Reanimated.View>
   );
@@ -194,20 +199,6 @@ const styles = StyleSheet.create({
     height: 3.2,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  // mask: radial-gradient(circle 2.8px at center, transparent 2.8px, …) —
-  // 5.6×5.6 circle centered in the 28.8px grid box. zIndex keeps the hole
-  // above the (transformed) dots deterministically.
-  hole: {
-    position: 'absolute',
-    left: '50%',
-    top: '50%',
-    marginLeft: -2.8,
-    marginTop: -2.8,
-    width: 5.6,
-    height: 5.6,
-    borderRadius: 2.8,
-    zIndex: 1,
   },
 });
 
