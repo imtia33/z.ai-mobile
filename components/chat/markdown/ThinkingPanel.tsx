@@ -50,11 +50,16 @@
  * [LEGACY] `content` renders a single step (thinkingContent / <details
  * type="reasoning"> tokens; "code_interpreter" → Analyzing/Analyzed labels).
  *
- * Shimmer is exported for the shared pending row in ChatMessageBubble.
+ * W3-SHIM (desktop 47de76e / 9973fa3): the streaming label uses the exact
+ * TextShimmer sweep — ONE shimmer language across all running text. The
+ * legacy opacity-pulse `Shimmer` export (ai-elements/shimmer.tsx) was
+ * REMOVED: its last importer (the older-page loader row in app/(chat)
+ * /index.tsx) migrated to `TextShimmer duration={1}` — desktop's own
+ * older-page row is the ONE TextShimmer consumer that overrides the 2s
+ * default (MessageList.tsx:632); every other site uses the default sweep.
  */
-import React, { memo, useEffect, useMemo, useState } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import {
-  Animated,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -73,38 +78,9 @@ import Reanimated, {
 } from 'react-native-reanimated';
 
 import { NativeMarkdown } from './NativeMarkdown';
+import { TextShimmer } from '../TextShimmer';
 
 import { theme, resolveScheme } from '@/constants/tokens';
-
-// ─── Shimmer (ai-elements/shimmer.tsx — pulse opacity loop) ──────────────
-
-export interface ShimmerProps {
-  duration?: number; // seconds, default 2 (tailwind animate-pulse)
-  children: React.ReactNode;
-}
-
-export const Shimmer = memo(({ duration = 2, children }: ShimmerProps) => {
-  // Stable Animated.Value via state initializer — the react-hooks compiler
-  // forbids reading/writing ref .current during render, and a sharedValue
-  // write would trip react-hooks/immutability. useState(() => …) creates
-  // the driver exactly once; the effect only calls its methods.
-  const [opacity] = useState(() => new Animated.Value(0.5));
-
-  useEffect(() => {
-    const pulse = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, { toValue: 1, duration: (duration * 1000) / 2, useNativeDriver: true }),
-        Animated.timing(opacity, { toValue: 0.5, duration: (duration * 1000) / 2, useNativeDriver: true }),
-      ]),
-    );
-    pulse.start();
-    return () => pulse.stop();
-  }, [opacity, duration]);
-
-  return <Animated.Text style={{ opacity }}>{children}</Animated.Text>;
-});
-
-Shimmer.displayName = 'Shimmer';
 
 // ─── Web-exact icons (thoughtblockidea.txt header SVGs) ──────────────────
 
@@ -201,11 +177,13 @@ function ThinkingPanelImpl({ content, steps, isStreaming = false, variant = 'rea
   if (stepList.length === 0) return null;
 
   const label = isStreaming ? (
-    <Shimmer duration={1}>
-      <Text style={[styles.label, { color: c.elements.textTertiary }]}>
-        {variant === 'code_interpreter' ? 'Analyzing...' : 'Thinking...'}
-      </Text>
-    </Shimmer>
+    // W3-SHIM: the exact gradient shimmer replaces the opacity pulse for
+    // the streaming "Thinking..." row (desktop ThinkingPanel.tsx:253 —
+    // label geometry 14/20 rides the style, the sweep owns the color via
+    // its zinc pair).
+    <TextShimmer style={styles.label}>
+      {variant === 'code_interpreter' ? 'Analyzing...' : 'Thinking...'}
+    </TextShimmer>
   ) : (
     <Text style={[styles.label, { color: c.elements.textTertiary }]}>
       {variant === 'code_interpreter' ? 'Analyzed' : 'Thought Process'}

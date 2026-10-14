@@ -30,6 +30,7 @@ import {
   type ToolCallsBlock,
 } from '@/lib/blocks';
 import { ToolIconChip, ToolInlineLabel } from './ToolCallCard';
+import { TextShimmer } from '../TextShimmer';
 import { AskUserQuestionCard } from './AskUserQuestionCard';
 import { DelegateBody } from './DelegateRow';
 import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
@@ -176,6 +177,12 @@ const ToolCallRow = memo(function ToolCallRow({
               textSecondary={muted}
               border={separator}
             />
+          ) : loading ? (
+            // W3-SHIM: in-flight rows shimmer their status text (desktop
+            // ToolCallsGroup.tsx:219 — rowLabel geometry 13px rides the
+            // style, the sweep owns the color via its zinc pair); settled
+            // rows stay static. Round-46 tone chip keeps riding the icon.
+            <TextShimmer style={styles.rowLabel}>{label}</TextShimmer>
           ) : (
             <ToolInlineLabel text={label} style={[styles.rowLabel, { color: muted }]} />
           )}

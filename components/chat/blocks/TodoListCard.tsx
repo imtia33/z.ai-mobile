@@ -175,7 +175,16 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     overflow: 'hidden',
-    marginVertical: 2,
+    // [MARGIN-BALANCE] (desktop 66d9b2d): the card sits in the BlocksPipeline
+    // beside markdown blocks that carry a 14px block margin-bottom — so the
+    // VISUAL gap above the card is ~14px while the gap below was only ~2px
+    // (desktop had sibling margins collapse under it; RN margins NEVER
+    // collapse, so the asymmetry is even starker here). The bottom margin now
+    // mirrors the top rhythm (user directive: "todo block needs margin bottom
+    // same value as it has margin top") — desktop: marginTop 2 / marginBottom
+    // 14 (TodoListCard.tsx:192-200).
+    marginTop: 2,
+    marginBottom: 14,
   },
   header: {
     flexDirection: 'row',

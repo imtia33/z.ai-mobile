@@ -146,6 +146,23 @@ const HEIGHT_SCRIPT = `
 })();
 `;
 
+/** [DIAGRAM-THEME-FIX] (desktop 66d9b2d RichContent.tsx:164-169, injected at
+ *  :272): Mermaid 10.9.1's dark theme still paints the gantt section bands
+ *  with LIGHT fills (.section0 olive hsl(53,29%,58%), .section2 beige
+ *  #EAE8D9 — full-width bands that read as a fixed WHITE box on the themed
+ *  bubble; verified against the pinned CDN build). Force the even bands onto
+ *  the theme's own dark band scheme — the odd bands (.section1/3) already use
+ *  #333 @ 20%; the evens get the same #333 at a slightly higher alpha so
+ *  section alternation survives. Page-level `!important` beats the SVG's
+ *  scoped (non-important) rules. Light scheme keeps mermaid's pastel bands —
+ *  correct on a light bubble. */
+const MERMAID_DARK_SECTION_FIX = `
+svg .section0, svg .section2, svg .section4, svg .section6,
+svg .section8, svg .section10, svg .section12 {
+  fill: #333 !important;
+  opacity: 0.32 !important;
+}`;
+
 function buildHtml(
   kind: RichContentKind,
   source: string,
@@ -223,6 +240,7 @@ body{padding:2px 0;color:${textColor};font-size:${fontSize}px;font-family:${BODY
 #app{white-space:pre-wrap;word-break:break-word;}
 svg{max-width:100%;height:auto;}
 .chart-box{position:relative;width:100%;height:${CHART_BOX_H}px;}
+${kind === 'mermaid' && isDark ? MERMAID_DARK_SECTION_FIX : ''}
 </style>
 ${head.join('\n')}
 </head>

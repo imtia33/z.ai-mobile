@@ -40,14 +40,16 @@
  *   <StickToBottom className="pt-2 px-2 …" resize="instant" initial="smooth">
  *     <StickToBottom.Content className="flex flex-col gap-4 relative">
  *       {chatStarted && <Messages … />}
- *       <ScrollToBottom />   ← "Go to last message" + bouncing arrow
+ *       <ScrollToBottom />   ← replaced by the desktop MessageList jump pill
  *     </StickToBottom.Content>
  *   </StickToBottom>
  *     → ScrollShadow-wrapped Reanimated FlatList (inverted=false) with the
  *       useStickToBottom.tsx port: STICK_TO_BOTTOM_OFFSET_PX=70 near-bottom
  *       threshold, scroll-up escape, positive-resize instant stick
- *       (preserveScrollPosition), smooth initial stick, `!isAtBottom` →
- *       pill button (mobile: absolute overlay instead of CSS sticky).
+ *       (preserveScrollPosition), smooth initial stick, `!isAtBottom` → the
+ *       desktop Jump-to-latest pill (wave-12 MessageList.tsx:690-713; the
+ *       Amplify "Go to last message" bouncing-arrow pill it replaced is
+ *       retired — desktop keeps no ScrollToBottom either).
  *       HeroUI ScrollShadow renders the `from-card to-transparent h-20`
  *       bottom gradient of ScrollToBottom, so only the pill is rendered.
  *       NOTE: ScrollShadow composes the child's onScroll through reanimated's
@@ -539,66 +541,39 @@ function SuggestionChip({
   );
 }
 
-// ─── ScrollToBottom port ─────────────────────────────────────────────────────
+// ─── Jump-to-latest pill (desktop MessageList wave-12) ───────────────────────
 
 /**
- * BaseChat `ScrollToBottom` (shown when `!isAtBottom`):
- *   gradient `from-card to-transparent h-20`  → HeroUI ScrollShadow bottom edge
- *   <button … bg-depth-2 border rounded-lg px-1.5 py-0.5 … text-sm>
- *     Go to last message <span className="i-ph:arrow-down animate-bounce" />
- *   </button>
- * Mobile: absolute pill centered at the bottom of the message zone (no CSS
- * sticky), bouncing arrow via Animated loop, minHeight 44 (RULES.md).
+ * Jump-to-latest — port of desktop MessageList.tsx:690-713 (jumpToLatestStyle
+ * :724-746). Desktop shows it while the reader has escaped the follower —
+ * the visibility flips ONLY on at-bottom TRANSITIONS (applyStick →
+ * setShowJumpToLatest(!next.atBottom), MessageList.tsx:280-293), never per
+ * scroll frame; the same contract is ChatShell's isAtBottom state (set only
+ * through setIsAtBottom's change-guard). One tap re-engages: scrollToEnd
+ * resets the escape + pin and scrolls to the newest end. The VS Code
+ * floating-widget language: 5px radius, hairline border, surface bg, soft
+ * widget shadow, chevron-down + label (desktop icon 14, fontSize 12); floats
+ * bottom-RIGHT (right 16 / bottom 10), replacing the Amplify ScrollToBottom
+ * port ("Go to last message" + bouncing arrow) at the same `!isAtBottom`
+ * gate.
  */
-function ScrollToBottomPill({
+function JumpToLatestPill({
   c,
   onPress,
 }: {
   c: ColorPalette;
   onPress: () => void;
 }) {
-  // Lazy useState (not useRef().current) — see FadeIn note.
-  const [bounce] = useState(() => new Animated.Value(0));
-  useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(bounce, {
-          toValue: -4,
-          duration: 500,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(bounce, {
-          toValue: 0,
-          duration: 500,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [bounce]);
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel="Go to last message"
-      style={[styles.scrollPill, { backgroundColor: c.default, borderColor: c.border }]}
+      accessibilityLabel="Jump to latest message"
+      hitSlop={{ top: 9, bottom: 9, left: 6, right: 6 }}
+      style={[styles.jumpPill, { backgroundColor: c.surface, borderColor: c.border }]}
     >
-      <Text style={[styles.scrollPillText, { color: c.foreground }]}>
-        {'Go to last message'}
-      </Text>
-      <Animated.Text
-        style={[
-          styles.scrollPillIcon,
-          { color: c.foreground, transform: [{ translateY: bounce }] },
-        ]}
-      >
-        {/* Unicode ↓ rendered as tofu on some Android fonts — real icon glyph
-            instead (user report: "the arrow ... does not render in android"). */}
-        <MaterialCommunityIcons name="arrow-down" size={15} color={c.foreground} />
-      </Animated.Text>
+      <MaterialCommunityIcons name="chevron-down" size={14} color={c.foreground} />
+      <Text style={[styles.jumpPillLabel, { color: c.foreground }]}>Jump to latest</Text>
     </Pressable>
   );
 }
@@ -876,9 +851,11 @@ export function ChatShell<T = unknown>({
                 {messageList}
               </ScrollShadow>
             )}
-            {/* BaseChat <ScrollToBottom />: rendered while `!isAtBottom` */}
+            {/* Desktop MessageList jump-to-latest pill (wave-12): floats
+                bottom-right while `!isAtBottom` — one tap re-engages the
+                follower (scrollToBottom resets escape + pin + scrolls). */}
             {!isAtBottom && messageList != null && (
-              <ScrollToBottomPill c={c} onPress={() => scrollToBottom(true)} />
+              <JumpToLatestPill c={c} onPress={() => scrollToBottom(true)} />
             )}
           </View>
         )}
@@ -1030,31 +1007,31 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     maxWidth: 280,
   },
-  // ScrollToBottom pill: `rounded-lg px-1.5 py-0.5 … bg-depth-2 border … text-sm`
-  scrollPill: {
+  // Jump-to-latest pill (desktop jumpToLatestStyle, MessageList.tsx:724-746):
+  // VS Code floating-widget language — right 16 / bottom 10, height 26,
+  // radius 5, hairline border, surface bg, soft widget shadow, fontSize 12.
+  // The 26px visual height + hitSlop (top/bottom 9) keeps the touch target
+  // ≥ 44px (RULES.md) without inflating the widget.
+  jumpPill: {
     position: 'absolute',
-    bottom: 8,
-    alignSelf: 'center',
+    right: 16,
+    bottom: 10,
+    zIndex: 2,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
+    gap: 4,
+    height: 26,
+    paddingHorizontal: 10,
+    borderRadius: 5,
     borderWidth: 1,
-    borderRadius: 8, // rounded-lg
-    paddingHorizontal: 12,
-    minHeight: 44, // RULES.md touch target
-    // shadow: tokens dropdownShadow idiom
+    // shadow: widget idiom `0 2px 8px rgba(0, 0, 0, 0.28)`
     shadowColor: '#000',
-    shadowOpacity: 0.25,
+    shadowOpacity: 0.28,
     shadowRadius: 8,
     shadowOffset: { width: 0, height: 2 },
     elevation: 3,
   },
-  scrollPillText: {
-    fontSize: 14, // text-sm
-  },
-  scrollPillIcon: {
-    fontSize: 14,
-    lineHeight: 16,
+  jumpPillLabel: {
+    fontSize: 12,
   },
 });

@@ -318,10 +318,11 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
         )}
       </View>
       {selfActive ? (
-        // [I18 — W3-SHIM] the exact shimmer sweep (Windows TextShimmer) —
+        // [I18 — W3-SHIM] the exact shimmer sweep (Windows TextShimmer —
+        // default 2s period, desktop passes no duration override) —
         // headerLabel geometry rides the style, color is the component's
         // own zinc pair (≈ p.muted in both schemes).
-        <TextShimmer duration={1} style={styles.headerLabel}>
+        <TextShimmer style={styles.headerLabel}>
           {labelText}
         </TextShimmer>
       ) : (
@@ -466,8 +467,9 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                       />
                     ) : isCallLoading(step.block, step.index, messageDone) ? (
                       // [I18 — W3-SHIM] a still-loading tool row shimmers its
-                      // own status text (finished rows stay terminal/static).
-                      <TextShimmer duration={1} style={styles.toolLabel}>
+                      // own status text, 2s default period (finished rows
+                      // stay terminal/static).
+                      <TextShimmer style={styles.toolLabel}>
                         {label}
                       </TextShimmer>
                     ) : (
@@ -490,7 +492,7 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
                     <SpinningIcon color={p.muted} />
                   </View>
                   <View style={styles.toolBody}>
-                    <TextShimmer duration={1} style={styles.workingLabel}>
+                    <TextShimmer style={styles.workingLabel}>
                       Working…
                     </TextShimmer>
                   </View>
@@ -524,8 +526,13 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
 
 const styles = StyleSheet.create({
   root: {
-    // .chatThinkingBox margin-bottom 14px — round-36 "reduce vertical line space" supersedes: 14→10
-    marginBottom: 10,
+    // .chatThinkingBox margin-bottom 14px — round-36 "reduce vertical line
+    // space" supersedes: 14→10; [MARGIN-BALANCE] (desktop 66d9b2d) the top
+    // gap reads larger than the bottom (8px own margin + the rail padding
+    // above vs the markdown body's slim top edge below) — the bottom now
+    // mirrors the top (desktop 10→12; RN has no margin collapse, so the
+    // imbalance is amplified and the equalization matters more here).
+    marginBottom: 12,
     marginTop: 8,
   },
   toolSessionCard: {

@@ -16,8 +16,9 @@
  *     shows the raw status JSON (payload is opaque per R2 §5.1), truncated
  *     with the same 400/1200-char guard spirit as Item.tsx renderResult().
  *   - streaming: the LAST row shimmers ("Running...") per the build order —
- *     ai-elements/shimmer; completed rows show Done/Failed with
- *     --icon-success / --icon-error (Item.tsx:231-240).
+ *     W3-SHIM: the exact TextShimmer sweep (desktop StatusChips.tsx:218);
+ *     completed rows show Done/Failed with --icon-success / --icon-error
+ *     (Item.tsx:231-240).
  *   - 44px tap targets: rows are minHeight 40 + hitSlop.
  */
 import React, { memo, useMemo, useState } from 'react';
@@ -26,7 +27,7 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 
 import type { MessageStatusHistory } from '@/lib/types';
 import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/tokens';
-import { Shimmer } from './ThinkingPanel';
+import { TextShimmer } from '../TextShimmer';
 
 export interface StatusHistoryGroupProps {
   statuses: MessageStatusHistory[];
@@ -152,9 +153,10 @@ function StatusRow({
           {pending ? `${label}...` : label}
         </Text>
         {pending ? (
-          <Shimmer duration={1}>
-            <Text style={[styles.rowStatus, { color: c.elements.textSecondary }]}>Running</Text>
-          </Shimmer>
+          // W3-SHIM: the "Running" status shimmers with the exact gradient
+          // sweep (desktop StatusChips.tsx:218 — rowStatus 12px rides the
+          // style; the sweep owns the color via its zinc pair).
+          <TextShimmer style={styles.rowStatus}>Running</TextShimmer>
         ) : (
           <Text style={[styles.rowStatus, { color: failed ? c.elements.iconError : c.elements.iconSuccess }]}>
             {failed ? 'Failed' : 'Done'}

@@ -65,13 +65,14 @@ import {
   type ToolCallsBlock,
 } from '@/lib/blocks';
 import { NativeMarkdown } from './markdown/NativeMarkdown';
-import { ThinkingPanel, Shimmer } from './markdown/ThinkingPanel';
+import { ThinkingPanel } from './markdown/ThinkingPanel';
+import { TextShimmer } from './TextShimmer';
 import { StatusHistoryGroup } from './markdown/StatusChips';
 import { ToolCallsGroup } from './blocks/ToolCallsGroup';
 import { SubagentChain } from './blocks/SubagentChain';
 import { TodoListCard } from './blocks/TodoListCard';
 import { GlmSegmentView } from './blocks/GlmBlockCards';
-import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
+import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/tokens';
 
 export interface ChatMessageBubbleProps {
   message: Message;
@@ -79,6 +80,14 @@ export interface ChatMessageBubbleProps {
   /** AskUserQuestion submit/skip → routed to the send path (a new user
    *  message carries the answers — web interrupt_resume contract v1). */
   onAskSubmit?: (text: string) => void;
+  /** [WAVE14-S3 retry parity] Regenerate affordance — set ONLY on the
+   *  eligible LAST completed, error-free assistant row while nothing
+   *  streams (the screen derives eligibility; desktop MessageList.tsx
+   * :599-611 canRetry + ChatMessageBubble.tsx:806 RetryButton). The button
+   * renders only when this is set; one tap re-sends the turn's original
+   * user message (desktop handleRegenerate — screen-owned). No-arg on
+   * mobile: the bubble has no canRetry, presence IS eligibility. */
+  onRetry?: () => void;
 }
 
 // ─── Shared bits ─────────────────────────────────────────────────────────
@@ -103,6 +112,153 @@ function openSource(url: string) {
 // the chat bubble full"): a long user message collapses to N lines with a
 // See more / See less toggle under the text.
 const USER_TEXT_MAX_LINES = 6;
+
+// ─── W3-REF history pills (desktop 47de76e wave-3, lib/code-refs.ts) ────────
+
+/** Token delimiters — mathematical white square brackets U+27E6/U+27E7
+ *  (desktop code-refs.ts:62-63). Desktop's Ctrl+L composer inserts these
+ *  tokens (expanded on the wire by expandRefsInRequest; the stored user
+ *  message keeps the token), so cross-device histories carry them — without
+ *  a render-side handler mobile showed the RAW token text (P-03/P-10/P-19). */
+const REF_OPEN = '⟦';
+const REF_CLOSE = '⟧';
+const REF_TOKEN_RE_G = new RegExp(
+  `${REF_OPEN}ref:([^${REF_CLOSE}:\\n]+):(\\d+):(\\d+)${REF_CLOSE}`,
+  'g',
+);
+
+type RefSegment =
+  | { type: 'text'; text: string }
+  | { type: 'ref'; path: string; start: number; end: number };
+
+/** Desktop splitRefSegments (code-refs.ts:310-326): render-side split into
+ *  text/ref segments; null when the text carries NO tokens (the legacy fast
+ *  path — the bubble renders the raw string exactly as before). */
+function splitRefSegments(text: string): RefSegment[] | null {
+  const matches = [...text.matchAll(REF_TOKEN_RE_G)];
+  if (matches.length === 0) return null;
+  const out: RefSegment[] = [];
+  let last = 0;
+  for (const m of matches) {
+    if (m.index > last) out.push({ type: 'text', text: text.slice(last, m.index) });
+    out.push({ type: 'ref', path: m[1], start: Number(m[2]), end: Number(m[3]) });
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push({ type: 'text', text: text.slice(last) });
+  return out;
+}
+
+/** Desktop makeRefToken (code-refs.ts:86-88): the ⟦ref:path:s:e⟧ form — what
+ *  collapseRefBlocks rebuilds an echoed expansion back into. */
+function makeRefToken(path: string, startLine: number, endLine: number): string {
+  return `${REF_OPEN}ref:${path}:${startLine}:${endLine}${REF_CLOSE}`;
+}
+
+/** Desktop collapseRefBlocks (code-refs.ts:328-358) — inverse of the wire
+ *  expansion, used ONLY at render time: if a (server-echoed) user row carries
+ *  the EXPANDED fenced block instead of the token, collapse it back so the
+ *  bubble renders a pill. Conservative: the fenced body must be non-empty
+ *  and every line must match the `N> ` prefix grammar (anything else — a
+ *  plain code block — passes through untouched). */
+const TICK = String.fromCharCode(96); // the backtick, kept out of template literals
+const FENCE = TICK + TICK + TICK;
+
+function collapseRefBlocks(text: string): string {
+  if (!text.includes(FENCE)) return text; // fast path — no fence, no expansion
+  // Regex pieces built from TICK so no raw backtick ever appears in a
+  // template literal (TS1127 hazard). Pattern: \n\n`{path}:{s}-{e}`\n```\n<body>\n```\n\n?
+  const blockRe = new RegExp(
+    '\\n\\n' + TICK + '([^' + TICK + '\\n]+):(\\d+)-(\\d+)' + TICK + '\\n' + FENCE + '\\n(?:[^\\n]*\\n)*?' + FENCE + '\\n\\n?',
+    'g',
+  );
+  return text.replace(blockRe, (full: string, path: string, start: string, end: string) => {
+    // Validate the body grammar — every non-empty line must be "N> ...".
+    const bodyStart = full.indexOf('\n' + FENCE + '\n') + FENCE.length + 2;
+    const body = full.slice(bodyStart, full.lastIndexOf('\n' + FENCE));
+    const lines = body.split('\n').filter((l: string) => l.length > 0);
+    if (lines.length === 0) return full;
+    const ok = lines.every((l: string) => /^\d+> /.test(l));
+    if (!ok) return full;
+    return makeRefToken(path, Number(start), Number(end));
+  });
+}
+
+/** Desktop refLabel (code-refs.ts:94-99): basename:line, or basename:s-e
+ *  for a range. */
+function refLabel(path: string, startLine: number, endLine: number): string {
+  const base = path.split('/').pop() ?? path;
+  return startLine === endLine ? `${base}:${startLine}` : `${base}:${startLine}-${endLine}`;
+}
+
+/** Desktop CodeRefPill (ChatMessageBubble.tsx:177-236), mobile
+ *  history-fidelity form: desktop's pill opens the LOCAL workbench editor at
+ *  the ref's start line (no-op without a bound folder) — mobile has no local
+ *  editor surface, so the pill is a STATIC inline chip (P-03: "a mobile pill
+ *  renderer (even a non-interactive one) is needed for history fidelity").
+ *  Rendered as a nested <Text> span so the user bubble keeps its single
+ *  layout pass (line-clamp + onTextLayout measurement unaffected). NOTE:
+ *  border/radius on nested text render on Android; iOS paints the bgDepth3
+ *  fill (the border is the degraded side — accepted, the chip still reads). */
+function CodeRefPill({
+  label,
+  tokens,
+  styles,
+}: {
+  label: string;
+  tokens: ColorPalette;
+  styles: Styles;
+}) {
+  return (
+    <Text
+      style={[
+        styles.codeRefPill,
+        {
+          backgroundColor: tokens.elements.bgDepth3,
+          borderColor: tokens.border,
+          color: tokens.elements.textPrimary,
+        },
+      ]}
+    >
+      {label}
+    </Text>
+  );
+}
+
+/** User text with inline ⟦ref⟧ tokens → text + pill segments (desktop
+ *  UserContentWithRefs, ChatMessageBubble.tsx:244-268): an echoed EXPANSION
+ *  is first collapsed back into its token (collapseRefBlocks), then tokens
+ *  split into pills. Token-less content (the overwhelming majority)
+ *  returns the string UNTOUCHED — the same single text child as before this
+ *  feature. */
+function UserRefContent({
+  content,
+  tokens,
+  styles,
+}: {
+  content: string;
+  tokens: ColorPalette;
+  styles: Styles;
+}) {
+  const raw = useMemo(() => collapseRefBlocks(content), [content]);
+  const segments = useMemo(() => splitRefSegments(raw), [raw]);
+  if (!segments) return raw;
+  return (
+    <>
+      {segments.map((seg, i) =>
+        seg.type === 'ref' ? (
+          <CodeRefPill
+            key={`ref-${i}-${seg.path}:${seg.start}:${seg.end}`}
+            label={refLabel(seg.path, seg.start, seg.end)}
+            tokens={tokens}
+            styles={styles}
+          />
+        ) : (
+          seg.text
+        ),
+      )}
+    </>
+  );
+}
 
 function UserMessageView({ message, tokens, styles }: { message: Message; tokens: ColorPalette; styles: Styles }) {
   const files = message.files ?? [];
@@ -174,7 +330,10 @@ function UserMessageView({ message, tokens, styles }: { message: Message; tokens
             numberOfLines={expanded ? undefined : USER_TEXT_MAX_LINES}
             onTextLayout={handleTextLayout}
           >
-            {displayContent}
+            {/* W3-REF: ⟦ref⟧ tokens (desktop-authored cross-device histories)
+                render as inline pills; token-less content passes through as
+                the same raw string (legacy fast path). */}
+            <UserRefContent content={displayContent} tokens={tokens} styles={styles} />
           </Text>
         )}
         {/* [WAVE57 port] Artifacts-only send (the directive / note was the
@@ -284,7 +443,19 @@ function TextSegments({
             />
           );
         }
-        return <GlmSegmentView key={`glm-${i}`} segment={seg} messageDone={messageDone} />;
+        return (
+          <GlmSegmentView
+            key={`glm-${i}`}
+            segment={seg}
+            messageDone={messageDone}
+            // desktop streamTailClass gate: `streaming && isLast`
+            // (MarkdownRenderer.tsx:1125-1132) — computed per segment, so a
+            // mid-stream ATTACH (the whole live row mounts on chat open)
+            // still fades ONLY the tail, exactly like the desktop class
+            // scope; hydrated history rows carry isStreaming=false.
+            streaming={isStreaming && i === segments.length - 1}
+          />
+        );
       })}
     </>
   );
@@ -470,18 +641,51 @@ function CopyRawButton({
   );
 }
 
+/** The regenerate affordance on the LAST completed assistant row — the port
+ *  of VS Code's workbench.action.chat.retry (chatTitleActions.ts:172:
+ *  Codicon.refresh + label "Retry", ChatMessageFooter on the last response).
+ *  One tap re-sends the turn's original user message through the screen's
+ *  handleRegenerate: the old response is removed and replaced by a fresh
+ *  stream. Same visual language as CopyRawButton (icon + label pill) —
+ *  desktop ChatMessageBubble.tsx:708-728 (MCI refresh 14 + copyRow/
+ *  copyLabel, both textTertiary). */
+function RetryButton({
+  onRetry,
+  tokens,
+  styles,
+}: {
+  onRetry: () => void;
+  tokens: ColorPalette;
+  styles: Styles;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="Retry"
+      onPress={onRetry}
+      style={styles.copyRow}
+      hitSlop={{ top: 8, bottom: 8, right: 8 }}
+    >
+      <MaterialCommunityIcons name="refresh" size={14} color={tokens.elements.textTertiary} />
+      <Text style={[styles.copyLabel, { color: tokens.elements.textTertiary }]}>Retry</Text>
+    </Pressable>
+  );
+}
+
 // ─── Assistant message (Amplify AssistantMessage.tsx, mobile-adapted) ────
 
 function AssistantMessageView({
   message,
   isStreaming,
   onAskSubmit,
+  onRetry,
   tokens,
   styles,
 }: {
   message: Message;
   isStreaming: boolean;
   onAskSubmit?: (text: string) => void;
+  onRetry?: () => void;
   tokens: ColorPalette;
   styles: Styles;
 }) {
@@ -534,9 +738,17 @@ function AssistantMessageView({
       {/* statusHistory → ToolInvocationGroup-style collapsible chips */}
       {hasStatuses && <StatusHistoryGroup statuses={message.statusHistory!} isStreaming={isStreaming} />}
 
-      {/* copy the whole message in raw markdown (Task 32) — hidden while
-          streaming (nothing settled to copy yet) */}
-      {messageDone && <CopyRawButton raw={rawMarkdown} tokens={tokens} styles={styles} />}
+      {/* assistant action row (VS Code ChatMessageFooter placement): copy
+          the whole message in raw markdown (Task 32 — hidden while streaming,
+          nothing settled to copy yet) + Retry (WAVE14-S3 — the regenerate
+          affordance the screen attaches to the eligible last assistant row;
+          desktop renders both side by side in one row, gap 12). */}
+      {(messageDone || onRetry) && (
+        <View style={styles.assistantActions}>
+          {messageDone && <CopyRawButton raw={rawMarkdown} tokens={tokens} styles={styles} />}
+          {!!onRetry && <RetryButton onRetry={onRetry} tokens={tokens} styles={styles} />}
+        </View>
+      )}
 
       {/* (error card removed — errors are toast-only per user directive) */}
 
@@ -544,9 +756,10 @@ function AssistantMessageView({
           this is the shimmer equivalent of the empty-answer limbo) */}
       {isStreaming && !hasBlocks && !message.content && !hasThinking && !hasStatuses && (
         <View style={styles.pendingRow}>
-          <Shimmer duration={1}>
-            <Text style={[styles.pendingText, { color: tokens.elements.textTertiary }]}>Thinking...</Text>
-          </Shimmer>
+          {/* W3-SHIM: exact gradient shimmer on the "Thinking..." limbo row
+              (desktop ChatMessageBubble.tsx:819 — pendingText geometry rides
+              the style, the sweep owns the color via its zinc pair). */}
+          <TextShimmer style={styles.pendingText}>Thinking...</TextShimmer>
         </View>
       )}
 
@@ -564,7 +777,7 @@ function AssistantMessageView({
 
 // ─── Root + memo ─────────────────────────────────────────────────────────
 
-function ChatMessageBubbleImpl({ message, isStreaming = false, onAskSubmit }: ChatMessageBubbleProps) {
+function ChatMessageBubbleImpl({ message, isStreaming = false, onAskSubmit, onRetry }: ChatMessageBubbleProps) {
   // theme(scheme) — the sanctioned palette (replaces the amplifyTokens shadow
   // palette; the Amplify token keys map 1:1 onto the elements.* compat layer).
   const scheme = resolveScheme(useColorScheme()); // Rule 5: dark-first default
@@ -580,6 +793,7 @@ function ChatMessageBubbleImpl({ message, isStreaming = false, onAskSubmit }: Ch
       message={message}
       isStreaming={isStreaming}
       onAskSubmit={onAskSubmit}
+      onRetry={onRetry}
       tokens={tokens}
       styles={styles}
     />
@@ -588,7 +802,14 @@ function ChatMessageBubbleImpl({ message, isStreaming = false, onAskSubmit }: Ch
 
 export const ChatMessageBubble = memo(
   ChatMessageBubbleImpl,
-  (a, b) => a.message === b.message && a.isStreaming === b.isStreaming,
+  // onRetry participates (the Retry pill must flip when the tail moves or a
+  // stream starts/stops — the screen derives eligibility, so the presence
+  // flip re-renders the row even though the message object is unchanged);
+  // desktop's comparator carries the equivalent canRetry flag
+  // (ChatMessageBubble.tsx:869-877 — onRetry identity is comparator-shielded
+  // there; here presence+identity both ride the comparison because the
+  // screen binds the callback per-render).
+  (a, b) => a.message === b.message && a.isStreaming === b.isStreaming && a.onRetry === b.onRetry,
 );
 ChatMessageBubble.displayName = 'ChatMessageBubble';
 
@@ -660,6 +881,17 @@ function makeStyles(tokens: ColorPalette) {
       lineHeight: 25,
       color: tokens.elements.textPrimary,
     },
+    // W3-REF inline pill (desktop CodeRefPill: mono 12/16, padding 1px 6px,
+    // margin 0 2px, radius 4, bgDepth3 + 1px border, textPrimary).
+    codeRefPill: {
+      fontFamily: fonts.mono,
+      fontSize: 12,
+      lineHeight: 16,
+      paddingHorizontal: 6,
+      marginHorizontal: 2,
+      borderRadius: 4,
+      borderWidth: 1,
+    },
     // Round 37: See more / See less toggle under a capped user message.
     userSeeMore: {
       flexDirection: 'row',
@@ -711,6 +943,18 @@ function makeStyles(tokens: ColorPalette) {
     },
     copyLabel: {
       fontSize: 12,
+    },
+    // assistant action row (VS Code ChatMessageFooter): Copy + Retry side by
+    // side, left-aligned on the assistant rail (desktop assistantActions —
+    // same vertical rhythm as the bare copyRow, round-36 compact metrics,
+    // gap 12 between the pills).
+    assistantActions: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 12,
+      marginTop: 0,
+      minHeight: 24,
+      alignSelf: 'flex-start',
     },
     pendingRow: {
       flexDirection: 'row',
