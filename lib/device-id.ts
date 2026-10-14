@@ -38,6 +38,8 @@
  * fallback) — the id is a stable risk-identity, not a secret.
  */
 
+import { Platform } from 'react-native';
+
 import { SecureStore, getItemDetailed, isPersistentStorageAvailable } from '@/lib/secure-store-weak';
 
 const STORAGE_KEY = 'zai_device_id';
@@ -94,6 +96,138 @@ function randomAlphanumeric(length: number): string {
 
 function generateDeviceId(): string {
   return `${DEVICE_ID_PREFIX}${randomAlphanumeric(RANDOM_LENGTH)}`;
+}
+
+/**
+ * Stable install UUID minting for the license identity (FX-5 §D2):
+ *   import { randomUUID } from 'expo-crypto'; — crypto-grade v4, unlike the
+ *   Math.random fallback above (the license install id feeds server-side
+ *   fuzzy matching, so prefer real entropy; the fallback stays for the RUM
+ *   header which only needs format stability).
+ */
+function randomUuid(): string {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require('expo-crypto') as { randomUUID?: () => string };
+    if (typeof mod?.randomUUID === 'function') return mod.randomUUID();
+  } catch {
+    // expo-crypto unavailable (web SSR / test) — Math.random fallback below.
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+// ─── License device identity (FX-5 — additive, 761d7de/P-14 §D2) ───────────
+// The licensing module (lib/license.ts) needs the phone-side analog of the
+// desktop TPM/SMBIOS fingerprint (electron/license-fingerprint.cjs):
+//
+//   Android: primary anchor = Settings.Secure.ANDROID_ID (stable across app
+//            reinstalls, resets on factory reset ≈ SMBIOS-UUID semantics);
+//            secondary = keychain-persisted install UUID (Keystore-backed
+//            SecureStore — wiped on uninstall, so ANDROID_ID is the anchor).
+//   iOS:     primary anchor = IDFV (per-vendor); secondary = Keychain install
+//            UUID — the iOS KEYCHAIN SURVIVES APP UNINSTALL, which is exactly
+//            what gives "reinstall on the same phone re-activates
+//            automatically" (the desktop fuzzy-fingerprint promise,
+//            license.cjs:12-14) on iOS.
+//
+// Rules inherited from the desktop collector: values are returned RAW (the
+// SERVER hashes with its pepper for fuzzy matching); every failure degrades
+// to null — a flaky sensor must never brick or block a licensed phone.
+
+const INSTALL_UUID_KEY = 'zai_install_uuid';
+let cachedInstallUuid: string | null = null;
+let installInflight: Promise<string> | null = null;
+
+const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Keychain/SecureStore-persisted install UUID — stable for the install
+ * lifetime (and across uninstalls on iOS, where the Keychain entry survives).
+ * Never throws; memory-only fallback when storage is unreadable.
+ */
+export async function getStableInstallId(): Promise<string> {
+  if (cachedInstallUuid) return cachedInstallUuid;
+  if (installInflight) return installInflight;
+
+  installInflight = (async () => {
+    const persistent = isPersistentStorageAvailable();
+    let readUncertain = false;
+    if (persistent) {
+      try {
+        const read = await getItemDetailed(INSTALL_UUID_KEY);
+        if (read.ok && read.value && UUID_SHAPE.test(read.value)) {
+          cachedInstallUuid = read.value;
+          return cachedInstallUuid;
+        }
+        if (!read.ok) readUncertain = true; // unknown disk state → don't overwrite
+      } catch {
+        readUncertain = true;
+      }
+    }
+    const minted = randomUuid();
+    cachedInstallUuid = minted;
+    if (persistent && !readUncertain) {
+      try {
+        await SecureStore.setItemAsync(INSTALL_UUID_KEY, minted);
+      } catch {
+        // Memory-only this session — next launch re-mints; the ANDROID_ID/IDFV
+        // anchor carries identity in the meantime (fuzzy server-side match).
+      }
+    }
+    return minted;
+  })();
+
+  try {
+    return await installInflight;
+  } catch {
+    // Never-throw contract (mirrors getDeviceId above).
+    cachedInstallUuid = cachedInstallUuid ?? randomUuid();
+    return cachedInstallUuid;
+  } finally {
+    installInflight = null;
+  }
+}
+
+/** ANDROID_ID placeholder/bug filters — the notorious duplicated value on
+ *  some OEM builds must never become an identity anchor (isUseful analog). */
+const ANDROID_ID_BUGGY = new Set(['', 'null', '9774d56d682e549c']);
+
+/**
+ * Settings.Secure.ANDROID_ID (Android only; null on iOS/web/lookup-failure).
+ * Expo's Application.getAndroidId() throws UnavailabilityError off-Android —
+ * platform-guarded here so the caller never sees it.
+ */
+export async function getAndroidId(): Promise<string | null> {
+  if (Platform.OS !== 'android') return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const app = require('expo-application') as { getAndroidId?: () => string };
+    const v = app?.getAndroidId?.();
+    const s = typeof v === 'string' ? v.trim().toLowerCase() : '';
+    if (!s || ANDROID_ID_BUGGY.has(s)) return null;
+    if (!/^[0-9a-f]{16}$/.test(s)) return null; // ANDROID_ID is 16 hex chars
+    return s;
+  } catch {
+    return null; // flaky sensor → degrade, never brick
+  }
+}
+
+/** IDFV (iOS only; null on Android/web/nil-before-first-unlock). */
+export async function getIosIdfv(): Promise<string | null> {
+  if (Platform.OS !== 'ios') return null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const app = require('expo-application') as { getIosIdForVendorAsync?: () => Promise<string | null> };
+    const v = await app?.getIosIdForVendorAsync?.();
+    const s = typeof v === 'string' ? v.trim() : '';
+    return s ? s : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

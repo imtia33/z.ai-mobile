@@ -31,6 +31,14 @@
  *   About     → app version, charter statement, R1–R12 research refs.
  */
 import { useAppTheme, type ThemePref } from '@/lib/theme';
+// FX-5 — device licensing (Settings → License pane: status, server URL,
+// manage/rebind entry). Read-only surface over lib/license.ts.
+import {
+  getLicenseSummary,
+  isLicenseEnforced,
+  recheck as recheckLicense,
+  type LicenseSummary,
+} from '@/lib/license';
 import {
     BottomSheetModal,
     BottomSheetView,
@@ -101,7 +109,7 @@ type Palette = ReturnType<typeof makePalette>;
 
 // ─── Tabs config (mirrors core/constants.tsx TAB_LABELS/DESCRIPTIONS/ICONS) ─
 
-export type TabId = 'profile' | 'accounts' | 'appearance' | 'models' | 'workspace' | 'data' | 'about';
+export type TabId = 'profile' | 'accounts' | 'appearance' | 'models' | 'workspace' | 'license' | 'data' | 'about';
 
 interface TabDef {
   id: TabId;
@@ -116,6 +124,7 @@ const TABS: TabDef[] = [
   { id: 'appearance', label: 'Appearance', description: 'Theme preference (R12 vocabulary)', icon: 'theme-light-dark' },
   { id: 'models', label: 'Models', description: 'Platform catalog + capability chips (R4)', icon: 'cube-outline' },
   { id: 'workspace', label: 'Workspace', description: 'Agent containers and quota (R8)', icon: 'server' },
+  { id: 'license', label: 'License', description: 'Device activation (6h checks, 24h window)', icon: 'lock-outline' },
   { id: 'data', label: 'Data', description: 'Chat export (R3 §5.1)', icon: 'database-outline' },
   { id: 'about', label: 'About', description: 'Version, charter, research refs', icon: 'information-outline' },
 ];
@@ -562,6 +571,179 @@ function WorkspacePane({ t }: { t: Palette }) {
         <View style={{ paddingBottom: 4 }}>
           <WorkspaceDashboardBody />
         </View>
+      </SectionCard>
+    </>
+  );
+}
+
+// ─── License pane (FX-5 — desktop license-window + LICENSING-SERVER-URL.md) ──
+
+/** Status label for the summary card (desktop status-pill vocabulary). */
+function licenseStatusLabel(s: LicenseSummary | null): { label: string; degradedNote?: string } {
+  if (!s) return { label: '—' };
+  if (s.mode === 'ACTIVATED') {
+    return {
+      label: s.degraded ? 'Activated (reconnect soon)' : 'Activated',
+      degradedNote: s.degraded ? s.message : undefined,
+    };
+  }
+  if (s.mode === 'BRICKED') return { label: `Locked — ${s.reason ?? 'license problem'}`, degradedNote: s.message };
+  if (s.mode === 'NEEDS_ACTIVATION') return { label: 'Not activated', degradedNote: s.message };
+  return { label: 'Unknown' };
+}
+
+function licenseServerHost(url: string): string {
+  try {
+    return url.replace(/^https?:\/\//i, '').split('/')[0] || url;
+  } catch {
+    return url;
+  }
+}
+
+function formatLeaseEpoch(epochS: number): string {
+  try {
+    const d = new Date(epochS * 1000);
+    const p = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  } catch {
+    return String(epochS);
+  }
+}
+
+function LicensePane({ t }: { t: Palette }) {
+  const router = useRouter();
+  const [summary, setSummary] = useState<LicenseSummary | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [checking, setChecking] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setSummary(await getLicenseSummary());
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // queueMicrotask: same react-hooks/set-state-in-effect deferral as the
+    // Models pane — load() sets `loading` synchronously before its await.
+    queueMicrotask(() => void load());
+  }, [load]);
+
+  const handleCheckAgain = async () => {
+    setChecking(true);
+    setNotice(null);
+    try {
+      const gate = await recheckLicense();
+      setNotice(
+        gate.mode === 'ACTIVATED'
+          ? 'License verified with the server.'
+          : (gate.message ?? 'This installation cannot be used right now.'),
+      );
+    } catch {
+      setNotice('Could not reach the license server.');
+    } finally {
+      setChecking(false);
+      void load();
+    }
+  };
+
+  const status = licenseStatusLabel(summary);
+  const enforced = isLicenseEnforced();
+
+  return (
+    <>
+      <SectionCard title="Device license" icon="lock-outline" t={t}>
+        {loading ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8 }}>
+            <ActivityIndicator size="small" color={t.primary} />
+            <Text style={{ fontSize: 14, color: t.muted, marginLeft: 10 }}>Reading activation state…</Text>
+          </View>
+        ) : (
+          <>
+            <SettingsRow
+              label="Status"
+              description={status.degradedNote ?? 'Startup ping + 6h heartbeat against the license server'}
+              control={
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: '600',
+                    color: summary?.mode === 'ACTIVATED' ? t.success : t.danger,
+                    maxWidth: 170,
+                  }}
+                  numberOfLines={1}
+                >
+                  {status.label}
+                </Text>
+              }
+              t={t}
+            />
+            <SettingsRow
+              label="License key"
+              description="Last 4 of the activated key (lease lk4)"
+              control={<ValueText value={summary?.licenseKeyTail ? `•••• ${summary.licenseKeyTail}` : '—'} t={t} />}
+              t={t}
+            />
+            <SettingsRow
+              label="Valid until"
+              description="Signed lease expiry — the 24h no-contact window"
+              control={<ValueText value={summary?.exp ? formatLeaseEpoch(summary.exp) : '—'} t={t} />}
+              t={t}
+            />
+            <SettingsRow
+              label="Seat"
+              description="One license = one Windows PC + one phone"
+              control={<ValueText value="PC + phone" t={t} />}
+              t={t}
+            />
+            <SettingsRow
+              label="License server"
+              description={summary?.serverUrl ?? '—'}
+              last
+              control={<ValueText value={summary ? licenseServerHost(summary.serverUrl) : '—'} t={t} />}
+              t={t}
+            />
+          </>
+        )}
+        {!enforced ? (
+          <Text style={{ fontSize: 12, color: t.muted, lineHeight: 17, marginTop: 4 }}>
+            Licensing is not enforced in this build (dev bypass — the release build always enforces).
+          </Text>
+        ) : null}
+      </SectionCard>
+
+      <SectionCard title="Manage" icon="open-in-new" t={t}>
+        <SettingsRow
+          label="Check again"
+          description="Re-run the verification gate now (also happens automatically every 6 hours)"
+          onPress={() => void handleCheckAgain()}
+          control={checking ? <ActivityIndicator size="small" color={t.primary} /> : <Icon name="refresh" size={20} color={t.primary} />}
+          t={t}
+        />
+        <SettingsRow
+          label="Manage / re-activate"
+          description="Re-enter the key, paste a rebind code, or view the activation screen"
+          last
+          onPress={() => router.push('/license')}
+          control={<Icon name="chevron-right" size={20} color={t.muted} />}
+          t={t}
+        />
+        {notice ? (
+          <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19, marginTop: 10 }}>{notice}</Text>
+        ) : null}
+      </SectionCard>
+
+      <SectionCard title="How licensing works" icon="information-outline" t={t}>
+        <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
+          The app verifies the license with the server periodically (about every 6 hours). If the server cannot be
+          reached for 24 hours, the app locks until the next successful check. Reinstalling the app on this same
+          phone re-activates automatically; moving to a new phone needs a one-time rebind code from the
+          administrator. Server responses are Ed25519-signed and verified against a pinned key — an unsigned deny
+          never locks the app.
+        </Text>
       </SectionCard>
     </>
   );
@@ -1109,6 +1291,8 @@ export function SettingsScreen({ onClose, initialTab }: SettingsScreenProps) {
         return <ModelsPane t={t} />;
       case 'workspace':
         return <WorkspacePane t={t} />;
+      case 'license':
+        return <LicensePane t={t} />;
       case 'data':
         return <DataPane t={t} />;
       case 'about':

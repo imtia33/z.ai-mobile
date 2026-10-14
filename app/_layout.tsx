@@ -1,10 +1,13 @@
 import '../global.css';
 
-import { useEffect } from 'react';
+import React, { Component, Fragment, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import {
   View,
   StatusBar,
   Platform,
+  Text,
+  Pressable,
+  ActivityIndicator,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -13,12 +16,21 @@ import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
 import { useFonts } from 'expo-font';
 import { HeroUINativeProvider } from 'heroui-native';
 import { BottomSheetModalProvider } from '@expo/ui/community/bottom-sheet';
+import * as Clipboard from 'expo-clipboard';
 
 import { SessionProvider } from '@/lib/session';
 import { ThemeProvider as AppThemeProvider, useAppTheme } from '@/lib/theme';
 import { ToastHost } from '@/lib/toast';
 import { WorkspaceLimitHost } from '@/components/workbench/limit-modal';
 import { theme } from '@/constants/tokens';
+// FX-5 — device licensing (port of desktop electron/license.cjs):
+// the gate sits ABOVE SessionProvider so an unlicensed phone boots NO product
+// services (session restore, chat API, polling all stay cold — desktop
+// main.cjs:1042-1055), and a licensed phone gets the mid-session heartbeat
+// + brick sweep + crash-recovery boundary.
+import { useLicenseGate, isLicenseEnforced, getAppVersion } from '@/lib/license';
+import { LicenseScreen } from '@/app/license';
+import { formatRecentCrashesForCopy, persistCrash } from '@/lib/crash-log';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -48,19 +60,182 @@ const navLight = {
  * must wrap everything that CONSUMES it, so the shell that reads
  * useAppTheme() lives below it (RootShell) — a component cannot consume a
  * context it renders itself.
+ *
+ * FX-5: LicenseGate wraps SessionProvider — until the gate opens, the whole
+ * product tree (session, theme consumers, router stack) stays unmounted.
  */
 export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
-        <SessionProvider>
-          <AppThemeProvider>
-            <RootShell />
-          </AppThemeProvider>
-        </SessionProvider>
+        <LicenseGate>
+          <SessionProvider>
+            <AppThemeProvider>
+              <RootShell />
+            </AppThemeProvider>
+          </SessionProvider>
+        </LicenseGate>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
+}
+
+// ─── FX-5: root license gate (desktop main.cjs:1042-1055 THE GATE) ───────────
+
+/**
+ * LicenseGate — decides what renders at the app root.
+ *
+ *   checking        → keep the splash (nothing else may flash);
+ *   open            → product tree, wrapped in the crash-recovery boundary
+ *                     (dev-bypass when unenforced, exactly like desktop's
+ *                     ZAI_LICENSE_ENFORCE=1 dev gate);
+ *   locked          → ONLY the license screen (activation or brick). No
+ *                     SessionProvider, no router stack, no crash boundary —
+ *                     brick mode must keep working even when the product UI
+ *                     is what crashed.
+ *
+ * Mid-session brick (heartbeat/watchdog deny): the gate flips to `locked`,
+ * which unmounts the ENTIRE product tree in one render — the RN analog of
+ * desktop's licenseBrickHandler (open the license window FIRST, then
+ * destroy() every product window, main.cjs:893-900).
+ */
+function LicenseGate({ children }: { children: ReactNode }) {
+  const { status, recheck, activate } = useLicenseGate();
+
+  if (status.phase === 'checking') {
+    // Startup ping in flight (or storage read) — splash stays up; a dark
+    // placeholder keeps the window background correct if the splash lags.
+    return <View style={{ flex: 1, backgroundColor: '#060607' }} />;
+  }
+
+  if (status.phase === 'open') {
+    return <LicenseCrashBoundary>{children}</LicenseCrashBoundary>;
+  }
+
+  return <LicenseScreen controller={{ status, recheck, activate }} />;
+}
+
+// ─── FX-5: crash-recovery boundary (desktop commit 761d7de, RN-adapted) ──────
+
+interface CrashBoundaryState {
+  error: Error | null;
+  /** Bumped by "Reload app" — remounts the whole product tree (state-driven
+   * reload; no expo-updates dependency by design). */
+  reloadCount: number;
+  reportSaved: boolean;
+  copying: boolean;
+}
+
+/**
+ * Root ErrorBoundary for the licensed product tree. Render errors are
+ * persisted on-device (lib/crash-log.ts — the repo root carries REAL phone
+ * crash logs, this failure class is live for the owner), then a recovery
+ * screen offers: Reload (remount) and Copy crash details (expo-clipboard).
+ *
+ * Deliberately OUTSIDE the crash risk it guards, and deliberately NOT around
+ * the license screen — brick/activation mode must survive a product crash.
+ */
+class LicenseCrashBoundary extends Component<{ children: ReactNode }, CrashBoundaryState> {
+  state: CrashBoundaryState = { error: null, reloadCount: 0, reportSaved: false, copying: false };
+
+  static getDerivedStateFromError(error: Error): Partial<CrashBoundaryState> {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    void (async () => {
+      const saved = await persistCrash({
+        source: 'react-error-boundary',
+        message: error?.message || String(error),
+        stack: error?.stack ?? null,
+        componentStack: info?.componentStack ?? null,
+        os: `${Platform.OS} ${String(Platform.Version ?? '')}`.trim(),
+        appVersion: getAppVersion(),
+      });
+      this.setState({ reportSaved: saved !== null });
+    })();
+  }
+
+  private handleReload = () => {
+    // State-driven remount: clearing the error re-renders children; the
+    // reloadCount key change forces React to unmount + remount the whole
+    // product tree (fresh SessionProvider boot, fresh screen state).
+    this.setState((s) => ({ error: null, reloadCount: s.reloadCount + 1, reportSaved: false }));
+  };
+
+  private handleCopy = () => {
+    this.setState({ copying: true });
+    void (async () => {
+      try {
+        await Clipboard.setStringAsync(formatRecentCrashesForCopy(3));
+      } catch {
+        // clipboard unavailable — non-fatal
+      } finally {
+        this.setState({ copying: false });
+      }
+    })();
+  };
+
+  render() {
+    if (this.state.error) {
+      const e = this.state.error;
+      return (
+        <View style={{ flex: 1, backgroundColor: '#060607', padding: 24, justifyContent: 'center' }}>
+          <StatusBar barStyle="light-content" backgroundColor="#060607" />
+          <View style={{ maxWidth: 460, width: '100%', alignSelf: 'center' }}>
+            <Text style={{ color: '#fca5a5', fontSize: 12, fontWeight: '700', letterSpacing: 1, marginBottom: 8 }}>
+              SOMETHING WENT WRONG
+            </Text>
+            <Text style={{ color: '#e4e4e7', fontSize: 20, fontWeight: '700', marginBottom: 10 }}>
+              Zai hit an unexpected error
+            </Text>
+            <Text style={{ color: '#8b8b93', fontSize: 13, lineHeight: 19, marginBottom: 6 }} numberOfLines={4}>
+              {e?.message || String(e)}
+            </Text>
+            <Text style={{ color: '#4c4c53', fontSize: 11, lineHeight: 16, marginBottom: 18 }}>
+              {this.state.reportSaved
+                ? 'A crash report was saved on this device.'
+                : 'The crash could not be written to disk, but you can still copy the details below.'}
+            </Text>
+            <Pressable
+              onPress={this.handleReload}
+              style={({ pressed }) => ({
+                backgroundColor: pressed ? '#2a5ae0' : '#2e63f6',
+                borderRadius: 9,
+                paddingVertical: 13,
+                alignItems: 'center',
+              })}
+            >
+              <Text style={{ color: '#ffffff', fontSize: 14, fontWeight: '600' }}>Reload app</Text>
+            </Pressable>
+            <Pressable
+              onPress={this.handleCopy}
+              disabled={this.state.copying}
+              style={({ pressed }) => ({
+                marginTop: 10,
+                borderWidth: 1,
+                borderColor: '#27272a',
+                borderRadius: 9,
+                paddingVertical: 13,
+                alignItems: 'center',
+                flexDirection: 'row',
+                justifyContent: 'center',
+                opacity: pressed ? 0.85 : 1,
+              })}
+            >
+              {this.state.copying ? (
+                <ActivityIndicator size="small" color="#a1a1aa" />
+              ) : null}
+              <Text style={{ color: '#a1a1aa', fontSize: 14, fontWeight: '500', marginLeft: this.state.copying ? 8 : 0 }}>
+                {this.state.copying ? 'Copying…' : 'Copy crash details'}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      );
+    }
+    return <Fragment key={this.state.reloadCount}>{this.props.children}</Fragment>;
+  }
 }
 
 function RootShell() {
@@ -87,6 +262,14 @@ function RootShell() {
       SplashScreen.hideAsync().catch(() => {});
     }
   }, [fontsLoaded, fontError]);
+
+  // FX-5: dev-bypass note — when licensing is not enforced the splash is
+  // hidden by this shell; when the gate locks, LicenseScreen hides it itself.
+  useEffect(() => {
+    if (!isLicenseEnforced()) {
+      SplashScreen.hideAsync().catch(() => {});
+    }
+  }, []);
 
   // If fonts still loading and no error, show nothing (splash still visible)
   if (!fontsLoaded && !fontError) {
@@ -126,6 +309,10 @@ function RootShell() {
               <Stack.Screen name="index" />
               <Stack.Screen name="(auth)" />
               <Stack.Screen name="(chat)" />
+              {/* FX-5 — /license manage route (Settings → manage/rebind entry).
+                  Reachable only while licensed: the gate keeps the router
+                  stack cold until activation succeeds. */}
+              <Stack.Screen name="license" />
             </Stack>
           </View>
         </ThemeProvider>
