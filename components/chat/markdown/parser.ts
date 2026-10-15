@@ -91,24 +91,27 @@ export type TableAlign = 'left' | 'center' | 'right';
 // skips the deep span walk for stable-prefix blocks. SEPARATE from `raw`
 // (raw presence is the inline-math routing signal and stays math-only).
 
-const FENCE_RE = /^\s{0,3}```\s*([A-Za-z0-9_+#.\-]*)\s*$/;
-const FENCE_CLOSE_RE = /^\s{0,3}```\s*$/;
+// [WAVE67-CPU] Exported for the frozen-prefix incremental parser
+// (incremental.ts) — its line scanner must mirror parseBlocks' fence/list/
+// blank semantics byte-for-byte. Single source of truth.
+export const FENCE_RE = /^\s{0,3}```\s*([A-Za-z0-9_+#.\-]*)\s*$/;
+export const FENCE_CLOSE_RE = /^\s{0,3}```\s*$/;
 const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const HR_RE = /^\s{0,3}([-*_])\s*(?:\1\s*){2,}$/;
 const QUOTE_RE = /^\s{0,3}>\s?(.*)$/;
-const LIST_RE = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
+export const LIST_RE = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const TASK_RE = /^\[([ xX])\]\s+(.*)$/;
 const TABLE_SEP_RE = /^\s{0,3}\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
 const IMAGE_ONLY_RE = /^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)$/;
-const BLANK_RE = /^\s*$/;
+export const BLANK_RE = /^\s*$/;
 // Display math openers (checked BEFORE paragraph parsing; the paragraph
 // accumulator also breaks on them). `\[` only opens display math when it
 // sits alone on its line (or the whole `\[...\]` is one line) so escaped
 // brackets inside ordinary text ("see \[1\]") never hijack a paragraph.
 const MATH_DOLLAR_OPEN_RE = /^\s{0,3}\$\$/;
 const MATH_DOLLAR_SINGLE_RE = /^\s{0,3}\$\$(.+)\$\$\s*$/;
-const MATH_BRACKET_OPEN_RE = /^\s{0,3}\\\[\s*$/;
-const MATH_BRACKET_SINGLE_RE = /^\s{0,3}\\\[(?!\]).*\\\]\s*$/;
+export const MATH_BRACKET_OPEN_RE = /^\s{0,3}\\\[\s*$/;
+export const MATH_BRACKET_SINGLE_RE = /^\s{0,3}\\\[(?!\]).*\\\]\s*$/;
 
 /**
  * True when the span tree contains inline math (used to decide whether a

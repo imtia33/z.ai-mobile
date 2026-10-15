@@ -8,8 +8,7 @@
  * JSON.stringify blocks are replaced by a structured renderer:
  *
  *   header   HeroModal header (tool icon chip + label) plus a status row:
- *            Running/Done/Error pill and the execution duration from the
- *            result metadata (ToolResultItem.duration — assumed ms).
+ *            Running/Done/Error pill.
  *   Inputs   key-value rows over parsed_arguments — humanized keys
  *            (camelCase/snake_case → Title Case), file paths / urls in
  *            monospace with a copy affordance, long strings clamped with
@@ -19,8 +18,10 @@
  *            (index chips, capped at 20 + "+N more"); plain string →
  *            wrapped paragraph (mono when it looks like code or a path);
  *            error tone when isError.
- *   Raw JSON collapsed disclosure at the bottom — the old pretty JSON
- *            blocks for power users (nothing is lost).
+ *
+ * [WAVE66-UI] the collapsed "Raw JSON" disclosure and the wire call-id /
+ * duration context lines are REMOVED (internal-mechanics sweep) — the
+ * structured renderer above is the whole surface now.
  *
  * Shell stays HeroModal (HeroUI v3 Modal slot values).
  */
@@ -46,16 +47,10 @@ export interface ToolDetail {
   args?: unknown;
   result?: unknown;
   isError?: boolean;
-  /** Extra context line under the heading (e.g. tool_call_id). */
+  /** [WAVE66-UI] wire context (tool_call_id) — accepted so call sites can
+   *  pass it, but never rendered to users. */
   meta?: string;
-  /** Round 39: execution duration from the result metadata (ms). */
-  duration?: number;
 }
-
-// Shiki dark-plus leaf (lib/highlight.ts loads dark-plus only): the raw-JSON
-// <pre> keeps the dark-plus token color in both schemes until light-plus is
-// added there.
-const codeFg = '#d4d4d4';
 
 type PillState = 'running' | 'done' | 'error';
 
@@ -128,13 +123,6 @@ function looksLikeCode(v: string): boolean {
   return (
     /(?:^|\n)\s*(?:function |const |let |var |class |def |import |export |async |SELECT )|=>|<\/[a-zA-Z]|;\s*$/m.test(v)
   );
-}
-
-/** Wire duration is milliseconds (ToolResultItem metadata duration). */
-function formatDuration(ms: number): string {
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  const s = ms / 1000;
-  return `${s < 10 ? s.toFixed(1) : Math.round(s)} s`;
 }
 
 // ─── Small building blocks ───────────────────────────────────────────────
@@ -467,64 +455,6 @@ function DetailCard({
   );
 }
 
-function JsonBlock({ text, tone, p }: { text: string; tone: 'default' | 'error'; p: ColorPalette }) {
-  return (
-    <View
-      style={[styles.jsonBlock, tone === 'error' && { backgroundColor: p.elements.itemBackgroundDanger }]}
-    >
-      <Text style={[styles.jsonText, { color: tone === 'error' ? p.elements.iconError : codeFg }]} selectable>
-        {text}
-      </Text>
-    </View>
-  );
-}
-
-/** Round 39: collapsed-by-default raw JSON disclosure — the old pretty
- *  blocks live one tap away so power users lose nothing. */
-function RawJsonDisclosure({
-  argsJson,
-  resultJson,
-  hasResult,
-  isError,
-  p,
-}: {
-  argsJson: string;
-  resultJson: string;
-  hasResult: boolean;
-  isError: boolean;
-  p: ColorPalette;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <View style={styles.rawWrap}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={open ? 'Hide raw JSON' : 'Show raw JSON'}
-        onPress={() => setOpen((v) => !v)}
-        style={styles.rawToggle}
-        hitSlop={{ top: 6, bottom: 6 }}
-      >
-        <Text style={[styles.rawLabel, { color: p.elements.textTertiary }]}>Raw JSON</Text>
-        <View style={{ transform: [{ rotate: open ? '180deg' : '0deg' }] }}>
-          <ChevronDownIcon size={12} color={p.elements.textTertiary} />
-        </View>
-      </Pressable>
-      {open && (
-        <View style={styles.rawBody}>
-          <Text style={[styles.rawSection, { color: p.elements.textTertiary }]}>Arguments</Text>
-          <JsonBlock text={argsJson} tone="default" p={p} />
-          {hasResult && (
-            <>
-              <Text style={[styles.rawSection, { color: p.elements.textTertiary }]}>Result</Text>
-              <JsonBlock text={resultJson} tone={isError ? 'error' : 'default'} p={p} />
-            </>
-          )}
-        </View>
-      )}
-    </View>
-  );
-}
-
 // ─── Bottom sheet ────────────────────────────────────────────────────────
 
 function ToolDetailModalImpl({ detail, onClose }: { detail: ToolDetail | null; onClose: () => void }) {
@@ -537,8 +467,6 @@ function ToolDetailModalImpl({ detail, onClose }: { detail: ToolDetail | null; o
     else sheetRef.current?.dismiss();
   }, [detail]);
 
-  const argsJson = useMemo(() => pretty(detail?.args), [detail?.args]);
-  const resultJson = useMemo(() => pretty(detail?.result), [detail?.result]);
   const state: PillState = detail?.isError ? 'error' : detail?.result === undefined ? 'running' : 'done';
   const tone = detail ? getToolMeta(detail.name).tone : 'neutral';
 
@@ -573,14 +501,9 @@ function ToolDetailModalImpl({ detail, onClose }: { detail: ToolDetail | null; o
           showsVerticalScrollIndicator
         >
           <View style={styles.gap}>
-            {!!detail?.meta && <Text style={[styles.meta, { color: p.muted }]}>{detail.meta}</Text>}
-
-            {/* status row — Running / Done / Error pill + duration (ms metadata) */}
+            {/* status row — Running / Done / Error pill */}
             <View style={styles.statusRow}>
               <StatusPill state={state} p={p} />
-              {typeof detail?.duration === 'number' && Number.isFinite(detail.duration) && (
-                <Text style={[styles.duration, { color: p.elements.textTertiary }]}>{formatDuration(detail.duration)}</Text>
-              )}
             </View>
 
             {argsInfo && (
@@ -604,14 +527,6 @@ function ToolDetailModalImpl({ detail, onClose }: { detail: ToolDetail | null; o
             ) : (
               <Text style={[styles.pendingText, { color: p.muted }]}>Still running…</Text>
             )}
-
-            <RawJsonDisclosure
-              argsJson={argsJson}
-              resultJson={resultJson}
-              hasResult={detail?.result !== undefined}
-              isError={detail?.isError === true}
-              p={p}
-            />
           </View>
         </ScrollView>
       </BottomSheetView>
@@ -682,11 +597,6 @@ const styles = StyleSheet.create({
   gap: {
     gap: 6,
   },
-  meta: {
-    fontSize: 12,
-    lineHeight: 16,
-    marginBottom: 4,
-  },
   sectionLabel: {
     fontSize: 11,
     fontWeight: '600',
@@ -713,11 +623,6 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     letterSpacing: 0.2,
-  },
-  duration: {
-    fontSize: 11,
-    fontWeight: '500',
-    fontVariant: ['tabular-nums'],
   },
   // ── cards ──
   card: {
@@ -812,44 +717,6 @@ const styles = StyleSheet.create({
   emptyText: {
     fontSize: 12,
     paddingVertical: 4,
-  },
-  // ── raw JSON disclosure ──
-  rawWrap: {
-    marginTop: 12,
-    gap: 6,
-  },
-  rawToggle: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    alignSelf: 'flex-start',
-    minHeight: 24,
-  },
-  rawLabel: {
-    fontSize: 11,
-    fontWeight: '600',
-    letterSpacing: 0.6,
-    textTransform: 'uppercase',
-  },
-  rawBody: {
-    gap: 6,
-  },
-  rawSection: {
-    fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 0.5,
-    textTransform: 'uppercase',
-    marginTop: 4,
-  },
-  jsonBlock: {
-    backgroundColor: '#1e1e1e', // Shiki dark-plus <pre> surface
-    borderRadius: 8,
-    padding: 12,
-  },
-  jsonText: {
-    fontFamily: 'Menlo',
-    fontSize: 12,
-    lineHeight: 18,
   },
   pendingText: {
     fontSize: 13,

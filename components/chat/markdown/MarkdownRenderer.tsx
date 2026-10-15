@@ -28,7 +28,7 @@
  * completed rows never re-render. Block keys are parse indexes (stable for
  * append-only stream growth), so code blocks keep their highlight state.
  */
-import React, { memo, useMemo } from 'react';
+import React, { memo, useMemo, useRef } from 'react';
 import {
   Image,
   Linking,
@@ -48,6 +48,7 @@ import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/toke
 import { CodeBlock } from './CodeBlock';
 import { MarkdownTable } from './MarkdownTable';
 import { RichContentWebView } from './RichContentWebView';
+import { parseStreamingIncremental, type IncrementalParseState } from './incremental';
 import { closeDisplayMath, parseBlocks, type Block, type Span, type ListItem, type TableAlign } from './parser';
 
 // ─── Parse memoization (module-level, bounded) ───────────────────────────
@@ -704,21 +705,30 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
   const isDark = scheme === 'dark';
   const s = useMemo(() => makeStyles(c, variant), [c, variant]);
 
-  // Streaming repair — remend completes unclosed bold/italic/inline-code/
-  // links with full code-fence context awareness (it will NOT "close" a
-  // fence that is genuinely open, so partial code blocks pass through to the
-  // CodeBlock fallback untouched). Static renders skip repair entirely.
-  // 29-b: after remend, balance display math — an odd '$$' count (outside
-  // code fences) means a display block is still open; appending the closer
-  // lets partial math render live instead of swallowing the rest of the
-  // stream into an unclosed math-display block.
-  // remend + parse run ONCE per content string (cache includes streaming —
-  // see the memoization note above); the rendered blocks then flow through
-  // the per-block memo below so unchanged blocks never re-render.
-  const { repaired, blocks } = useMemo(
-    () => parsePipelineCached(content, streaming),
-    [content, streaming],
-  );
+  // ─── [WAVE67-CPU] Frozen-prefix incremental streaming parse ────────────
+  // While streaming, the content grows append-only: everything before the
+  // last safe blank-line boundary is FROZEN (parsed once, Block identity
+  // kept), and each flush repairs + parses ONLY the tail block — per-flush
+  // cost O(new tokens) instead of O(whole message). The equivalence proof
+  // against the full-string pipeline (remend identity/escape-only guard +
+  // scanner state + list-absorption guard + KATEX_SEED) is documented in
+  // ./incremental.ts and verified by the adversarial equivalence suite run
+  // on the Windows port (same state machine, ported 1:1).
+  // Static content and the stream-settle render keep the exact legacy path
+  // (full pipeline + cache) — the settle pass guarantees the final render
+  // is bit-identical to a cold parse. Mutating the ref inside useMemo is
+  // safe: the advance is a pure deterministic function of (state, content)
+  // and a same-content re-run returns the cached result.
+  const incRef = useRef<IncrementalParseState | null>(null);
+  const blocks = useMemo<Block[]>(() => {
+    if (!streaming || !content) {
+      incRef.current = null;
+      return parsePipelineCached(content, streaming).blocks;
+    }
+    const r = parseStreamingIncremental(incRef.current, content);
+    incRef.current = r.state;
+    return r.blocks;
+  }, [content, streaming]);
 
   const ctx: InlineCtx = useMemo(
     () => ({

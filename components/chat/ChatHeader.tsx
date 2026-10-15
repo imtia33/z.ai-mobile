@@ -20,6 +20,14 @@
  *      was previously reachable only from the drawer's "Start new chat"
  *      row; it now lives one tap away in the header, mirroring Windows.
  *
+ * [ROUND 12 — HEADER POLISH, user directives]:
+ *   - PILL VISIBILITY — the whole right pill hides until the chat actually
+ *     starts (`pillVisible`: first message sent or an existing chat loaded);
+ *     the left menu chip stays always visible.
+ *   - PILL SURFACE — brighter grey than the drawer-track chip tone.
+ *   - NEW-CHAT GLYPH — owner-provided pencil-square SVG (was a plus).
+ *   - SCALE — cube 16→19; pill radius 12→15; button radius 9→11.
+ *
  * Prior directives preserved: compact height (36px controls + 8px vertical
  * padding), workspace button gated on `showWorkspace` (agent mode with an
  * answered chat), cube glyph for workspace, user bar lives in the drawer
@@ -27,7 +35,7 @@
  */
 import React from 'react';
 import { View, useColorScheme } from 'react-native';
-import Svg, { Rect } from 'react-native-svg';
+import Svg, { Path, Rect } from 'react-native-svg';
 import { LinearGradient } from 'expo-linear-gradient';
 import { PressableFeedback } from 'heroui-native';
 import { pressScaleIcon } from '@/lib/motion';
@@ -45,6 +53,10 @@ interface Props {
   /** The workspace (cube) button renders ONLY when true. */
   showWorkspace: boolean;
   workspaceActive?: boolean;
+  /** Round 12 — the ENTIRE right pill (new chat + workspace) renders only
+   *  when the chat has started (first message exists or an existing chat is
+   *  loaded). The left menu chip is always visible. */
+  pillVisible: boolean;
 }
 
 export function ChatHeader({
@@ -53,12 +65,18 @@ export function ChatHeader({
   onWorkspacePress,
   showWorkspace,
   workspaceActive,
+  pillVisible,
 }: Props) {
   const scheme = resolveScheme(useColorScheme());
   const c = theme(scheme);
   const textColor = c.foreground;
-  // Chip/pill surface — the drawer-track tone (the mobile "sidebar" color).
+  // Chip surface — the drawer-track tone (the mobile "sidebar" color);
+  // used by the LEFT menu chip only.
   const chipColor = c.surfaceSecondary;
+  // Right-pill surface — one step BRIGHTER than the drawer-track tone
+  // (round 12 directive: the pill buttons should read as raised off the
+  // header veil).
+  const pillColor = scheme === 'dark' ? '#2b2b2f' : '#efeff2';
 
   return (
     <View
@@ -114,64 +132,72 @@ export function ChatHeader({
       {/* 3. Chat name — REMOVED (round 11 directive 3). */}
 
       {/* 4. RIGHT PILL — [new chat | workspace] in ONE rounded container
-          (new chat LEFT of the workspace toggle, per the directive). */}
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 2,
-          borderRadius: 12,
-          backgroundColor: chipColor,
-          padding: 4,
-        }}
-      >
-        {/* New chat — icon-only plus glyph (two rounded rects, the same
-            SVG idiom as the menu burger). */}
-        <PressableFeedback
-          onPress={onNewChatPress}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          animation={pressScaleIcon}
+          (new chat LEFT of the workspace toggle, per the directive). Round 12:
+          the whole pill renders only while `pillVisible` — on a brand-new
+          chat there is nothing to restart or switch workspaces on, so the
+          header shows the menu chip alone. */}
+      {pillVisible && (
+        <View
           style={{
-            width: 32,
-            height: 32,
-            borderRadius: 9,
+            flexDirection: 'row',
             alignItems: 'center',
-            justifyContent: 'center',
+            gap: 2,
+            borderRadius: 15,
+            backgroundColor: pillColor,
+            padding: 4,
           }}
-          accessibilityRole="button"
-          accessibilityLabel="Start new chat"
         >
-          <Svg width={16} height={16} viewBox="0 0 16 16" fill="none">
-            <Rect x={7} y={2} width={2} height={12} rx={1} fill={textColor} />
-            <Rect x={2} y={7} width={12} height={2} rx={1} fill={textColor} />
-          </Svg>
-        </PressableFeedback>
-
-        {/* Workspace toggle — cube glyph, chatAccent when active (same
-            ternary as before the restyle). */}
-        {showWorkspace && (
+          {/* New chat — owner-provided pencil-square glyph (16×16 bootstrap
+              path drawn at 20×20 so it reads at pill scale). */}
           <PressableFeedback
-            onPress={onWorkspacePress}
+            onPress={onNewChatPress}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             animation={pressScaleIcon}
             style={{
               width: 32,
               height: 32,
-              borderRadius: 9,
-              backgroundColor: workspaceActive ? c.chatAccent : 'transparent',
+              borderRadius: 11,
               alignItems: 'center',
               justifyContent: 'center',
             }}
             accessibilityRole="button"
-            accessibilityLabel="Workspace"
+            accessibilityLabel="Start new chat"
           >
-            <CubeIcon
-              size={16}
-              color={workspaceActive ? primitives.white : textColor}
-            />
+            <Svg width={20} height={20} viewBox="0 0 16 16" fill="none">
+              <Path d="M0 0h16v16H0z" fill="none" />
+              <Path
+                fill={textColor}
+                d="M14.452 1.548a1.865 1.865 0 0 0-2.644 0L6.979 6.377a2.2 2.2 0 0 0-.578 1.021l-.374 1.498a.89.89 0 0 0 1.079 1.079l1.498-.374a2.2 2.2 0 0 0 1.021-.578l4.829-4.829c.73-.73.73-1.914 0-2.645zm-.707 1.937L8.916 8.314a1.2 1.2 0 0 1-.556.315l-1.32.333l.331-1.322c.053-.21.161-.403.315-.556l4.83-4.829a.866.866 0 0 1 1.23 0a.87.87 0 0 1 0 1.231zM13 7.768l1-1V11.5c0 1.378-1.121 2.5-2.5 2.5h-7A2.503 2.503 0 0 1 2 11.5v-7C2 3.122 3.121 2 4.5 2h4.736l-1 1H4.5C3.673 3 3 3.673 3 4.5v7c0 .827.673 1.5 1.5 1.5h7c.827 0 1.5-.673 1.5-1.5z"
+              />
+            </Svg>
           </PressableFeedback>
-        )}
-      </View>
+
+          {/* Workspace toggle — cube glyph, chatAccent when active (same
+              ternary as before the restyle). */}
+          {showWorkspace && (
+            <PressableFeedback
+              onPress={onWorkspacePress}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              animation={pressScaleIcon}
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 11,
+                backgroundColor: workspaceActive ? c.chatAccent : 'transparent',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Workspace"
+            >
+              <CubeIcon
+                size={19}
+                color={workspaceActive ? primitives.white : textColor}
+              />
+            </PressableFeedback>
+          )}
+        </View>
+      )}
     </View>
   );
 }

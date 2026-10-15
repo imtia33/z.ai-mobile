@@ -20,7 +20,7 @@ import * as Clipboard from 'expo-clipboard';
 
 import { SessionProvider } from '@/lib/session';
 import { ThemeProvider as AppThemeProvider, useAppTheme } from '@/lib/theme';
-import { ToastHost } from '@/lib/toast';
+import { ToastHost, sanitizeDisplayedErrorText } from '@/lib/toast';
 import { WorkspaceLimitHost } from '@/components/workbench/limit-modal';
 import { theme } from '@/constants/tokens';
 // FX-5 — device licensing (port of desktop electron/license.cjs):
@@ -126,6 +126,24 @@ interface CrashBoundaryState {
   copying: boolean;
 }
 
+/** On-screen crash message cap — the full report (message + stack) stays in
+ *  what "Copy crash details" exports (lib/crash-log). */
+const CRASH_MESSAGE_MAX_CHARS = 160;
+
+/** [WAVE66-UI] On-screen crash copy is SANITIZED + CLIPPED: first line of
+ *  the message only, URLs/paths folded to placeholders (lib/toast
+ *  sanitizer), capped at ~160 chars — no stacks, no raw endpoints. The
+ *  copy button still exports the full unsanitized crash details. */
+function crashScreenMessage(error: Error | null): string {
+  const raw = (error?.message || String(error ?? '')).trim();
+  const firstLine = (raw.split('\n')[0] ?? '').trim();
+  const sanitized = sanitizeDisplayedErrorText(firstLine);
+  if (!sanitized) return 'An unexpected error occurred.';
+  return sanitized.length > CRASH_MESSAGE_MAX_CHARS
+    ? `${sanitized.slice(0, CRASH_MESSAGE_MAX_CHARS - 1)}…`
+    : sanitized;
+}
+
 /**
  * Root ErrorBoundary for the licensed product tree. Render errors are
  * persisted on-device (lib/crash-log.ts — the repo root carries REAL phone
@@ -190,7 +208,7 @@ class LicenseCrashBoundary extends Component<{ children: ReactNode }, CrashBound
               Zynx hit an unexpected error
             </Text>
             <Text style={{ color: '#8b8b93', fontSize: 13, lineHeight: 19, marginBottom: 6 }} numberOfLines={4}>
-              {e?.message || String(e)}
+              {crashScreenMessage(e)}
             </Text>
             <Text style={{ color: '#4c4c53', fontSize: 11, lineHeight: 16, marginBottom: 18 }}>
               {this.state.reportSaved

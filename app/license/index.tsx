@@ -9,8 +9,8 @@
  *     analog of desktop main.cjs:1046-1053 "product UI + all services stay
  *     cold until activation succeeds"). Mirrors the window's two views:
  *     activation form (key + optional rebind code) and brick view (per-reason
- *     copy table), plus the status pill, spinner buttons, 6h/24h footer copy,
- *     the license-server host line, and Quit → BackHandler exit.
+ *     copy table), plus the status pill, spinner buttons, periodic-verify
+ *     footer copy, and Quit → BackHandler exit.
  *
  *   · MANAGE MODE — pushed as the /license route from Settings while the app
  *     IS licensed: current status (key tail, valid-until, server) + "Check
@@ -21,6 +21,10 @@
  *
  * Port fidelity notes (license-window.js):
  *   · BRICK_COPY table (lines 32-40) — copy adapted PC→phone, semantics kept.
+ *     [WAVE66-UI] the clock-rollback / offline-window / lease-validity
+ *     entries are NEUTRALIZED (internal-mechanics sweep): the states and
+ *     their button visibility stay functional, but the copy no longer
+ *     explains the tamper-detection or lease-window mechanics.
  *   · Per-reason button visibility (lines 60-61): "Check again" hidden for
  *     REVOKED / DEVICE_REPLACED; "Enter a different license key" shown for
  *     DEVICE_REPLACED / OFFLINE_EXPIRED / LAPSED.
@@ -96,15 +100,15 @@ const BRICK_COPY: Record<string, [string, string]> = {
   ],
   OFFLINE_EXPIRED: [
     'COULD NOT VERIFY',
-    'This phone has not been able to verify the license for more than 24 hours. Reconnect to the internet and tap Check again.',
+    "This device can't start. Reconnect to the internet and tap Check again.",
   ],
   CLOCK_ROLLBACK: [
-    'CLOCK PROBLEM',
-    'The clock on this phone appears to have been changed. Fix the date & time, connect to the internet, then tap Check again.',
+    'COULD NOT VERIFY',
+    "This device can't start. Reconnect to the internet and tap Check again, or contact support.",
   ],
   INVALID_LEASE: [
-    'ACTIVATION DATA INVALID',
-    'The stored activation is not valid. Re-enter your license key to re-activate this device.',
+    'ACTIVATION PROBLEM',
+    "This device can't start with the current activation. Re-enter your license key, or contact support.",
   ],
   NOT_ACTIVATED: ['ACTIVATION REQUIRED', 'Enter your license key to activate Zynx on this phone.'],
 };
@@ -540,10 +544,10 @@ export function LicenseScreen({ controller }: { controller?: LicenseGateControll
 
             {msg ? <Msg kind={msg.kind} text={msg.text} /> : null}
 
-            {/* Footer (license-window.html .footer) */}
+            {/* Footer (license-window.html .footer) — [WAVE66-UI] neutral
+                periodic-verify copy; no 6h/24h window mechanics. */}
             <Text style={{ color: C.footer, fontSize: 11, lineHeight: 18, marginTop: 26 }}>
-              The app verifies the license with the server periodically (about every 6 hours). If the server cannot
-              be reached for 24 hours, the app locks until the next successful check.
+              Your license is verified periodically to stay active.
             </Text>
           </View>
         </ScrollView>

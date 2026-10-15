@@ -11,30 +11,27 @@
  *   └────────────────────────────────────────────────┘
  *   - group: my-2 border borderColor rounded-md overflow-hidden (Group.tsx:16)
  *   - row: p-2, bg depth-2, text-sm; summary in mono textSecondary truncated
- *     (Item.tsx:216-241); tap toggles a mono details drawer
- *     (Item.tsx:243-277, p-3 text-xs font-mono bg depth-3) — here the drawer
- *     shows the raw status JSON (payload is opaque per R2 §5.1), truncated
- *     with the same 400/1200-char guard spirit as Item.tsx renderResult().
+ *     (Item.tsx:216-241). [WAVE66-UI] the tap-to-open raw status JSON drawer
+ *     is REMOVED (internal-mechanics sweep) — server status payloads stay
+ *     opaque to users; the rows are static status lines.
  *   - streaming: the LAST row shimmers ("Running...") per the build order —
  *     W3-SHIM: the exact TextShimmer sweep (desktop StatusChips.tsx:218);
  *     completed rows show Done/Failed with --icon-success / --icon-error
  *     (Item.tsx:231-240).
- *   - 44px tap targets: rows are minHeight 40 + hitSlop.
+ *   - 44px-comfortable rows: minHeight 40.
  */
-import React, { memo, useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, useColorScheme } from 'react-native';
+import React, { memo } from 'react';
+import { StyleSheet, Text, View, useColorScheme } from 'react-native';
 import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import type { MessageStatusHistory } from '@/lib/types';
-import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/tokens';
+import { theme, resolveScheme, type ColorPalette } from '@/constants/tokens';
 import { TextShimmer } from '../TextShimmer';
 
 export interface StatusHistoryGroupProps {
   statuses: MessageStatusHistory[];
   isStreaming?: boolean;
 }
-
-const DETAILS_MAX_CHARS = 1200; // ToolInvocationItem.tsx:170 result truncation
 
 /** ToolInvocationItem TOOL_FRIENDLY_NAMES spirit → z.ai action vocabulary. */
 function prettifyAction(action: string): string {
@@ -92,16 +89,6 @@ const styles = StyleSheet.create({
   rowStatus: {
     fontSize: 12,
   },
-  details: {
-    // Item.tsx details drawer: p-3 text-xs font-mono bg depth-3
-    padding: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
-  detailsText: {
-    fontFamily: fonts.mono,
-    fontSize: 11,
-    lineHeight: 16,
-  },
   divider: {
     height: StyleSheet.hairlineWidth,
   },
@@ -124,26 +111,13 @@ function StatusRow({
   c: ColorPalette;
   styles: ChipStyles;
 }) {
-  const [showDetails, setShowDetails] = useState(false);
   const label = friendlyLabel(entry);
-  const details = useMemo(() => {
-    try {
-      const json = JSON.stringify(entry, null, 2);
-      return json.length > DETAILS_MAX_CHARS ? json.slice(0, DETAILS_MAX_CHARS) + '…' : json;
-    } catch {
-      return String(entry.action ?? '');
-    }
-  }, [entry]);
 
   return (
     <View>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={showDetails ? `Hide details for ${label}` : `Show details for ${label}`}
-        onPress={() => setShowDetails(!showDetails)}
-        style={({ pressed }) => [styles.row, pressed && { backgroundColor: c.elements.bgDepth3 }]}
-        hitSlop={{ top: 2, bottom: 2 }}
-      >
+      {/* [WAVE66-UI] static row — the tap-to-open raw status JSON drawer is
+          removed; the server payload stays opaque to users. */}
+      <View style={styles.row}>
         <MaterialCommunityIcons
           name={iconForAction(typeof entry.action === 'string' ? entry.action : '')}
           size={16}
@@ -162,15 +136,7 @@ function StatusRow({
             {failed ? 'Failed' : 'Done'}
           </Text>
         )}
-      </Pressable>
-
-      {showDetails && (
-        <View style={[styles.details, { backgroundColor: c.elements.bgDepth3, borderTopColor: c.border }]}>
-          <Text style={[styles.detailsText, { color: c.elements.textSecondary }]} selectable>
-            {details}
-          </Text>
-        </View>
-      )}
+      </View>
       {showDivider && <View style={[styles.divider, { backgroundColor: c.border }]} />}
     </View>
   );

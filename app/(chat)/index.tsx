@@ -5570,6 +5570,9 @@ export default function ChatScreen() {
             params: chatId ? { chatId } : {},
           })
         }
+        // Round 12: the header pill (new chat + workspace) shows only once
+        // the chat has started — first message exists or a chat is loaded.
+        pillVisible={messages.length > 0 || !!chatId}
       />
 
       {/* Message list — inverted FlatList (Round 43). The old HeroUI

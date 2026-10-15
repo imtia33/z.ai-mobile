@@ -284,6 +284,24 @@ export function hideToastById(id: string): void {
 /** Longest error description kept before truncation (with ellipsis). */
 const ERROR_DESCRIPTION_MAX_LENGTH = 140;
 
+/**
+ * [WAVE66-UI] DISPLAYED-text scrubber — raw error messages can carry
+ * endpoints and filesystem locations (network-stack text, ENOENT paths).
+ * Displayed copy folds URLs to "[link]" and paths to "[path]"; the
+ * underlying error object is never touched (callers keep logging the
+ * original), and nothing else about the toast changes.
+ */
+export function sanitizeDisplayedErrorText(message: string): string {
+  return message
+    // http(s) URLs (query strings included) → [link]
+    .replace(/https?:\/\/[^\s<>"')\]]+/gi, '[link]')
+    // Windows drive paths (C:\Users\…) → [path]
+    .replace(/\b[A-Za-z]:\\[^\s"']*/g, '[path]')
+    // Unix-style paths (/, ./, ../, ~/ …) → [path] — only when the slash run
+    // STARTS a token, so plain text like "24/7" or "n/a" stays intact.
+    .replace(/(^|[\s(['"])(?:~|\.{1,2})?\/[^\s'"]*/g, '$1[path]');
+}
+
 function extractErrorMessage(error: unknown): string | undefined {
   let raw: string;
   if (error instanceof Error) {
@@ -305,7 +323,7 @@ function extractErrorMessage(error: unknown): string | undefined {
     raw = String(error);
   }
 
-  const message = raw.trim();
+  const message = sanitizeDisplayedErrorText(raw.trim());
   if (!message) return undefined;
   if (message.length > ERROR_DESCRIPTION_MAX_LENGTH) {
     return `${message.slice(0, ERROR_DESCRIPTION_MAX_LENGTH - 1)}…`;
@@ -319,7 +337,8 @@ function extractErrorMessage(error: unknown): string | undefined {
  *   variant: 'danger' (verified heroui variant string) → STICKY until
  *   dismissed (see applySeverityDuration),
  *   label: title ?? 'Something went wrong',
- *   description: error message truncated to 140 chars (omitted when empty).
+ *   description: error message, URLs/paths folded to "[link]"/"[path]"
+ *   and truncated to 140 chars (omitted when empty).
  * Handles Error, string, { message }, and arbitrary thrown values.
  */
 export function showErrorToast(error: unknown, title?: string): void {

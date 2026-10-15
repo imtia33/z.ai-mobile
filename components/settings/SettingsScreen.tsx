@@ -122,7 +122,7 @@ const TABS: TabDef[] = [
   { id: 'profile', label: 'Profile', description: 'Session identity and sign-out', icon: 'account-circle-outline' },
   { id: 'accounts', label: 'Accounts', description: 'Switch without re-login', icon: 'account-multiple-outline' },
   { id: 'appearance', label: 'Appearance', description: 'Theme preference', icon: 'theme-light-dark' },
-  { id: 'models', label: 'Models', description: 'Platform catalog + capability chips (R4)', icon: 'cube-outline' },
+  { id: 'models', label: 'Models', description: 'Platform catalog + capability chips', icon: 'cube-outline' },
   { id: 'workspace', label: 'Workspace', description: 'Agent workspaces and quota', icon: 'server' },
   { id: 'license', label: 'License', description: 'Device activation', icon: 'lock-outline' },
   { id: 'data', label: 'Data', description: 'Chat export', icon: 'database-outline' },
@@ -138,7 +138,7 @@ const TABS: TabDef[] = [
 
 const THEME_OPTIONS: Array<{ value: ThemePref; label: string; description: string }> = [
   { value: 'dark', label: 'Dark Mode', description: 'Default — dark-first per RULES.md' },
-  { value: 'oled-dark', label: 'OLED Dark Mode', description: 'Deeper blacks (R12 §5.2 value)' },
+  { value: 'oled-dark', label: 'OLED Dark Mode', description: 'Deeper blacks' },
   { value: 'light', label: 'Light Mode', description: 'Light theme' },
   { value: 'system', label: 'System', description: 'Follow the OS setting' },
 ];
@@ -337,9 +337,6 @@ function ProfilePane({
     );
   }
 
-  const perms = user.permissions;
-  const workspaceAccess = perms.workspace.models || perms.workspace.knowledge || perms.workspace.prompts || perms.workspace.tools;
-  const publishing = perms.sharing.public_models || perms.sharing.public_knowledge || perms.sharing.public_prompts || perms.sharing.public_tools;
   const methodLabel = authMethod === 'guest' ? 'Guest session' : 'Zynx account';
 
   return (
@@ -369,34 +366,6 @@ function ProfilePane({
           description="When the current session ends"
           last
           control={<ValueText value={user.expires_at ? formatDate(user.expires_at) : 'None (no exp)'} t={t} />}
-          t={t}
-        />
-      </SectionCard>
-
-      <SectionCard title="Entitlements" icon="shield-account-outline" t={t}>
-        <SettingsRow
-          label="Chat persistence"
-          description="Whether chats are saved to your account"
-          control={<ValueText value={perms.chat.temporary_enforced ? 'Temporary' : 'Saved server-side'} t={t} />}
-          t={t}
-        />
-        <SettingsRow
-          label="Workspace access"
-          description="Models, knowledge, prompts and tools"
-          control={<ValueText value={workspaceAccess ? 'Granted' : 'None (guest)'} t={t} />}
-          t={t}
-        />
-        <SettingsRow
-          label="Publishing"
-          description="Share chats and artifacts publicly"
-          control={<ValueText value={publishing ? 'Granted' : 'None (guest)'} t={t} />}
-          t={t}
-        />
-        <SettingsRow
-          label="Web search"
-          description="Search the web from chats"
-          last
-          control={<ValueText value={perms.features.web_search ? 'Available' : 'Off'} t={t} />}
           t={t}
         />
       </SectionCard>
@@ -556,8 +525,8 @@ function WorkspacePane({ t }: { t: Palette }) {
         />
         <SettingsRow
           label="When the limit is hit"
-          description="429 → release dashboard → auto-retry (≤30); personal hourly quota and global limits surface their own popup/toast (web vy parity)."
-          control={<ValueText value="Dashboard + retry" t={t} />}
+          description="If the service is busy, the app retries automatically."
+          control={<ValueText value="Automatic retry" t={t} />}
           t={t}
         />
       </SectionCard>
@@ -584,10 +553,14 @@ function licenseStatusLabel(s: LicenseSummary | null): { label: string; degraded
   if (s.mode === 'ACTIVATED') {
     return {
       label: s.degraded ? 'Activated (reconnect soon)' : 'Activated',
-      degradedNote: s.degraded ? s.message : undefined,
+      // [WAVE66-UI] server notes can carry lease-window internals — the
+      // friendly reconnect hint is all the user needs.
+      degradedNote: s.degraded ? 'Reconnect to the internet to keep your license active.' : undefined,
     };
   }
-  if (s.mode === 'BRICKED') return { label: `Locked — ${s.reason ?? 'license problem'}`, degradedNote: s.message };
+  // [WAVE66-UI] raw reason codes (REVOKED / OFFLINE_EXPIRED / …) and the
+  // server's window copy are not shown to users — one friendly line.
+  if (s.mode === 'BRICKED') return { label: 'This device is locked. Contact support.' };
   if (s.mode === 'NEEDS_ACTIVATION') return { label: 'Not activated', degradedNote: s.message };
   return { label: 'Unknown' };
 }
@@ -632,7 +605,9 @@ function LicensePane({ t }: { t: Palette }) {
       setNotice(
         gate.mode === 'ACTIVATED'
           ? 'License verified with the server.'
-          : (gate.message ?? 'This installation cannot be used right now.'),
+          : gate.mode === 'BRICKED'
+            ? 'This device is locked. Contact support.'
+            : (gate.message ?? 'This installation cannot be used right now.'),
       );
     } catch {
       setNotice('Could not reach the license server.');
@@ -657,7 +632,7 @@ function LicensePane({ t }: { t: Palette }) {
           <>
             <SettingsRow
               label="Status"
-              description={status.degradedNote ?? 'Startup ping + 6h heartbeat against the license server'}
+              description={status.degradedNote ?? 'Keeps your license active'}
               control={
                 <Text
                   style={{
@@ -675,13 +650,13 @@ function LicensePane({ t }: { t: Palette }) {
             />
             <SettingsRow
               label="License key"
-              description="Last 4 of the activated key (lease lk4)"
+              description="Last 4 of the activated key"
               control={<ValueText value={summary?.licenseKeyTail ? `•••• ${summary.licenseKeyTail}` : '—'} t={t} />}
               t={t}
             />
             <SettingsRow
               label="Valid until"
-              description="Signed lease expiry — the 24h no-contact window"
+              description="Renews automatically while you use the app"
               control={<ValueText value={summary?.exp ? formatLeaseEpoch(summary.exp) : '—'} t={t} />}
               t={t}
             />
@@ -751,7 +726,7 @@ function DataPane({ t }: { t: Palette }) {
       // match R3 §5.1 exactly; the blob save lands with the R6 file pipeline.
       Alert.alert(
         'Export ready',
-        `${count} archived chat${count === 1 ? '' : 's'} fetched for ${filename}.\n\nSaving the JSON file to disk lands with the R6 file pipeline (no storage package installed yet).`,
+        `${count} archived chat${count === 1 ? '' : 's'} fetched for ${filename}.\n\nExport is being improved — not available yet.`,
       );
     } catch (err) {
       Alert.alert('Export failed', err instanceof Error ? err.message : String(err));

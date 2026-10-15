@@ -447,7 +447,7 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, message
                       args,
                       result: result?.content_items ?? result?.content,
                       isError: isError === true,
-                      meta: call?.id ? String(call.id) : undefined,
+                      meta: undefined, // [WAVE66-UI] wire id not shown to users
                     })
                   }
                   style={styles.stepRow}
