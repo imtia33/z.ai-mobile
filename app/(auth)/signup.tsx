@@ -69,17 +69,17 @@ const ACCOUNT_BENEFITS: Array<{ icon: string; label: string; detail: string }> =
   {
     icon: 'content-save-outline',
     label: 'Persistent chat history',
-    detail: 'Guest chats are temporary and never saved server-side (R1 §4.1). An account keeps them.',
+    detail: 'Guest chats are temporary and are never saved. An account keeps them.',
   },
   {
     icon: 'server',
     label: 'Agent workspaces',
-    detail: 'Full-stack agent runs get server-side containers with live preview URLs (R8).',
+    detail: 'Full-stack agent projects run on our servers with live preview URLs.',
   },
   {
     icon: 'share-variant-outline',
     label: 'Publishing & shares',
-    detail: 'Guests cannot publish; accounts unlock sharing permissions (R1 §4.3).',
+    detail: 'Guests cannot publish; accounts unlock sharing.',
   },
 ];
 

@@ -101,7 +101,7 @@ const CaptchaSession = React.memo(function CaptchaSession({
       onEvent({
         type: 'log',
         level: 'watchdog',
-        text: `no captcha_ready within ${WATCHDOG_MS / 1000}s — asking parent to reload`,
+        text: 'Verification is taking longer than expected — retrying.',
       });
       // Parent counts reloads (it survives session remounts) and either
       // remounts this session or surfaces the error pill.
@@ -182,7 +182,7 @@ const CaptchaSession = React.memo(function CaptchaSession({
         return /chat\.z\.ai|alicdn|aliyuncs|aliyun\.com|aliapp|z-cdn/i.test(req.url);
       }}
       onRenderProcessGone={(e) => {
-        onEvent({ type: 'captcha_error', message: 'Page process was killed — press Retry.' });
+        onEvent({ type: 'captcha_error', message: 'Verification was interrupted — press Retry.' });
       }}
       onError={() => {}} // log-free build (user directive)
       style={{ flex: 1, backgroundColor: '#ffffff' }} // leaf: WebView page parity (chat.z.ai renders white)
@@ -238,7 +238,7 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
           return;
         case 'captcha_error':
           setPhase('error');
-          setErrorMsg(e.message || 'Unknown captcha error');
+          setErrorMsg('Verification failed — press Retry.');
           return;
         case 'cookies':
           return; // handled in the session
@@ -250,9 +250,7 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
             setPhase('loading');
           } else {
             setPhase('error');
-            setErrorMsg(
-              `Page did not reach the verification step within ${WATCHDOG_MS / 1000}s (${MAX_AUTO_RELOADS} auto-reloads exhausted)`,
-            );
+            setErrorMsg('Verification is taking too long — press Retry.');
           }
           return;
       }
@@ -367,7 +365,7 @@ export function CaptchaModal({ visible, onVerified, onDismiss }: CaptchaModalPro
                   textAlign: 'center',
                 }}
               >
-                Checking this session with z.ai — no action needed unless a puzzle appears.
+                Verifying this session — no action needed unless a puzzle appears.
               </Text>
               <ActivityIndicator color={c.chatAccent} style={{ marginTop: 4 }} />
             </View>

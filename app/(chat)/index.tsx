@@ -3320,7 +3320,7 @@ export default function ChatScreen() {
       rollbackFailedTurn(
         spec,
         'concurrency',
-        'Auto-retry stopped after 4 attempts — the model is still busy. Your message is back in the input.',
+        'The model is still busy — your message is back in the input. Please try again in a moment.',
       );
       return;
     }
@@ -3336,13 +3336,13 @@ export default function ChatScreen() {
       setIsStreaming(false);
       Alert.alert(
         'Auto-retry paused',
-        'To prevent the account from being flagged as a bot, we have paused the automatic retry method for a bit — otherwise the chat may no longer be accessible to you.\n\nYour message was put back in the input. Please wait a moment for the model to free up, then send it again manually.',
+        'Automatic retry is paused for a bit to keep your account safe — please try again shortly.\n\nYour message was put back in the input. Please wait a moment for the model to free up, then send it again manually.',
         [{ text: 'OK' }],
       );
       rollbackFailedTurn(
         spec,
         'rate',
-        'Auto-retry paused after 20 attempts to prevent the account from being flagged as a bot.',
+        'Automatic retry is paused for a bit to keep your account safe — please try again shortly.',
       );
       return;
     }
@@ -3374,8 +3374,8 @@ export default function ChatScreen() {
       description:
         `${detail ? `${detail} — ` : ''}` +
         (spec.createdChat
-          ? `starting a new chat in 10 s (attempt ${attempt}).`
-          : `resending automatically in 10 s (attempt ${attempt}).`),
+          ? 'starting a new chat shortly.'
+          : 'resending your message automatically.'),
       duration: 5000,
     });
     const timer = setTimeout(() => {
@@ -3733,13 +3733,13 @@ export default function ChatScreen() {
       setIsStreaming(false);
       Alert.alert(
         'Auto-retry paused',
-        'To prevent the account from being flagged as a bot, we have paused the automatic retry method for a bit — otherwise the chat may no longer be accessible to you.\n\nYour message was put back in the input. Please wait a moment for the model to free up, then send it again manually.',
+        'Automatic retry is paused for a bit to keep your account safe — please try again shortly.\n\nYour message was put back in the input. Please wait a moment for the model to free up, then send it again manually.',
         [{ text: 'OK' }],
       );
       rollbackFailedTurn(
         spec,
         'rate',
-        'Auto-retry paused after 20 attempts to prevent the account from being flagged as a bot.',
+        'Automatic retry is paused for a bit to keep your account safe — please try again shortly.',
       );
       return;
     }
@@ -4334,7 +4334,7 @@ export default function ChatScreen() {
             // Give up: drop any surfaced engine + the fallback timer too.
             setCaptchaFullscreen(false);
             clearCaptchaFallback();
-            showErrorToast(new Error(`${code}: ${message}`), 'Verification failed');
+            showErrorToast(new Error('Verification failed — please try again.'), 'Verification failed');
             discardFailedAssistant(spec.assistantId);
             void persistTurn({ chatId: spec.activeChatId, protocol });
             return;
@@ -4389,7 +4389,7 @@ export default function ChatScreen() {
             showToast({
               variant: 'warning',
               label: 'Retry stopped — usage limit',
-              description: 'The server asked for a long wait (about an hour). Auto-retry stopped; your message is back in the input.',
+              description: 'The service is very busy right now. Auto-retry stopped; your message is back in the input.',
               duration: 7000,
             });
           }
@@ -5560,6 +5560,7 @@ export default function ChatScreen() {
           historyDrawerRef.current?.refresh();
           historyDrawerRef.current?.present();
         }}
+        onNewChatPress={() => handleNewChat()}
         showWorkspace={isAgentMode && !!chatId && chatHasAnswered}
         onWorkspacePress={() =>
           router.push({
@@ -5631,7 +5632,29 @@ export default function ChatScreen() {
             // quiet-close re-attach windows, where isStreaming stays true);
             // StreamLoader self-gates on `visible` and is decorative
             // (pointerEvents none inside).
-            ListHeaderComponent={isStreaming ? <StreamLoader visible /> : null}
+            ListHeaderComponent={
+              isStreaming ? (
+                <StreamLoader
+                  visible
+                  /* [WAVE66-CPU] VARIANT SWAP (Windows parity): the 64-dot
+                   * wave plays only while the turn has no visible content;
+                   * once the streaming row has text/thinking/blocks the
+                   * 4-dot mini loader takes over (the wave otherwise burns
+                   * the UI thread for the whole stream). visibleMessages is
+                   * NEWEST-FIRST (inverted list), so [0] is the streaming
+                   * row. */
+                  variant={
+                    visibleMessages.length > 0 &&
+                    visibleMessages[0].role === 'assistant' &&
+                    (visibleMessages[0].content.length > 0 ||
+                      (visibleMessages[0].thinkingContent ?? '').length > 0 ||
+                      (visibleMessages[0].content_blocks?.length ?? 0) > 0)
+                      ? 'dots'
+                      : 'grid'
+                  }
+                />
+              ) : null
+            }
             // Inverted: the ListFooter renders AFTER the last (oldest) item
             // = the VISUAL TOP — exactly where the older-page shimmer
             // belongs (ListHeader would sit at the visual bottom).

@@ -175,7 +175,7 @@ const ToolCallRow = memo(function ToolCallRow({
           args,
           result: result?.content_items ?? result?.content,
           isError: result?.status === 'error',
-          meta: call?.id ? String(call.id) : undefined,
+          meta: undefined, // [WAVE66-UI] wire id not shown to users
         })
       }
     >

@@ -808,6 +808,22 @@ function blocksEq(a: Block[], b: Block[]): boolean {
 
 function blockEq(a: Block, b: Block): boolean {
   if (a.type !== b.type) return false;
+  // [WAVE66-CPU] SOURCE-SIGNATURE FAST PATH (Windows parity): parseBlocks
+  // stamps every structural block with `sig` (its exact source lines). The
+  // parse is deterministic in the source, so same type + same sig means
+  // identical spans/items/cells — the deep walk below is skipped for every
+  // stable-prefix block on each streaming flush.
+  const aSig = (a as { sig?: string }).sig;
+  if (aSig !== undefined && aSig === (b as { sig?: string }).sig) {
+    switch (a.type) {
+      case 'heading':
+        return a.level === (b as typeof a).level;
+      case 'list':
+        return a.ordered === (b as typeof a).ordered && a.start === (b as typeof a).start;
+      default:
+        return true;
+    }
+  }
   switch (a.type) {
     case 'math-display':
       return a.raw === (b as typeof a).raw;

@@ -67,6 +67,12 @@ import { resolveScheme } from '@/constants/tokens';
 
 export interface StreamLoaderProps {
   visible: boolean;
+  /** [WAVE66-CPU] "grid" = the 64-dot wave (waiting phase — nothing on
+   *  screen yet); "dots" = the 4-dot mini loader swapped in once the
+   *  streaming row renders content (Windows parity: the wave otherwise
+   *  burns the UI thread for the ENTIRE stream, stacking with the stream
+   *  render work). Default "grid" keeps every existing mount untouched. */
+  variant?: 'grid' | 'dots';
 }
 
 /* ─── VERBATIM grid data (Loader.tsx rows 1-8 + loader.module.css) ──────── */
@@ -143,12 +149,53 @@ const Dot = memo(function Dot({ size, delay, tint }: { size: number; delay: numb
 
 /* ─── Component ─────────────────────────────────────────────────────────── */
 
-function StreamLoaderImpl({ visible }: StreamLoaderProps) {
+/* [WAVE66-CPU] 4-dot mini loader ("dots" variant) — one mini dot:
+ * translateY 0 -> -5 -> 0 (1.2s ease-in-out) infinite, staggered 0.15s per
+ * dot; transform-only on the UI thread, 4 nodes instead of 60. */
+const MiniDot = memo(function MiniDot({ delay, tint }: { delay: number; tint: string }) {
+  const y = useSharedValue(0);
+
+  useEffect(() => {
+    y.value = withDelay(
+      delay * 1000,
+      withRepeat(
+        withSequence(withTiming(-5, HALF_CYCLE), withTiming(0, HALF_CYCLE)),
+        -1,
+        false,
+      ),
+    );
+  }, [y, delay]);
+
+  const dotStyle = useAnimatedStyle(() => ({ transform: [{ translateY: y.value }] }));
+
+  return (
+    <Reanimated.View
+      style={[{ width: 4, height: 4, borderRadius: 2, backgroundColor: tint, marginHorizontal: 2 }, dotStyle]}
+    />
+  );
+});
+
+/** Stagger for the 4 mini dots (0 / 0.15 / 0.3 / 0.45s). */
+const MINI_DELAYS = [0, 0.15, 0.3, 0.45];
+
+function StreamLoaderImpl({ visible, variant = 'grid' }: StreamLoaderProps) {
   const scheme = resolveScheme(useColorScheme());
   // Loader.tsx tint classes: dark:bg-[#EDEDF0] bg-[#2D2D31].
   const tint = scheme === 'dark' ? '#EDEDF0' : '#2D2D31';
 
   if (!visible) return null;
+
+  if (variant === 'dots') {
+    return (
+      <Reanimated.View entering={FadeIn.duration(500)} style={styles.row} aria-hidden pointerEvents="none">
+        <View style={styles.miniWrap}>
+          {MINI_DELAYS.map((d, i) => (
+            <MiniDot key={i} delay={d} tint={tint} />
+          ))}
+        </View>
+      </Reanimated.View>
+    );
+  }
 
   return (
     // loaderRow (MessageList.tsx:820-824): padding '6px 0 4px 2px',
@@ -192,6 +239,13 @@ const styles = StyleSheet.create({
   },
   gridRow: {
     flexDirection: 'row',
+  },
+  // [WAVE66-CPU] mini loader wrap — 4 dots in a 14px-high row.
+  miniWrap: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    height: 14,
+    paddingHorizontal: 2,
   },
   // One 3.2px grid cell, centering its dot (place-items: center).
   cell: {

@@ -65,8 +65,8 @@ export interface ListItem {
 // ─── Blocks ──────────────────────────────────────────────────────────────
 
 export type Block =
-  | { type: 'heading'; level: number; spans: Span[]; raw?: string }
-  | { type: 'paragraph'; spans: Span[]; raw?: string }
+  | { type: 'heading'; level: number; spans: Span[]; raw?: string; sig?: string }
+  | { type: 'paragraph'; spans: Span[]; raw?: string; sig?: string }
   | { type: 'code'; lang: string; code: string; closed: boolean; special?: 'mermaid' | 'chart' }
   | {
       /** Display math from `$$...$$` / `\[...\]`. `raw` = the full source
@@ -76,13 +76,20 @@ export type Block =
       raw: string;
       closed: boolean;
     }
-  | { type: 'list'; ordered: boolean; start: number; items: ListItem[] }
-  | { type: 'blockquote'; blocks: Block[] }
-  | { type: 'table'; aligns: TableAlign[]; header: Span[][]; rows: Span[][][] }
+  | { type: 'list'; ordered: boolean; start: number; items: ListItem[]; sig?: string }
+  | { type: 'blockquote'; blocks: Block[]; sig?: string }
+  | { type: 'table'; aligns: TableAlign[]; header: Span[][]; rows: Span[][][]; sig?: string }
   | { type: 'hr' }
   | { type: 'image'; url: string; alt: string };
 
 export type TableAlign = 'left' | 'center' | 'right';
+
+// [WAVE66-CPU] `sig` — per-block SOURCE SIGNATURE (the block's exact source
+// lines), populated by parseBlocks for every structural block type (Windows
+// parity). The parse is deterministic in the source, so same type + same sig
+// means identical parse output — MarkdownRenderer's blockEq memo comparator
+// skips the deep span walk for stable-prefix blocks. SEPARATE from `raw`
+// (raw presence is the inline-math routing signal and stays math-only).
 
 const FENCE_RE = /^\s{0,3}```\s*([A-Za-z0-9_+#.\-]*)\s*$/;
 const FENCE_CLOSE_RE = /^\s{0,3}```\s*$/;
@@ -412,8 +419,8 @@ export function parseBlocks(src: string): Block[] {
       const spans = parseInline(heading[2]);
       blocks.push(
         hasInlineMath(spans)
-          ? { type: 'heading', level: heading[1].length, spans, raw: heading[2] }
-          : { type: 'heading', level: heading[1].length, spans },
+          ? { type: 'heading', level: heading[1].length, spans, raw: heading[2], sig: heading[2] }
+          : { type: 'heading', level: heading[1].length, spans, sig: heading[2] },
       );
       i += 1;
       continue;
@@ -443,12 +450,14 @@ export function parseBlocks(src: string): Block[] {
           break;
         }
       }
-      blocks.push({ type: 'blockquote', blocks: parseBlocks(quoted.join('\n')) });
+      const quotedInner = quoted.join('\n');
+      blocks.push({ type: 'blockquote', blocks: parseBlocks(quotedInner), sig: quotedInner });
       continue;
     }
 
     // Table: current line has a pipe AND the next line is a separator row
     if (line.includes('|') && i + 1 < lines.length && TABLE_SEP_RE.test(lines[i + 1])) {
+      const tableStart = i;
       const header = splitTableRow(line);
       const aligns = parseAligns(lines[i + 1]);
       i += 2;
@@ -458,13 +467,14 @@ export function parseBlocks(src: string): Block[] {
         rows.push(cells.slice(0, header.length).map((c) => parseInline(c)));
         i += 1;
       }
-      blocks.push({ type: 'table', aligns, header: header.map((c) => parseInline(c)), rows });
+      blocks.push({ type: 'table', aligns, header: header.map((c) => parseInline(c)), rows, sig: lines.slice(tableStart, i).join('\n') });
       continue;
     }
 
     // List
     const listMatch = LIST_RE.exec(line);
     if (listMatch) {
+      const listStart = i;
       const ordered = /\d/.test(listMatch[2]);
       const start = ordered ? parseInt(listMatch[2], 10) : 1;
       const items: ListItem[] = [];
@@ -509,7 +519,7 @@ export function parseBlocks(src: string): Block[] {
       }
 
       if (items.length > 0) {
-        blocks.push({ type: 'list', ordered, start, items });
+        blocks.push({ type: 'list', ordered, start, items, sig: lines.slice(listStart, i).join('\n') });
       }
       continue;
     }
@@ -557,7 +567,11 @@ export function parseBlocks(src: string): Block[] {
         const spans = parseInline(paraText);
         // 29-b: paragraphs containing inline math keep their raw markdown so
         // the renderer can hand the whole text to KaTeX auto-render.
-        blocks.push(hasInlineMath(spans) ? { type: 'paragraph', spans, raw: paraText } : { type: 'paragraph', spans });
+        blocks.push(
+          hasInlineMath(spans)
+            ? { type: 'paragraph', spans, raw: paraText, sig: paraText }
+            : { type: 'paragraph', spans, sig: paraText },
+        );
       }
     }
   }

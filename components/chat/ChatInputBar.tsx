@@ -288,7 +288,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
       showToast({
         variant: 'default',
         label: 'Long prompt attached',
-        description: `${asset.name} — it sends with your message once uploaded. The composer now holds a ${LONG_PROMPT_LEAD_IN_CHARS}-char lead-in.`,
+        description: `${asset.name} — it sends with your message once uploaded.`,
       });
     },
     [onAssetsPicked, onSend, notifySent],
@@ -390,8 +390,8 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
         >
           <Icon name="file-document-outline" size={14} color={mutedColor} />
           <Text numberOfLines={1} style={{ fontSize: 12, color: mutedColor, flexShrink: 1 }}>
-            Long prompt ({text.length.toLocaleString()} chars) — it will be attached as
-            prompt-*.txt when you send.
+            Long prompt ({text.length.toLocaleString()} chars) — it will be attached as a
+            text file when you send.
           </Text>
         </View>
       )}

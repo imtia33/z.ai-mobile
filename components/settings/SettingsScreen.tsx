@@ -120,13 +120,13 @@ interface TabDef {
 
 const TABS: TabDef[] = [
   { id: 'profile', label: 'Profile', description: 'Session identity and sign-out', icon: 'account-circle-outline' },
-  { id: 'accounts', label: 'Accounts', description: 'Switch without re-login (39-2)', icon: 'account-multiple-outline' },
-  { id: 'appearance', label: 'Appearance', description: 'Theme preference (R12 vocabulary)', icon: 'theme-light-dark' },
+  { id: 'accounts', label: 'Accounts', description: 'Switch without re-login', icon: 'account-multiple-outline' },
+  { id: 'appearance', label: 'Appearance', description: 'Theme preference', icon: 'theme-light-dark' },
   { id: 'models', label: 'Models', description: 'Platform catalog + capability chips (R4)', icon: 'cube-outline' },
-  { id: 'workspace', label: 'Workspace', description: 'Agent containers and quota (R8)', icon: 'server' },
-  { id: 'license', label: 'License', description: 'Device activation (6h checks, 24h window)', icon: 'lock-outline' },
-  { id: 'data', label: 'Data', description: 'Chat export (R3 §5.1)', icon: 'database-outline' },
-  { id: 'about', label: 'About', description: 'Version, charter, research refs', icon: 'information-outline' },
+  { id: 'workspace', label: 'Workspace', description: 'Agent workspaces and quota', icon: 'server' },
+  { id: 'license', label: 'License', description: 'Device activation', icon: 'lock-outline' },
+  { id: 'data', label: 'Data', description: 'Chat export', icon: 'database-outline' },
+  { id: 'about', label: 'About', description: 'Version and platform', icon: 'information-outline' },
 ];
 
 // ─── Theme preference (R12 §5.2 vocabulary — LIVE via lib/theme) ────────────
@@ -321,7 +321,7 @@ function ProfilePane({
   const confirmSignOut = () => {
     Alert.alert(
       'Sign out',
-      'Clear the stored session on this device? A guest session is re-minted automatically on next boot (R1 §4.1).',
+      'Clear the stored session on this device? A guest session is created automatically on next boot.',
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Sign out', style: 'destructive', onPress: () => void onSignOut() },
@@ -340,7 +340,7 @@ function ProfilePane({
   const perms = user.permissions;
   const workspaceAccess = perms.workspace.models || perms.workspace.knowledge || perms.workspace.prompts || perms.workspace.tools;
   const publishing = perms.sharing.public_models || perms.sharing.public_knowledge || perms.sharing.public_prompts || perms.sharing.public_tools;
-  const methodLabel = authMethod === 'guest' ? 'Guest (auto-minted)' : 'z.ai account';
+  const methodLabel = authMethod === 'guest' ? 'Guest session' : 'Zynx account';
 
   return (
     <>
@@ -361,12 +361,12 @@ function ProfilePane({
             </View>
           </View>
         </View>
-        <SettingsRow label="User ID" description="Session UUID (R1 §4.3)" control={<ValueText value={user.id} t={t} />} t={t} />
+        <SettingsRow label="User ID" description="Account identifier" control={<ValueText value={user.id} t={t} />} t={t} />
         <SettingsRow label="Sign-in method" description="How this device authenticated" control={<ValueText value={methodLabel} t={t} />} t={t} />
-        <SettingsRow label="Identity provider" description="idp claim" control={<ValueText value={user.idp} t={t} />} t={t} />
+        <SettingsRow label="Identity provider" description="Service used to sign in" control={<ValueText value={user.idp} t={t} />} t={t} />
         <SettingsRow
           label="Session expiry"
-          description="expires_at — guest JWTs carry none (R1 §4.1)"
+          description="When the current session ends"
           last
           control={<ValueText value={user.expires_at ? formatDate(user.expires_at) : 'None (no exp)'} t={t} />}
           t={t}
@@ -376,25 +376,25 @@ function ProfilePane({
       <SectionCard title="Entitlements" icon="shield-account-outline" t={t}>
         <SettingsRow
           label="Chat persistence"
-          description="chat.temporary_enforced (R1 §4.3)"
+          description="Whether chats are saved to your account"
           control={<ValueText value={perms.chat.temporary_enforced ? 'Temporary' : 'Saved server-side'} t={t} />}
           t={t}
         />
         <SettingsRow
           label="Workspace access"
-          description="workspace.models / knowledge / prompts / tools"
+          description="Models, knowledge, prompts and tools"
           control={<ValueText value={workspaceAccess ? 'Granted' : 'None (guest)'} t={t} />}
           t={t}
         />
         <SettingsRow
           label="Publishing"
-          description="sharing.public_* permissions"
+          description="Share chats and artifacts publicly"
           control={<ValueText value={publishing ? 'Granted' : 'None (guest)'} t={t} />}
           t={t}
         />
         <SettingsRow
           label="Web search"
-          description="features.web_search"
+          description="Search the web from chats"
           last
           control={<ValueText value={perms.features.web_search ? 'Available' : 'Off'} t={t} />}
           t={t}
@@ -480,7 +480,7 @@ function ModelsPane({ t }: { t: Palette }) {
         {loading ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8 }}>
             <ActivityIndicator size="small" color={t.primary} />
-            <Text style={{ fontSize: 14, color: t.muted, marginLeft: 10 }}>Loading GET /api/models …</Text>
+            <Text style={{ fontSize: 14, color: t.muted, marginLeft: 10 }}>Loading models…</Text>
           </View>
         ) : error ? (
           <View>
@@ -535,7 +535,7 @@ function ModelsPane({ t }: { t: Palette }) {
       <SectionCard title="Read-only" icon="lock-outline" t={t}>
         <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
           Model selection happens in the composer and is locked once a conversation has messages
-          (each turn stamps its own model — R3 §2; FEATURES.md §5). This list is informational.
+          (each turn stamps its own model). This list is informational.
         </Text>
       </SectionCard>
     </>
@@ -550,7 +550,7 @@ function WorkspacePane({ t }: { t: Palette }) {
       <SectionCard title="Agent workspaces" icon="server" t={t}>
         <SettingsRow
           label="Execution"
-          description="Full-stack agent runs in server-side sandboxes (Next.js dev server) — the client is a viewer (R8)."
+          description="Full-stack agent projects run on our servers — this app is the viewer."
           control={<ValueText value="Server-side" t={t} />}
           t={t}
         />
@@ -696,7 +696,7 @@ function LicensePane({ t }: { t: Palette }) {
         )}
         {!enforced ? (
           <Text style={{ fontSize: 12, color: t.muted, lineHeight: 17, marginTop: 4 }}>
-            Licensing is not enforced in this build (dev bypass — the release build always enforces).
+            Licensing is not enforced in this build.
           </Text>
         ) : null}
       </SectionCard>
@@ -704,7 +704,7 @@ function LicensePane({ t }: { t: Palette }) {
       <SectionCard title="Manage" icon="open-in-new" t={t}>
         <SettingsRow
           label="Check again"
-          description="Re-run the verification gate now (also happens automatically every 6 hours)"
+          description="Check your license status now"
           onPress={() => void handleCheckAgain()}
           control={checking ? <ActivityIndicator size="small" color={t.primary} /> : <Icon name="refresh" size={20} color={t.primary} />}
           t={t}
@@ -724,11 +724,9 @@ function LicensePane({ t }: { t: Palette }) {
 
       <SectionCard title="How licensing works" icon="information-outline" t={t}>
         <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
-          The app verifies the license with the server periodically (about every 6 hours). If the server cannot be
-          reached for 24 hours, the app locks until the next successful check. Reinstalling the app on this same
-          phone re-activates automatically; moving to a new phone needs a one-time rebind code from the
-          administrator. Server responses are Ed25519-signed and verified against a pinned key — an unsigned deny
-          never locks the app.
+          Keep the app connected to the internet so your license stays active. Reinstalling the app on
+          this same phone re-activates automatically; moving to a new phone needs a rebind code from
+          the administrator.
         </Text>
       </SectionCard>
     </>
@@ -767,8 +765,8 @@ function DataPane({ t }: { t: Palette }) {
       <SectionCard title="Export chats" icon="database-outline" t={t}>
         <SettingsRow
           label="Endpoint"
-          description="R3 §5.1 — same shape as the web client's archived-chats export."
-          control={<ValueText value="GET /api/v1/chats/all/archived" t={t} />}
+          description="All archived chats on this account."
+          control={<ValueText value="Archived chats" t={t} />}
           t={t}
         />
         <SettingsRow
@@ -781,7 +779,7 @@ function DataPane({ t }: { t: Palette }) {
           <View style={{ flex: 1, paddingRight: 12 }}>
             <Text style={{ fontSize: 15, fontWeight: '500', color: t.text }}>Run export</Text>
             <Text style={{ fontSize: 13, color: t.muted, marginTop: 2 }}>
-              Guests keep temporary chats only (R1 §4.1) — expect an empty result.
+              Guests keep temporary chats only — expect an empty result.
             </Text>
           </View>
           <Button variant="primary" onPress={() => void handleExport()} isDisabled={exporting}>
@@ -792,8 +790,8 @@ function DataPane({ t }: { t: Palette }) {
 
       <SectionCard title="Import (read-only)" icon="import" t={t}>
         <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
-          The server-side counterpart is POST /api/v1/chats/import (R3 §5.2, one call per chat record).
-          Mobile import lands with the R6 file pipeline once files can be picked from disk.
+          Importing chats from a file is not available yet — it will arrive with
+          file picking support.
         </Text>
       </SectionCard>
     </>
@@ -801,21 +799,9 @@ function DataPane({ t }: { t: Palette }) {
 }
 
 // ─── About pane ──────────────────────────────────────────────────────────────
-
-const RESEARCH_DOCS: Array<[string, string]> = [
-  ['R1', 'Auth & session'],
-  ['R2', 'Chat SSE'],
-  ['R3', 'Chats CRUD'],
-  ['R4', 'Models'],
-  ['R5', 'Agent tasks'],
-  ['R6', 'Files & storage'],
-  ['R7', 'MCP tools'],
-  ['R8', 'Web-dev workspace'],
-  ['R9', 'PPT feature'],
-  ['R10', 'Artifacts & shares'],
-  ['R11', 'UI/UX'],
-  ['R12', 'Theme & boot'],
-];
+// [WAVE66-UI] Charter + Research-basis sections REMOVED (internal-mechanics
+// sweep): the port lineage, API research corpus and dev-machine paths stay
+// out of the shipped UI — only version + platform remain.
 
 function AboutPane({ t }: { t: Palette }) {
   const version = Constants.expoConfig?.version ?? '1.0.0';
@@ -823,54 +809,16 @@ function AboutPane({ t }: { t: Palette }) {
   return (
     <>
       <SectionCard title="App" icon="information-outline" t={t}>
-        <SettingsRow label="Version" description="expo-constants — app.json version" control={<ValueText value={version} t={t} />} t={t} />
+        <SettingsRow label="Version" description="App version" control={<ValueText value={version} t={t} />} t={t} />
         <SettingsRow
           label="Platform"
-          description="Runtime OS (Platform module)"
+          description="Runtime environment"
           last
           control={<ValueText value={`${Platform.OS} ${String(Platform.Version ?? '')}`.trim()} t={t} />}
           t={t}
         />
       </SectionCard>
 
-      <SectionCard title="Charter" icon="shield-account-outline" t={t}>
-        <Text style={{ fontSize: 13, color: t.text, lineHeight: 20, fontWeight: '600' }}>
-          Amplify = FORM · z.ai documented APIs = SUBSTANCE
-        </Text>
-        <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19, marginTop: 8 }}>
-          UI architecture, screen anatomy and interaction patterns are ported from the Amplify
-          codebase — this screen mirrors app/components/@settings/core/ControlPanel.tsx (tabs list +
-          content panes) with SettingsTab row styling. Every network call targets a documented z.ai
-          endpoint (zai-docs R1–R12 + MASTER_SPEC). Amplify’s backend stack is not ported; no invented
-          endpoints. Auth stays the R1 WebView token-exchange flow — there is no server auth to invent.
-        </Text>
-      </SectionCard>
-
-      <SectionCard title="Research basis" icon="book-open-variant" t={t}>
-        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-          {RESEARCH_DOCS.map(([id, name]) => (
-            <View
-              key={id}
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                height: 26,
-                paddingHorizontal: 9,
-                borderRadius: 8,
-                backgroundColor: t.surfaceAlt,
-                borderWidth: 1,
-                borderColor: t.border,
-              }}
-            >
-              <Text style={{ fontSize: 11, fontWeight: '700', color: t.primary }}>{id}</Text>
-              <Text style={{ fontSize: 11, color: t.muted, marginLeft: 5 }}>{name}</Text>
-            </View>
-          ))}
-        </View>
-        <Text style={{ fontSize: 12, color: t.muted, marginTop: 10, lineHeight: 18 }}>
-          Full verified reports live in /home/z/my-project/zai-docs/ (R1-auth-session.md … R12-theme-boot.md).
-        </Text>
-      </SectionCard>
     </>
   );
 }

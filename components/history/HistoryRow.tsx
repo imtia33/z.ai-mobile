@@ -124,10 +124,7 @@ function HistoryRowImpl({
     // Deferred (review-4e §7.3): no title-only endpoint in R1–R12. Rename
     // needs GET /chats/{id} + POST /chats/{id} full-replace; from a summary
     // row that would clobber server history (LWW trap).
-    Alert.alert(
-      'Rename coming soon',
-      'Renaming needs the full chat payload (no title-only endpoint), so it lands with the open-chat phase to protect your history.',
-    );
+    Alert.alert('Rename coming soon', 'Renaming will be available in a future update.');
   };
 
   const handlePinPress = () => {

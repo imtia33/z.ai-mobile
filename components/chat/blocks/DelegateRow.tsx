@@ -174,7 +174,7 @@ export function DelegateBody({
                   args: sub.parsed_arguments,
                   result: sub.result ? parseMaybeJson(sub.result) : undefined,
                   isError: sub.status === 'error',
-                  meta: sub.id,
+                  meta: undefined, // [WAVE66-UI] wire id not shown to users
                 })
               }
             />

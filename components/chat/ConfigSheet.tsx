@@ -751,7 +751,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                         Full-Stack
                       </Text>
                       <Text style={{ fontSize: 12, color: c.muted }}>
-                        Runs in a server-side workspace with a live preview (R8).
+                        Runs in a server-side workspace with a live preview.
                         Container quota applies.
                       </Text>
                     </View>
@@ -764,7 +764,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                         AI Slides
                       </Text>
                       <Text style={{ fontSize: 12, color: c.muted }}>
-                        Generates presentations via the server-side ppt-maker (R9).
+                        Generates presentations on the server.
                       </Text>
                     </View>
                   </Surface>
@@ -811,7 +811,7 @@ export const ConfigSheet = forwardRef<ConfigSheetRef, Props>(
                 description={
                   config.renderReasoning
                     ? 'Thinking text renders in collapsible panels and chains'
-                    : 'Reasoning stays out of the renderer — lighter rendering for heavy thinking'
+                    : 'Thinking text stays hidden — lighter rendering for heavy thinking'
                 }
                 c={c}
                 control={
