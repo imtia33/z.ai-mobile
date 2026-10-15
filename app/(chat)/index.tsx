@@ -35,6 +35,7 @@ import {
   type NativeScrollEvent,
   type LayoutChangeEvent,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import Reanimated, { FadeInDown, Easing, cancelAnimation, useAnimatedStyle, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -794,6 +795,14 @@ export default function ChatScreen() {
   // Follow-stick throttle timestamp (32ms — one scrollToOffset per frame max).
   const lastFollowStickAtRef = useRef(0);
   const listViewportHRef = useRef(0);
+  // [ROUND 13 — fade-away header] Safe-area insets + the visual-top content
+  // clearance the inverted list carries so the oldest message can scroll
+  // clear of the floating header (status-bar inset + the 56px control row +
+  // 16px rhythm). Fed to handleContentSize via its deps (insets settle once
+  // after mount; the callback identity change is harmless for the FlatList
+  // prop).
+  const insets = useSafeAreaInsets();
+  const headerClearance = insets.top + 56 + 16;
   // Task 31 older-page loading state (refs so the handlers stay stable).
   const loadingOlderRef = useRef(false);
   const topLoadReadyAtRef = useRef(0);
@@ -843,7 +852,11 @@ export default function ChatScreen() {
     if (
       listRevealingRef.current &&
       contentH > 0 &&
-      contentH >= listViewportHRef.current - LAND_BOTTOM_EPS_PX
+      // [ROUND 13] Subtract the header-clearance padding (visual-top pad
+      // on the inverted list) — without this the padding pollution lifts
+      // the reveal mask while actual rows are still short of the viewport.
+      contentH - headerClearance >=
+        listViewportHRef.current - LAND_BOTTOM_EPS_PX
     ) {
       revealExpectedRef.current = 0;
       if (revealTimerRef.current) {
@@ -866,7 +879,7 @@ export default function ChatScreen() {
         listRef.current?.scrollToOffset({ offset: 0, animated: false });
       }
     }
-  }, []);
+  }, [headerClearance]);
   // RC1: a real finger drag stamps user intent — the follower stands down
   // for a genuine upward scroll (see handleListScroll). Programmatic
   // scrollToOffset never fires onScrollBeginDrag.
@@ -5544,7 +5557,11 @@ export default function ChatScreen() {
   }, [handleRowMounted, handleRegenerate, handleAskSubmit, handleAskSkip]);
 
   return (
-    <ScreenContainer>
+    // [ROUND 13 — fade-away header] The chat column now runs to the TOP EDGE
+    // of the screen: the top safe-area inset is dropped here so the list
+    // scrolls under the status bar and the floating ChatHeader gradient
+    // (which is itself opaque at the top — the status-bar backdrop).
+    <ScreenContainer edges={['bottom']}>
       {/* Keyboard avoidance: the WHOLE composer must stay visible while
           typing (user directive). Android SDK 57 runs edge-to-edge —
           adjustResize never resizes the window, so the KAV must do the work:
@@ -5554,6 +5571,10 @@ export default function ChatScreen() {
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={{ flex: 1 }}
       >
+      {/* [ROUND 13] The message/empty zone now owns the FULL height (top
+          edge included); ChatHeader floats OVER it as an absolute overlay
+          with the fade-away gradient — the chat scrolls under the header. */}
+      <View style={{ flex: 1 }}>
       <ChatHeader
         title={chatTitle}
         onMenuPress={() => {
@@ -5595,7 +5616,17 @@ export default function ChatScreen() {
             renderItem={renderMessage}
             inverted
             style={{ flex: 1 }}
-            contentContainerStyle={{ paddingVertical: 16, paddingHorizontal: 16 }}
+            // [ROUND 13 — fade-away header] The inverted list's PADDING is
+            // visually flipped: paddingTop lands at the visual BOTTOM (the
+            // newest end, next to the composer) and paddingBottom at the
+            // visual TOP (above the oldest row) — so the header clearance
+            // goes on paddingBottom: the oldest message can scroll fully
+            // clear of the floating gradient header.
+            contentContainerStyle={{
+              paddingTop: 16,
+              paddingBottom: 16 + headerClearance,
+              paddingHorizontal: 16,
+            }}
             onScroll={handleListScroll}
             scrollEventThrottle={16}
             onScrollBeginDrag={handleScrollBeginDrag}
@@ -5728,6 +5759,10 @@ export default function ChatScreen() {
           </Reanimated.View>
         </View>
       )}
+      </View>
+      {/* [ROUND 13] end of the full-height message/empty zone — the floating
+          header overlays only this zone; the composer stays in normal flow
+          below it, clear of the gradient. */}
 
       {/* Composer — NORMAL FLOW at the column's end (was absolutely pinned
           to the container bottom: absolute children ignore KAV padding and
