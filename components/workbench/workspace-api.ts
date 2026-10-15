@@ -83,34 +83,42 @@ export function isTextualContentType(contentType: string): boolean {
   );
 }
 
-/** [WAVE63] A single-fetch workspace file entry: the RAW bytes + the
- *  response Content-Type — the viewer classifies locally from these two
- *  facts.
+/** [WAVE63 → ROUND 15] A single-fetch workspace file entry: the RAW bytes
+ *  + the response Content-Type — the viewer classifies locally from these
+ *  two facts.
  *
- *  Replaces the old fetchFileContent pipeline, which left the body phase
- *  UNBOUNDED: authedFetch's abort timer is cleared the moment HEADERS
- *  arrive, so a stalled body stream (CDN hiccup, sandbox under load) hung
- *  the file viewer spinner FOREVER (the exact "images and svgs show just
- *  infinite loading" class the Windows WAVE63 commit d3cf144 fixed). Here
- *  ONE fetch keeps the abort timer armed through the body read, so a stall
- *  surfaces as an honest error + Retry instead of an infinite spinner. */
+ *  ROUND 15 — WEB PARITY (prod-fe-1.1.103 bundle, fn fM): the real client
+ *  has NO timeout on files/content (only React Query's abort-on-unmount
+ *  signal); the endpoint streams from the LIVE sandbox and can take
+ *  minutes (cold-sandbox wake). Our 60s cap killed slow-but-live reads.
+ *  New contract: caller-owned AbortSignal (the viewer aborts on unmount /
+ *  path change) + a 5-minute last-resort stall guard so a dead stream can
+ *  never spin forever. */
 export interface WorkspaceEntryPayload {
   bytes: Uint8Array;
   contentType: string;
 }
 
+/** Round 15: last-resort stall guard (ms) — 5 minutes. */
+const WORKSPACE_ENTRY_STALL_GUARD_MS = 300_000;
+
 export async function fetchWorkspaceEntry(
   chatId: string,
   filepath: string,
   workspaceId?: string,
-  timeoutMs = 60_000,
+  options: { signal?: AbortSignal; stallGuardMs?: number } = {},
 ): Promise<WorkspaceEntryPayload> {
+  const { signal, stallGuardMs = WORKSPACE_ENTRY_STALL_GUARD_MS } = options;
   const token = await api.getToken();
   const controller = new AbortController();
-  // ONE timer that stays armed through the body read — the whole operation
-  // (dial + headers + body) is bounded, unlike authedFetch's header-only
-  // abort window. 60s covers slow sandboxes serving multi-MB binaries.
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  // Compose the caller's signal with the stall guard — either aborts.
+  const onCallerAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(), stallGuardMs);
+  const startedAt = Date.now();
   try {
     const res = await fetch(`${BASE}/api/v1/web-dev/workspaces/files/content`, {
       method: 'POST',
@@ -126,19 +134,32 @@ export async function fetchWorkspaceEntry(
       throw new Error(detail?.detail || `content failed: HTTP ${res.status}`);
     }
     const contentType = res.headers.get('Content-Type') || 'application/octet-stream';
-    // Body inside the try — a stalled stream aborts at timeoutMs (the old
-    // pipeline's unbounded body read was the infinite-spinner root cause).
-    return { bytes: new Uint8Array(await res.arrayBuffer()), contentType };
+    // Body inside the try — a truly dead stream aborts at the stall guard
+    // (or instantly on the viewer's unmount signal).
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    // Response fingerprint — the diagnostic the "infinite loading" reports
+    // were missing (status/type/bytes/latency for every previewed file).
+    console.info(
+      `[viewer-fetch] ${filepath} → ${res.status} ${contentType} ${bytes.byteLength}B in ${Date.now() - startedAt}ms`,
+    );
+    return { bytes, contentType };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
+      // Caller-initiated abort (viewer unmounted / path changed) — React
+      // Query's signal parity: swallowed silently by the caller. Only the
+      // stall guard surfaces as a user-visible error.
+      if (signal?.aborted) {
+        throw err;
+      }
       // Honest, actionable message (the raw abort says only "aborted").
       throw new Error(
-        `The file took longer than ${Math.round(timeoutMs / 1000)}s to load — check your connection and retry.`,
+        `The file did not finish loading after ${Math.round(stallGuardMs / 1000)}s — the workspace may be waking up or the connection stalled. Retry in a moment.`,
       );
     }
     throw err;
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener('abort', onCallerAbort);
   }
 }
 

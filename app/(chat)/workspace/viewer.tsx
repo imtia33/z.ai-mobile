@@ -161,6 +161,12 @@ export default function ViewerScreen() {
   const load = useCallback(() => {
     if (!chatId || !filepath) return;
     let cancelled = false;
+    // [ROUND 15] React-Query signal parity: abort the in-flight
+    // files/content fetch when the viewer unmounts / the path changes
+    // (the web client has NO timeout on this call — only the query
+    // signal; fetchWorkspaceEntry adds a 5-minute last-resort stall
+    // guard so a dead stream can never spin forever).
+    const controller = new AbortController();
     // Async body: setState happens after a microtask yield, never synchronously in the
     // effect body (react-hooks/set-state-in-effect).
     void (async (): Promise<void> => {
@@ -180,10 +186,13 @@ export default function ViewerScreen() {
       setImageMetrics(null);
 
       try {
-        // [WAVE63] ONE bounded fetch — raw bytes + Content-Type, abort
-        // coverage through the BODY read (no second download, no infinite
-        // spinner on stalled streams).
-        const entry = await fetchWorkspaceEntry(chatId, filepath, workspaceId);
+        // [WAVE63 → ROUND 15] ONE fetch — raw bytes + Content-Type,
+        // caller-abortable (signal) + 5-min stall guard (the old 60s cap
+        // killed slow-but-live sandbox reads; the real web client has NO
+        // timeout on this call — prod-fe-1.1.103 fM).
+        const entry = await fetchWorkspaceEntry(chatId, filepath, workspaceId, {
+          signal: controller.signal,
+        });
         if (cancelled) return;
         const { bytes, contentType } = entry;
 
@@ -236,6 +245,15 @@ export default function ViewerScreen() {
           // (the blob-URL stand-in). SVG renders via react-native-svg — no
           // temp file needed.
           const kind = classifyBinaryKind(isSvg ? 'image/svg+xml' : contentType, filepath);
+          // [ROUND 15] Empty-body guard — a 0-byte "image" response (dead
+          // sandbox read) reports honestly instead of rendering a broken
+          // image (Windows parity).
+          if (kind === 'image' && bytes.byteLength === 0) {
+            setError(
+              'The workspace returned an empty file — the sandbox may be waking up. Retry in a moment.',
+            );
+            return;
+          }
           setBinaryKind(kind);
           if (kind === 'image' && isSvg) {
             setSvgSource(new TextDecoder().decode(bytes));
@@ -252,6 +270,11 @@ export default function ViewerScreen() {
           // placeholder, one fetch).
         }
       } catch (err: unknown) {
+        // [ROUND 15] Caller-aborted fetches (unmount / path change) are
+        // silent — React Query signal parity. Only real errors surface.
+        if (err instanceof Error && err.name === 'AbortError' && controller.signal.aborted) {
+          return;
+        }
         if (!cancelled) setError(err instanceof Error ? err.message : 'Could not load the file.');
       } finally {
         if (!cancelled) setLoading(false);
@@ -259,6 +282,7 @@ export default function ViewerScreen() {
     })();
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [chatId, filepath, workspaceId, lang, isMarkdown, isCsv, isHtml, shikiTheme]);
 
