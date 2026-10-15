@@ -8,11 +8,14 @@
  *   - FADE GRADIENT — OPAQUE at the very top (a solid backdrop for the
  *     status-bar icons + the control row, masking scrolled content behind
  *     the buttons) fading to fully transparent below the row, so content
- *     dissolves away as it scrolls up under the header (the approved
- *     round-11 veil tone is kept as the top color: dark ≈ #030303 tint
- *     over #060607, light ≈ #E4E4E4 tint over #F5F5F5). The gradient
- *     extends one FADE_TAIL_PX band below the control row for the
- *     dissolve; the page background shows through seamlessly at rest.
+ *     dissolves away as it scrolls up under the header. [ROUND 14] the
+ *     gradient color is the EXACT chat-area background (derived from the
+ *     same c.background token ScreenContainer paints — dark #060607 /
+ *     light #F5F5F5; the round-11 tint tones are dropped so the header
+ *     band and the chat body are the very same color and only the CONTENT
+ *     fades). The gradient extends one FADE_TAIL_PX band below the
+ *     control row for the dissolve; the page background shows through
+ *     seamlessly at rest.
  *   - POINTER PASS-THROUGH — the overlay root and the control row are
  *     `box-none`: only the buttons themselves take touches, so taps in
  *     the fade zone reach the list underneath.
@@ -75,6 +78,20 @@ export function ChatHeader({
   const chipColor = scheme === 'dark' ? '#303030' : c.surfaceSecondary;
   const pillColor = scheme === 'dark' ? '#303030' : '#efeff2';
 
+  // [ROUND 14 — exact-bg veil] "the gradient color needs to be exactly
+  // same as chat area bg color": the fade is derived from the SAME
+  // `c.background` token the ScreenContainer paints (dark #060607 /
+  // light #F5F5F5), so the header band and the chat body are the very
+  // same color and only the scrolling CONTENT fades away under it. (The
+  // round-11 tint tones rgba(3,3,3)/rgba(228,228,228) read as a separate
+  // band — dropped.)
+  const bg = c.background; // '#rrggbb'
+  const bgRgb =
+    bg.length === 7
+      ? `${parseInt(bg.slice(1, 3), 16)},${parseInt(bg.slice(3, 5), 16)},${parseInt(bg.slice(5, 7), 16)}`
+      : '6,6,7';
+  const veil = (alpha: number) => `rgba(${bgRgb},${alpha})`;
+
   // The fade covers the status-bar inset + the control row + the dissolve
   // tail. Opaque at the top edge → transparent at the bottom of the band.
   const fadeH = insets.top + ROW_H + FADE_TAIL_PX;
@@ -91,15 +108,12 @@ export function ChatHeader({
         paddingTop: insets.top,
       }}
     >
-      {/* FADE-AWAY VEIL — the round-11 tint tone at the top edge (opaque),
-          dissolving to transparent over FADE_TAIL_PX below the row so the
-          scrolling chat content fades out under the header. */}
+      {/* FADE-AWAY VEIL — the EXACT chat-area background (c.background)
+          opaque at the top edge, dissolving to transparent over
+          FADE_TAIL_PX below the row so the scrolling chat content fades
+          out under the header. */}
       <LinearGradient
-        colors={
-          scheme === 'dark'
-            ? ['rgba(3,3,3,1)', 'rgba(3,3,3,0)']
-            : ['rgba(228,228,228,1)', 'rgba(228,228,228,0)']
-        }
+        colors={[veil(1), veil(0)]}
         style={{ position: 'absolute', top: 0, left: 0, right: 0, height: fadeH }}
         pointerEvents="none"
       />
