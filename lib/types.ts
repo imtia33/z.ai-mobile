@@ -217,7 +217,21 @@ export interface ChatCompletionExtra {
   scene_option?: SceneOption;
   ppt?: { template_id?: string; template_type?: number };
   long_term_task?: boolean;
-  interrupt_resume?: Record<string, unknown>;
+  /** [WAVE64-askUser] the AskUserQuestion interrupt-resume body (web
+   *  composer contract — message_id/tool_call_id/resume_type/payload/skip).
+   *  Typed loose on the wire side; blocks.ts exports the strict shape. */
+  interrupt_resume?: AskUserResumeWire;
+}
+
+/** Wire shape of extra.interrupt_resume (structural mirror of blocks.ts's
+ *  AskUserResume, held loose so the request body stays JSON-clean). */
+export interface AskUserResumeWire {
+  message_id: string;
+  tool_call_id: string;
+  resume_type: string;
+  payload: { answers?: unknown[] };
+  skip: boolean;
+  [key: string]: unknown;
 }
 
 export interface ChatCompletionRequest {

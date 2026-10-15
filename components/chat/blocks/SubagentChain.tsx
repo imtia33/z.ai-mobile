@@ -77,9 +77,10 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import { AgentIcon, BrainIcon, ZapIcon } from '@/components/icons/amplify-icons';
 import { resolveScheme, theme } from '@/constants/tokens';
 import {
+    askUserArgsComplete,
+    askUserQuestionsOf,
     describeToolCall,
     extractAskUserAnswers,
-    extractAskUserQuestions,
     getToolMeta,
     isCallLoading,
     isDelegateCall,
@@ -87,12 +88,13 @@ import {
     isToolCallsBlock,
     parseArgs,
     resultAt,
+    type AskUserAnswer,
     type ToolCallsBlock,
 } from '@/lib/blocks';
 import type { ContentBlock } from '@/lib/types';
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer';
 import { TextShimmer } from '../TextShimmer';
-import { AskUserQuestionCard } from './AskUserQuestionCard';
+import { AskUserQuestionCard, type AskUserCallRef } from './AskUserQuestionCard';
 import { DelegateBody } from './DelegateRow';
 import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
 
@@ -209,7 +211,10 @@ export interface SubagentChainProps {
   /** The chain is the message's LAST group and the message streams. */
   active: boolean;
   messageDone: boolean;
-  onAskSubmit?: (text: string) => void;
+  /** [WAVE64-askUser] structured answer routing — see ToolCallsGroup. */
+  messageId?: string;
+  onAskSubmit?: (answers: AskUserAnswer[], ref: AskUserCallRef) => void;
+  onAskSkip?: (ref: AskUserCallRef) => void;
 }
 
 const CHEVRON_TIMING = { duration: 200, easing: Easing.out(Easing.cubic) };
@@ -222,7 +227,7 @@ const CHEVRON_TIMING = { duration: 200, easing: Easing.out(Easing.cubic) };
 const REASONING_MAX_HEIGHT = 220;
 const CHAIN_MAX_HEIGHT = 306;
 
-function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSubmit }: SubagentChainProps) {
+function SubagentChainImpl({ parts, subagentSerial, active, messageDone, messageId, onAskSubmit, onAskSkip }: SubagentChainProps) {
   const colorScheme = useColorScheme();
   const p = useMemo(() => theme(resolveScheme(colorScheme)), [colorScheme]);
 
@@ -505,15 +510,25 @@ function SubagentChainImpl({ parts, subagentSerial, active, messageDone, onAskSu
 
       {/* AskUserQuestion cards stay outside the accordion */}
       {askBlocks.map((b, i) => {
-        const answers = extractAskUserAnswers(resultAt(b, b.content.findIndex((c) => c?.function?.name === 'AskUserQuestion')));
+        const askIdx = b.content.findIndex((c) => c?.function?.name === 'AskUserQuestion');
+        const askCall = askIdx >= 0 ? b.content[askIdx] : undefined;
+        const answers = extractAskUserAnswers(resultAt(b, askIdx));
+        // [WAVE64-askUser] live partial scan + structured callbacks (parity
+        // with ToolCallsGroup's card wiring — the interactive gate requires
+        // the call identity for the interrupt-resume send).
+        const toolCallId = askCall?.id ? String(askCall.id) : '';
+        const ref: AskUserCallRef = { messageId: messageId ?? '', toolCallId };
+        const interactive = !!onAskSubmit && !!onAskSkip && toolCallId && !!messageId;
         return (
           <View key={`ask-${i}`} style={styles.askWrap}>
             <AskUserQuestionCard
-              questions={extractAskUserQuestions(parseArgs(b.content.find((c) => c?.function?.name === 'AskUserQuestion')))}
+              questions={askUserQuestionsOf(askCall)}
               answers={answers}
               pending={!messageDone && answers === undefined}
-              onSubmit={onAskSubmit}
-              onSkip={() => onAskSubmit?.('(skipped the questions — continue with your best judgment)')}
+              argsComplete={askUserArgsComplete(askCall)}
+              callRef={interactive ? ref : null}
+              onSubmit={interactive ? onAskSubmit : undefined}
+              onSkip={interactive ? onAskSkip : undefined}
             />
           </View>
         );
@@ -671,6 +686,8 @@ export const SubagentChain = memo(
     a.subagentSerial === b.subagentSerial &&
     a.active === b.active &&
     a.messageDone === b.messageDone &&
-    a.onAskSubmit === b.onAskSubmit,
+    a.messageId === b.messageId &&
+    a.onAskSubmit === b.onAskSubmit &&
+    a.onAskSkip === b.onAskSkip,
 );
 SubagentChain.displayName = 'SubagentChain';

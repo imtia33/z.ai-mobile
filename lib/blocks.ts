@@ -120,7 +120,17 @@ const PARSE_ARGS_CACHE_MAX = 300;
 
 export function parseArgs(item: ToolCallItem | undefined | null): Record<string, unknown> {
   if (!item) return {};
-  if (item.function.parsed_arguments && typeof item.function.parsed_arguments === 'object') {
+  if (
+    item.function.parsed_arguments &&
+    typeof item.function.parsed_arguments === 'object' &&
+    // [WAVE64-askUser] UN-STICK the empty object: a snapshot mid-stream can
+    // carry parsed_arguments = {} (safeJsonParse of a partial args string
+    // defaults to {}), and the early return then pinned that stale {} for
+    // the rest of the turn even after the raw string completed — the
+    // "blank questions forever" defect. An EMPTY object always falls
+    // through to a fresh raw re-parse (hit or miss — never a stale miss).
+    Object.keys(item.function.parsed_arguments as Record<string, unknown>).length > 0
+  ) {
     return item.function.parsed_arguments as Record<string, unknown>;
   }
   const raw = item.function.arguments;
@@ -1048,6 +1058,9 @@ export interface BlockAccumulator {
   /** Migration for a mid-stream blocks-mode engage: existing plain-string
    *  answer/thinking deltas become blocks so nothing is lost. */
   seedLegacy(text: string, thinking: string): void;
+  /** [WAVE64-askUser] Seed from an existing message's content_blocks (the
+   *  interrupt-resume continuation streams into the same assistant row). */
+  seedBlocks(source: ContentBlock[]): void;
   /** Snapshot with delegate calls decorated (call.sub_agents). */
   getBlocks(): ContentBlock[];
   /** The per-task subagent store (web sub_agent_messages). */
@@ -1424,6 +1437,31 @@ export function createBlockAccumulator(): BlockAccumulator {
       if (thinking) blocks.push({ type: 'reasoning', content: thinking } as ReasoningBlock);
       if (text) blocks.push({ type: 'text', content: text } as TextBlock);
     },
+    /** [WAVE64-askUser] Seed from an EXISTING message's content_blocks — the
+     *  AskUserQuestion resume path streams the continuation into the SAME
+     *  assistant row, so the accumulator must start from the parked
+     *  message's blocks (the question card stays put; the continuation's
+     *  tool/answer blocks append after it). A deep-ish copy: block objects
+     *  are cloned (later pushes mutate the tail), call objects are shared
+     *  read-only. Only honored on a FRESH accumulator, exactly like
+     *  seedLegacy. */
+    seedBlocks(source: ContentBlock[]) {
+      if (seeded || blocks.length > 0 || !Array.isArray(source) || source.length === 0) return;
+      seeded = true;
+      for (const b of source) {
+        if (!b || typeof b !== 'object') continue;
+        if (b.type === 'tool_calls') {
+          const tb = b as ToolCallsBlock;
+          blocks.push({
+            ...tb,
+            content: [...tb.content],
+            results: Array.isArray(tb.results) ? [...tb.results] : [],
+          } as ToolCallsBlock);
+        } else {
+          blocks.push({ ...(b as object) } as ContentBlock);
+        }
+      }
+    },
     getBlocks: () => decorateSubAgents(snapshot(blocks)),
     getSubAgents: () =>
       [...subAgents.values()].map((r) => ({
@@ -1479,6 +1517,10 @@ export interface AskUserAnswer {
   question?: string;
   selected?: string[];
   text?: string;
+  /** [WAVE64-askUser] the wire echo carries the question type through the
+   *  resume payload; kept optional so historical answers without it still
+   *  restore. */
+  type?: string;
 }
 
 /** Result content of an AskUserQuestion round: {"answers":[…]} or "skipped". */
@@ -1489,6 +1531,141 @@ export function extractAskUserAnswers(result: ToolResultItem | undefined): AskUs
     | { answers?: AskUserAnswer[] }
     | null;
   return parsed?.answers ?? undefined;
+}
+
+// ─── [WAVE64-askUser] Live partial-args scan (web s4 `$.questions.*` port) ──
+//
+// The web's streaming tool-args parser (bundle class s4, per-tool config
+// Do["AskUserQuestion"] = { paths: ["$.questions.*"], getInitialValue:
+// () => ({questions: []}) }) surfaces each COMPLETED question object the
+// moment its JSON closes — questions render LIVE while arguments stream.
+// The ports stored parsed_arguments = safeJsonParse(delta, {}) = {} for the
+// ENTIRE question phase, so the pending card showed Skip/Submit with ZERO
+// questions (proven by analysis/chatzai/sim_port_askuser.js).
+
+interface AskUserScan {
+  questions: AskUserQuestionItem[];
+  /** The raw arguments string parses as complete JSON (the "done" gate for
+   *  appending the synthetic Remarks input — web parity). */
+  complete: boolean;
+}
+
+const ASKUSER_SCAN_CACHE = new Map<string, { raw: string; scan: AskUserScan }>();
+const ASKUSER_SCAN_CACHE_MAX = 120;
+
+/** Structural scan of a PARTIAL arguments string: finds the "questions"
+ *  array and extracts every balanced top-level object inside it. String/
+ *  escape aware — escaped quotes inside question text never break the
+ *  brace matching. Never throws; unparsable objects are skipped. */
+export function scanAskUserQuestionsFromPartial(raw: string): AskUserQuestionItem[] {
+  const out: AskUserQuestionItem[] = [];
+  if (typeof raw !== 'string' || raw.length === 0) return out;
+  const m = /"questions"\s*:\s*\[/.exec(raw);
+  if (!m) return out;
+  let i = m.index + m[0].length;
+  let depth = 0;
+  let inStr = false;
+  let objStart = -1;
+  for (; i < raw.length; i++) {
+    const c = raw[i];
+    if (inStr) {
+      if (c === '\\') { i++; continue; } // skip the escaped char
+      if (c === '"') inStr = false;
+      continue;
+    }
+    if (c === '"') { inStr = true; continue; }
+    if (c === '{') {
+      if (depth === 0) objStart = i;
+      depth++;
+      continue;
+    }
+    if (c === '}') {
+      depth--;
+      if (depth === 0 && objStart >= 0) {
+        const objRaw = raw.slice(objStart, i + 1);
+        try {
+          const obj = JSON.parse(objRaw) as AskUserQuestionItem;
+          if (obj && typeof obj === 'object' && (obj.question != null || obj.header != null)) {
+            out.push(obj);
+          }
+        } catch {
+          // unparseable complete object (should not happen — braces
+          // balanced) — skip rather than fail the scan
+        }
+        objStart = -1;
+      }
+      continue;
+    }
+    if (depth === 0 && c === ']') break; // array closed
+  }
+  return out;
+}
+
+function askUserScanOf(call: ToolCallItem | undefined | null): AskUserScan {
+  const raw = call?.function?.arguments;
+  if (typeof raw !== 'string' || raw.length === 0) return { questions: [], complete: false };
+  const key = call?.id ?? raw.slice(0, 64);
+  const hit = ASKUSER_SCAN_CACHE.get(key);
+  if (hit && hit.raw === raw) return hit.scan;
+  const complete = safeJsonParse<unknown>(raw, null) !== null;
+  const direct = extractAskUserQuestions(safeJsonParse<Record<string, unknown>>(raw, {}));
+  const questions = direct.length > 0 ? direct : scanAskUserQuestionsFromPartial(raw);
+  const scan: AskUserScan = { questions, complete };
+  if (ASKUSER_SCAN_CACHE.size >= ASKUSER_SCAN_CACHE_MAX) {
+    const oldest = ASKUSER_SCAN_CACHE.keys().next().value;
+    if (oldest !== undefined) ASKUSER_SCAN_CACHE.delete(oldest);
+  }
+  ASKUSER_SCAN_CACHE.set(key, { raw, scan });
+  return scan;
+}
+
+/** The renderer-facing questions accessor — LIVE during argument streaming
+ *  (partial scan), exact once the args complete. */
+export function askUserQuestionsOf(call: ToolCallItem | undefined | null): AskUserQuestionItem[] {
+  return askUserScanOf(call).questions;
+}
+
+/** True when the AskUserQuestion call's arguments parse as complete JSON —
+ *  the gate for appending the synthetic Remarks input (web appends it once
+ *  the tool call's arguments are done). */
+export function askUserArgsComplete(call: ToolCallItem | undefined | null): boolean {
+  return askUserScanOf(call).complete;
+}
+
+/** [WAVE64-askUser] Wedged-task guard: does this message END with a
+ *  PARKED AskUserQuestion (call present, no answers yet)? The quiet-close
+ *  attach loop's WEDGED-TASK RECOVERY (stopTask after 12 silent attaches)
+ *  must NEVER kill a turn the server parked for the user to answer — the
+ *  60 s pending-question window is silent by design. */
+export function hasPendingAskUserQuestion(m: Message | undefined | null): boolean {
+  if (!m || m.role !== 'assistant' || !Array.isArray(m.content_blocks)) return false;
+  for (let i = m.content_blocks.length - 1; i >= 0; i--) {
+    const b = m.content_blocks[i];
+    if (!isToolCallsBlock(b)) continue;
+    const calls = b.content;
+    for (let j = calls.length - 1; j >= 0; j--) {
+      const call = calls[j];
+      if (call?.function?.name === 'AskUserQuestion') {
+        return extractAskUserAnswers(resultAt(b, j)) === undefined;
+      }
+      return false; // a non-AskUser tool call after the last block start
+    }
+  }
+  return false;
+}
+
+/** [WAVE64-askUser] The interrupt-resume body riding extra.interrupt_resume
+ *  on the answer/skip send (web composer contract: submitPrompt →
+ *  {type:"input:prompt:submit", text:"_", extra:{interrupt_resume}}). */
+export interface AskUserResume {
+  message_id: string;
+  tool_call_id: string;
+  resume_type: 'AskUserQuestion';
+  payload: { answers?: AskUserAnswer[] };
+  skip: boolean;
+  /** Wire-friendly: lets the object ride ChatCompletionExtra.interrupt_resume
+   *  (types.ts's loose mirror) without a structural cast. */
+  [key: string]: unknown;
 }
 
 /** Human-readable prompt text for the follow-up user message (v1 contract:

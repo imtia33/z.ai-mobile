@@ -44,6 +44,7 @@ import { theme, resolveScheme, alpha } from '@/constants/tokens';
 import { ChatHeader } from '@/components/chat/ChatHeader';
 import { ChatInputBar, type ChatInputBarRef } from '@/components/chat/ChatInputBar';
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
+import type { AskUserCallRef } from '@/components/chat/blocks/AskUserQuestionCard';
 import { CaptchaModal } from '@/components/chat/CaptchaModal';
 import { CaptchaEngineView } from '@/components/chat/CaptchaEngineView';
 import {
@@ -61,6 +62,10 @@ import {
   createBlockAccumulator,
   decorateWithSubagentRecords,
   stripReasoningFromMessage,
+  hasPendingAskUserQuestion,
+  isToolCallsBlock,
+  type AskUserAnswer,
+  type AskUserResume,
   type BlockAccumulator,
 } from '@/lib/blocks';
 import { loadPreferredModel, savePreferredModel } from '@/lib/model-prefs';
@@ -88,7 +93,7 @@ import {
 // receiving agent can fetch the bytes itself when the platform's upload→
 // workspace delivery fails (see lib/file-fallback.ts for the evidence).
 import { buildFileFallbackNote } from '@/lib/file-fallback';
-import type { Message, MessageFile, Model } from '@/lib/types';
+import type { Message, MessageFile, Model, ContentBlock } from '@/lib/types';
 import { buildSceneExtra } from '@/lib/scene-cfg';
 // AGENT-MODE "Internal error" fix (2026-09-25): the chat send flow must run
 // the workspace-up gate before EVERY agent-scene completions — the web never
@@ -1437,6 +1442,19 @@ export default function ChatScreen() {
           const chat = chatIdRef.current;
           const running = tasks.some(t => t.chat_id && t.chat_id === chat);
           if (running) {
+            // [WAVE64-askUser] PARKED-QUESTION GUARD — a turn the server
+            // parked for the user to answer an AskUserQuestion is silent
+            // BY DESIGN for its whole 60 s window (no heartbeats the
+            // continue replays, no tokens). The wedged-task recovery must
+            // NOT stopTask it — check the live message tail for a pending
+            // question card first; leave the poller to keep listening.
+            const parkedMsg = messagesRef.current.find(m => m.id === attachId);
+            if (hasPendingAskUserQuestion(parkedMsg)) {
+              console.warn(
+                '[chat] attach retry exhausted on a parked AskUserQuestion — keeping the turn alive for the answer',
+              );
+              return;
+            }
             console.warn(
               '[chat] attach retry exhausted while /api/tasks/running still lists this chat — clearing the wedged task',
             );
@@ -3008,6 +3026,15 @@ export default function ChatScreen() {
      *  captcha park keeps the same id (the server accepted it before
      *  challenging). */
     parkedFromBusy?: boolean;
+    /** [WAVE64-askUser] INTERRUPT-RESUME TURN — set when this send answers a
+     *  parked AskUserQuestion (the web composer contract): the body carries
+     *  text "_" + extra.interrupt_resume {message_id, tool_call_id,
+     *  resume_type, payload, skip}; the server rewrites the pending tool
+     *  call's result server-side and continues the SAME assistant row.
+     *  resumeSeedBlocks seeds the accumulator from the parked message so the
+     *  continuation appends after the question card instead of replacing it. */
+    interruptResume?: AskUserResume;
+    resumeSeedBlocks?: ContentBlock[];
   }
 
   /**
@@ -3787,6 +3814,15 @@ export default function ChatScreen() {
     // Fresh block pipeline per attempt (captcha retry re-streams from zero).
     blockAccumulatorRef.current = null;
     blocksModeRef.current = false;
+    // [WAVE64-askUser] EXCEPT the interrupt-resume turn: its accumulator
+    // seeds from the PARKED message's blocks so the continuation streams
+    // into the same assistant row (the question card stays put; new blocks
+    // append after it — the web's same-row continuation).
+    if (spec.resumeSeedBlocks && spec.resumeSeedBlocks.length > 0) {
+      blockAccumulatorRef.current = createBlockAccumulator();
+      blockAccumulatorRef.current.seedBlocks(spec.resumeSeedBlocks);
+      blocksModeRef.current = true;
+    }
 
     // Deferred assistant bubble (user: "show the messages only if there is
     // messages, don't try to force it"): the empty bubble is NOT mounted by
@@ -4053,7 +4089,12 @@ export default function ChatScreen() {
         // WEB PARITY (2026-09-25): the web's wire fn destructures
         // `extra:xr={}` and ALWAYS rides the key ({} minimum) — omitting it
         // entirely is an off-contract shape.
-        extra: sceneExtra ?? {},
+        // [WAVE64-askUser] an interrupt-resume turn merges the
+        // AskUserQuestion payload into extra — the server rewrites the
+        // pending tool call's result from it.
+        extra: spec.interruptResume
+          ? { ...(sceneExtra ?? {}), interrupt_resume: spec.interruptResume }
+          : sceneExtra ?? {},
         features: {
           image_generation: false,
           web_search: false,
@@ -4616,7 +4657,8 @@ export default function ChatScreen() {
   }, []);
 
   /** Task 39-3: `composerAttachments` are the chips the user is sending
-   *  with (default [] — ChatMessageBubble's onAskSubmit calls text-only).
+   *  with (default [] — the [WAVE64-askUser] resume path bypasses this
+   *  entirely: it never carries composer chips).
    *  Only chips whose upload SETTLED as 'uploaded' become turn files; an
    *  in-flight chip can never reach here (the composer blocks send while
    *  uploading) and an 'error' chip is skipped (its failure already toasted
@@ -4970,6 +5012,140 @@ export default function ChatScreen() {
       await persistTurn();
     }
   }, [chatId, sessionId, selectedModelName, messages, isAgentMode, applyMessages, persistTurn, runStream, parkTurnForCaptcha, discardFailedAssistant, attachLiveStream, probeRunningTasks, setIsStreaming, hasLiveSendTransport, token]);
+
+  /** [WAVE64-askUser] AskUserQuestion answers → the INTERRUPT-RESUME send
+   *  (web composer contract, analysis/chatzai/FINDINGS-askuser.md §3 —
+   *  Windows ChatScreen handleAskUserResume parity).
+   *
+   *  The old plain-text follow-up could NEVER be delivered: the 100%-
+   *  detection send guard blocked it while the parked turn sat done:false
+   *  ("Still generating" toast, answer silently dropped) and the body lacked
+   *  extra.interrupt_resume, so even a forced send could not rewrite the
+   *  pending tool call. This path is the ONE sanctioned send into a running
+   *  turn:
+   *    · detaches the quiet-close attach loop (the resume SEND owns the wire);
+   *    · flips the card locally (results[i] set on the parked row — the
+   *      accumulator seeds from the SAME injected blocks, so the continuation
+   *      snapshot keeps the answered state and never reverts it);
+   *    · sends messages [{role:'user', content:'_'}] + extra.interrupt_resume
+   *      {message_id, tool_call_id, resume_type:'AskUserQuestion',
+   *      payload:{answers}|{}, skip} — v2 anchors current_user_message_id
+   *      (fresh id for the "_" row) + _parent_id (the parked assistant row —
+   *      the tree leaf) and reuses the parked assistant id so the server
+   *      continues the SAME row;
+   *    · suppresses the "_" user bubble locally (nothing optimistic mounts);
+   *    · routes a missing captcha mint through the SAME parked-turn retry
+   *      machinery as a normal send (the spec carries interruptResume +
+   *      resumeSeedBlocks through parkTurnForCaptcha unchanged). */
+  const handleAskUserResume = useCallback(
+    async (payload: { answers?: AskUserAnswer[]; skip: boolean }, ref: AskUserCallRef) => {
+      const activeChatId = chatIdRef.current;
+      if (!activeChatId) return;
+      // The parked row must still be the live tail.
+      const parked = messagesRef.current.find(m => m.id === ref.messageId && m.role === 'assistant');
+      if (!parked || !Array.isArray(parked.content_blocks)) return;
+
+      // (a) Inject the answer result into the parked row's blocks — flips
+      //     the card to the answered/skipped state immediately.
+      const injectedBlocks = parked.content_blocks.map(b => {
+        if (!isToolCallsBlock(b)) return b;
+        const idx = b.content.findIndex(
+          c => c?.id === ref.toolCallId && c?.function?.name === 'AskUserQuestion',
+        );
+        if (idx < 0) return b;
+        const results = Array.isArray(b.results) ? [...b.results] : [];
+        results[idx] = {
+          status: 'completed',
+          content: payload.skip ? 'skipped' : JSON.stringify({ answers: payload.answers ?? [] }),
+        };
+        return { ...b, results };
+      });
+      applyMessages(prev =>
+        prev.map(m => (m.id === ref.messageId ? { ...m, content_blocks: injectedBlocks } : m)),
+      );
+
+      // (b) The resume SEND owns the wire: kill the quiet-close attach loop
+      //     listening to the parked turn (detachStream aborts + resets the
+      //     block pipeline + attach-retry hygiene).
+      detachStream();
+
+      // (c) Build the interrupt-resume spec. No "_" user bubble mounts —
+      //     runStream's ensureAssistantBubble no-ops (the parked row is
+      //     already in the list) and nothing else adds a user row on this
+      //     path (handleSend's optimistic mount is bypassed entirely).
+      const resume: AskUserResume = {
+        message_id: ref.messageId,
+        tool_call_id: ref.toolCallId,
+        resume_type: 'AskUserQuestion',
+        payload: payload.skip ? {} : { answers: payload.answers ?? [] },
+        skip: !!payload.skip,
+      };
+      const userMsgId = uuidv4();
+      const spec: TurnSpec = {
+        activeChatId,
+        activeSessionId: sessionId || activeChatId,
+        activeModel: modelRef.current,
+        text: '_',
+        wireText: '_',
+        files: [],
+        composerAttachments: [],
+        userMsgId,
+        userMsgParentId: ref.messageId, // v2 anchor: the tree leaf (the parked row)
+        assistantId: ref.messageId, // same-row continuation
+        assistantMsg: { ...parked, content_blocks: injectedBlocks },
+        agentMode: isAgentModeRef.current,
+        cfg: { ...configRef.current },
+        sentWithParam: false, // corrected below when the mint resolves
+        isFirstTurn: false,
+        interruptResume: resume,
+        resumeSeedBlocks: injectedBlocks,
+      };
+
+      followBottomRef.current = true;
+      setIsStreaming(true);
+      try {
+        // Same BN()-parity mint as a normal send — a token-less resume
+        // routes into the parked-turn + silent-solve machinery.
+        const captchaToken = await requestCaptchaToken(15000);
+        spec.sentWithParam = !!captchaToken;
+        if (!captchaToken) {
+          captchaAttemptsRef.current = 1;
+          setIsStreaming(false);
+          parkTurnForCaptcha(spec);
+          return;
+        }
+        // ── IN-FLIGHT HARD LOCK (same contract as handleSend) ──
+        if (hasLiveSendTransport() || busyRetryRef.current !== null) {
+          throw new Error('Another message is already in flight in this chat.');
+        }
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+        captchaAttemptsRef.current = 0;
+        await runStream(spec, controller, captchaToken);
+      } catch (err) {
+        console.error('[chat] askUser resume error:', err);
+        showErrorToast(err, 'Failed to submit answers');
+        // Never discard the parked row here — the injected answers stay
+        // visible; only release the streaming flag when no live transport
+        // remains (a racing live stream must keep its pause button).
+        if (!hasLiveSendTransport()) setIsStreaming(false);
+      }
+    },
+    [applyMessages, detachStream, persistTurn, parkTurnForCaptcha, runStream, sessionId, setIsStreaming, hasLiveSendTransport],
+  );
+
+  const handleAskSubmit = useCallback(
+    (answers: AskUserAnswer[], ref: AskUserCallRef) => {
+      void handleAskUserResume({ answers, skip: false }, ref);
+    },
+    [handleAskUserResume],
+  );
+  const handleAskSkip = useCallback(
+    (ref: AskUserCallRef) => {
+      void handleAskUserResume({ skip: true }, ref);
+    },
+    [handleAskUserResume],
+  );
 
   const handleStop = useCallback(() => {
     // Which turn is live? Attach mode listens by message id; an own turn by
@@ -5359,12 +5535,13 @@ export default function ChatScreen() {
             && item.id === messagesRef.current[messagesRef.current.length - 1]?.id
             && item.role === 'assistant'
           }
-          onAskSubmit={(text: string) => handleSendRef.current(text, [])}
+          onAskSubmit={handleAskSubmit}
+          onAskSkip={handleAskSkip}
           onRetry={canRetry ? () => handleRegenerate(item.id) : undefined}
         />
       </RowMountReporterMemo>
     );
-  }, [handleRowMounted, handleRegenerate]);
+  }, [handleRowMounted, handleRegenerate, handleAskSubmit, handleAskSkip]);
 
   return (
     <ScreenContainer>

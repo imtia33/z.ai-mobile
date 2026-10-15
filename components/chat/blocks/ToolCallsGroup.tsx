@@ -18,20 +18,22 @@ import { Chip, useThemeColor } from 'heroui-native';
 import Reanimated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 import {
+  askUserArgsComplete,
+  askUserQuestionsOf,
   describeToolCall,
   extractAskUserAnswers,
-  extractAskUserQuestions,
   isCallLoading,
   isDelegateCall,
   parseArgs,
   resultAt,
   statusTone,
   toolGroupStats,
+  type AskUserAnswer,
   type ToolCallsBlock,
 } from '@/lib/blocks';
 import { ToolIconChip, ToolInlineLabel } from './ToolCallCard';
 import { TextShimmer } from '../TextShimmer';
-import { AskUserQuestionCard } from './AskUserQuestionCard';
+import { AskUserQuestionCard, type AskUserCallRef } from './AskUserQuestionCard';
 import { DelegateBody } from './DelegateRow';
 import { ToolDetailModal, type ToolDetail } from './ToolDetailModal';
 
@@ -39,9 +41,11 @@ export interface ToolCallsGroupProps {
   block: ToolCallsBlock;
   /** The assistant message is done — every call renders terminal. */
   messageDone: boolean;
-  /** AskUserQuestion submit/skip → routed to the send path (new user
-   *  message, web interrupt_resume v1). */
-  onAskSubmit?: (text: string) => void;
+  /** [WAVE64-askUser] AskUserQuestion answer/skip → the interrupt-resume
+   *  send path (handleAskUserResume), carrying the parked call identity. */
+  messageId?: string;
+  onAskSubmit?: (answers: AskUserAnswer[], ref: AskUserCallRef) => void;
+  onAskSkip?: (ref: AskUserCallRef) => void;
   /** Hide the group's own "Ran N tools" header — used when this group is
    *  a step inside a SubagentChain accordion (single header upstream). */
   compact?: boolean;
@@ -50,7 +54,9 @@ export interface ToolCallsGroupProps {
 export const ToolCallsGroup = memo(function ToolCallsGroup({
   block,
   messageDone,
+  messageId,
   onAskSubmit,
+  onAskSkip,
   compact = false,
 }: ToolCallsGroupProps) {
   const [muted, separator] = useThemeColor(['muted', 'separator']);
@@ -81,7 +87,9 @@ export const ToolCallsGroup = memo(function ToolCallsGroup({
           index={i}
           isLast={i === calls.length - 1}
           messageDone={messageDone}
+          messageId={messageId}
           onAskSubmit={onAskSubmit}
+          onAskSkip={onAskSkip}
           onPress={setDetail}
           muted={muted}
           separator={separator}
@@ -98,7 +106,9 @@ interface RowProps {
   index: number;
   isLast: boolean;
   messageDone: boolean;
-  onAskSubmit?: (text: string) => void;
+  messageId?: string;
+  onAskSubmit?: (answers: AskUserAnswer[], ref: AskUserCallRef) => void;
+  onAskSkip?: (ref: AskUserCallRef) => void;
   onPress?: (detail: ToolDetail) => void;
   muted: string;
   separator: string;
@@ -109,7 +119,9 @@ const ToolCallRow = memo(function ToolCallRow({
   index,
   isLast,
   messageDone,
+  messageId,
   onAskSubmit,
+  onAskSkip,
   onPress,
   muted,
   separator,
@@ -121,17 +133,25 @@ const ToolCallRow = memo(function ToolCallRow({
 
   // The questionnaire tool renders as its interactive card (pending) or
   // its answers summary card (done) — never as a timeline row.
+  // [WAVE64-askUser] askUserQuestionsOf = LIVE partial scan while the
+  // arguments stream (web s4 $.questions.* parity — the card fills in as
+  // each question object closes). The structured callbacks carry the
+  // parked call identity for the interrupt-resume send.
   if (name === 'AskUserQuestion') {
-    const args = parseArgs(call);
     const answers = extractAskUserAnswers(result);
+    const toolCallId = call?.id ? String(call.id) : '';
+    const ref: AskUserCallRef = { messageId: messageId ?? '', toolCallId };
+    const interactive = !!onAskSubmit && !!onAskSkip && toolCallId && !!messageId;
     return (
       <View style={styles.askWrap}>
         <AskUserQuestionCard
-          questions={extractAskUserQuestions(args)}
+          questions={askUserQuestionsOf(call)}
           answers={answers}
           pending={loading || (!messageDone && answers === undefined)}
-          onSubmit={text => onAskSubmit?.(text)}
-          onSkip={() => onAskSubmit?.('(skipped the questions — continue with your best judgment)')}
+          argsComplete={askUserArgsComplete(call)}
+          callRef={interactive ? ref : null}
+          onSubmit={interactive ? onAskSubmit : undefined}
+          onSkip={interactive ? onAskSkip : undefined}
         />
       </View>
     );

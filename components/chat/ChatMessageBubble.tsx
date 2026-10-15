@@ -72,14 +72,17 @@ import { ToolCallsGroup } from './blocks/ToolCallsGroup';
 import { SubagentChain } from './blocks/SubagentChain';
 import { TodoListCard } from './blocks/TodoListCard';
 import { GlmSegmentView } from './blocks/GlmBlockCards';
+import type { AskUserAnswer } from '@/lib/blocks';
+import type { AskUserCallRef } from './blocks/AskUserQuestionCard';
 import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/tokens';
 
 export interface ChatMessageBubbleProps {
   message: Message;
   isStreaming?: boolean;
-  /** AskUserQuestion submit/skip → routed to the send path (a new user
-   *  message carries the answers — web interrupt_resume contract v1). */
-  onAskSubmit?: (text: string) => void;
+  /** [WAVE64-askUser] AskUserQuestion answer/skip → the interrupt-resume
+   *  send path (handleAskUserResume), carrying the parked call identity. */
+  onAskSubmit?: (answers: AskUserAnswer[], ref: AskUserCallRef) => void;
+  onAskSkip?: (ref: AskUserCallRef) => void;
   /** [WAVE14-S3 retry parity] Regenerate affordance — set ONLY on the
    *  eligible LAST completed, error-free assistant row while nothing
    *  streams (the screen derives eligibility; desktop MessageList.tsx
@@ -480,12 +483,16 @@ function BlocksPipeline({
   blocks,
   isStreaming,
   messageDone,
+  messageId,
   onAskSubmit,
+  onAskSkip,
 }: {
   blocks: ContentBlock[];
   isStreaming: boolean;
   messageDone: boolean;
-  onAskSubmit?: (text: string) => void;
+  messageId?: string;
+  onAskSubmit?: (answers: AskUserAnswer[], ref: AskUserCallRef) => void;
+  onAskSkip?: (ref: AskUserCallRef) => void;
 }) {
   const groups = useMemo(() => groupChainSegments(blocks), [blocks]);
   const lastGroup = groups.length - 1;
@@ -520,7 +527,9 @@ function BlocksPipeline({
               subagentSerial={g.subagentSerial}
               active={active}
               messageDone={messageDone}
+              messageId={messageId}
               onAskSubmit={onAskSubmit}
+              onAskSkip={onAskSkip}
             />
           );
         }
@@ -546,7 +555,9 @@ function BlocksPipeline({
                 subagentSerial={null}
                 active={active}
                 messageDone={messageDone}
+                messageId={messageId}
                 onAskSubmit={onAskSubmit}
+                onAskSkip={onAskSkip}
               />
             );
           }
@@ -560,7 +571,9 @@ function BlocksPipeline({
                   key={`grp-${gi}`}
                   block={only}
                   messageDone={messageDone}
+                  messageId={messageId}
                   onAskSubmit={onAskSubmit}
+                  onAskSkip={onAskSkip}
                 />
               );
             }
@@ -571,7 +584,9 @@ function BlocksPipeline({
                 subagentSerial={null}
                 active={active}
                 messageDone={messageDone}
+                messageId={messageId}
                 onAskSubmit={onAskSubmit}
+                onAskSkip={onAskSkip}
               />
             );
           }
@@ -678,13 +693,15 @@ function AssistantMessageView({
   message,
   isStreaming,
   onAskSubmit,
+  onAskSkip,
   onRetry,
   tokens,
   styles,
 }: {
   message: Message;
   isStreaming: boolean;
-  onAskSubmit?: (text: string) => void;
+  onAskSubmit?: (answers: AskUserAnswer[], ref: AskUserCallRef) => void;
+  onAskSkip?: (ref: AskUserCallRef) => void;
   onRetry?: () => void;
   tokens: ColorPalette;
   styles: Styles;
@@ -721,7 +738,9 @@ function AssistantMessageView({
           blocks={message.content_blocks!}
           isStreaming={isStreaming}
           messageDone={messageDone}
+          messageId={message.id}
           onAskSubmit={onAskSubmit}
+          onAskSkip={onAskSkip}
         />
       ) : (
         <>
@@ -777,7 +796,7 @@ function AssistantMessageView({
 
 // ─── Root + memo ─────────────────────────────────────────────────────────
 
-function ChatMessageBubbleImpl({ message, isStreaming = false, onAskSubmit, onRetry }: ChatMessageBubbleProps) {
+function ChatMessageBubbleImpl({ message, isStreaming = false, onAskSubmit, onAskSkip, onRetry }: ChatMessageBubbleProps) {
   // theme(scheme) — the sanctioned palette (replaces the amplifyTokens shadow
   // palette; the Amplify token keys map 1:1 onto the elements.* compat layer).
   const scheme = resolveScheme(useColorScheme()); // Rule 5: dark-first default
@@ -793,6 +812,7 @@ function ChatMessageBubbleImpl({ message, isStreaming = false, onAskSubmit, onRe
       message={message}
       isStreaming={isStreaming}
       onAskSubmit={onAskSubmit}
+      onAskSkip={onAskSkip}
       onRetry={onRetry}
       tokens={tokens}
       styles={styles}
