@@ -19,10 +19,14 @@
  *   - Delete → DELETE /api/v1/chats/{id} (R3 C5), confirmed via RN
  *     Alert.alert with the same copy as Amplify's delete dialog
  *     (Menu.client.tsx:525–534: "Delete Chat?" / "You are about to delete…").
- *   - Rename is DEFERRED: there is NO title-only endpoint. Rename = GET
- *     /chats/{id} + POST /chats/{id} full-replace with the title swapped
- *     (review-4e §7.3) — doing it from a summary-only row would wipe
- *     history (LWW). Surfaced in the menu with an explanatory notice.
+ *   - Rename → POST /api/v1/chats/{id} with body {chat:{title}} — a
+ *     title-only PARTIAL update. [round 45, from the live web bundle
+ *     prod-fe-1.1.103: the web's rename is exactly `V1(token, id,
+ *     {title})` — NO GET, NO full-replace.] The old "no title-only endpoint
+ *     → would wipe history (LWW)" assumption was WRONG; renaming from a
+ *     summary-only row is safe. UX mirrors the web's inline edit: the row
+ *     title swaps to a focused TextInput (Enter saves, Escape/backdrop
+ *     cancels, blur saves when changed — web keydown handlers parity).
  *   - Archive is DEFERRED: lib/chat-api.ts has no archiveChat() yet — add
  *     POST /api/v1/chats/{id}/archive body {archived:true} (R3 P2) and
  *     wire it here.
@@ -37,8 +41,8 @@
  *
  * RULES.md: every string inside <Text>; menu items ≥ 44px tall.
  */
-import React, { memo } from 'react';
-import { View, Text, Pressable, useColorScheme, Alert, StyleSheet } from 'react-native';
+import React, { memo, useCallback, useRef, useState } from 'react';
+import { View, Text, TextInput, Pressable, useColorScheme, Alert, StyleSheet } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { theme, resolveScheme, dropdownShadowStyle } from '@/constants/tokens';
@@ -76,6 +80,9 @@ interface HistoryRowProps {
   /** Drawer-owned STABLE callback — Delete (DELETE /chats/{id} — confirmed
    *  below via Alert.alert). */
   onDelete: (chatId: string) => void;
+  /** Drawer-owned STABLE callback — Rename (POST /chats/{id} body
+   *  {chat:{title}} — called with the TRIMMED non-empty new title). */
+  onRename: (chatId: string, nextTitle: string) => void;
 }
 
 function HistoryRowImpl({
@@ -88,6 +95,7 @@ function HistoryRowImpl({
   onOpen,
   onTogglePin,
   onDelete,
+  onRename,
 }: HistoryRowProps) {
   const scheme = resolveScheme(useColorScheme());
   const c = theme(scheme);
@@ -119,13 +127,33 @@ function HistoryRowImpl({
     );
   };
 
-  const handleRenamePress = () => {
+  // [round 45] INLINE RENAME (web parity — the web swaps the row title for a
+  // focused `chat-title-input-{id}` input). Enter commits, Escape is not a
+  // mobile gesture so the backdrop tap + empty draft are the cancel paths,
+  // blur commits when the draft changed (web keydown/blur handlers parity).
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const inputRef = useRef<TextInput>(null);
+
+  const commitRename = useCallback(
+    (raw: string) => {
+      const next = raw.trim();
+      setRenaming(false);
+      // Web guards: empty → error toast ("Title cannot be an empty
+      // string."), unchanged → no request.
+      if (!next || next === chat.title.trim()) return;
+      onRename(chat.id, next);
+    },
+    [chat.id, chat.title, onRename],
+  );
+
+  const startRename = useCallback(() => {
     onMenuOpenChange(rowKey, false);
-    // Deferred (review-4e §7.3): no title-only endpoint in R1–R12. Rename
-    // needs GET /chats/{id} + POST /chats/{id} full-replace; from a summary
-    // row that would clobber server history (LWW trap).
-    Alert.alert('Rename coming soon', 'Renaming will be available in a future update.');
-  };
+    setRenameDraft(chat.title); // raw title — web prefills e.title, not the placeholder
+    setRenaming(true);
+    // Focus on the next paint (the input mounts with this state flip).
+    requestAnimationFrame(() => inputRef.current?.focus());
+  }, [chat.title, onMenuOpenChange, rowKey]);
 
   const handlePinPress = () => {
     onMenuOpenChange(rowKey, false);
@@ -134,28 +162,49 @@ function HistoryRowImpl({
 
   return (
     <View style={[styles.rowWrap, isActive && { backgroundColor: activeRowBg }]}>
-      <Pressable
-        onPress={() => onOpen(chat)}
-        onLongPress={() => onMenuOpenChange(rowKey, true)}
-        delayLongPress={350}
-        accessibilityRole="button"
-        accessibilityLabel={displayLabel}
-        style={({ pressed }) => [
-          styles.row,
-          { opacity: pressed && !isActive ? 0.7 : 1 },
-        ]}
-      >
-        <Text
-          numberOfLines={1}
+      {renaming ? (
+        /* Inline rename input — the web's `chat-title-input-{id}` parity:
+         * single-line, fills the row, submit commits + blur commits. */
+        <TextInput
+          ref={inputRef}
+          value={renameDraft}
+          onChangeText={setRenameDraft}
+          onSubmitEditing={() => commitRename(renameDraft)}
+          onBlur={() => commitRename(renameDraft)}
+          accessible
+          accessibilityLabel="Rename chat"
+          maxLength={200}
+          selectTextOnFocus
           style={[
             styles.title,
-            { color: isActive ? activeTextColor : textColor },
-            isPlaceholder && { color: placeholderColor, fontStyle: 'italic' as const },
+            styles.renameInput,
+            { color: activeTextColor, borderColor, backgroundColor: menuBg },
+          ]}
+        />
+      ) : (
+        <Pressable
+          onPress={() => onOpen(chat)}
+          onLongPress={() => onMenuOpenChange(rowKey, true)}
+          delayLongPress={350}
+          accessibilityRole="button"
+          accessibilityLabel={displayLabel}
+          style={({ pressed }) => [
+            styles.row,
+            { opacity: pressed && !isActive ? 0.7 : 1 },
           ]}
         >
-          {displayLabel}
-        </Text>
-      </Pressable>
+          <Text
+            numberOfLines={1}
+            style={[
+              styles.title,
+              { color: isActive ? activeTextColor : textColor },
+              isPlaceholder && { color: placeholderColor, fontStyle: 'italic' as const },
+            ]}
+          >
+            {displayLabel}
+          </Text>
+        </Pressable>
+      )}
 
       {/* Trailing ⋯ — always-visible row action (hover-actions replacement) */}
       <Pressable
@@ -183,14 +232,13 @@ function HistoryRowImpl({
           {/* ⋯ menu — plain RN Views (no new deps) */}
           <View style={[styles.menu, dropdownShadowStyle(scheme), { backgroundColor: menuBg, borderColor }]}>
             <Pressable
-              onPress={handleRenamePress}
+              onPress={startRename}
               accessibilityRole="button"
               accessibilityLabel="Rename chat"
               style={({ pressed }) => [styles.menuItem, { opacity: pressed ? 0.6 : 1 }]}
             >
               <Icon name="pencil" size={16} color={textColor} />
               <Text style={[styles.menuItemLabel, { color: textColor }]}>Rename</Text>
-              <Text style={[styles.menuItemNote, { color: placeholderColor }]}>Soon</Text>
             </Pressable>
 
             <View style={{ height: StyleSheet.hairlineWidth, backgroundColor: borderColor }} />
@@ -234,11 +282,13 @@ function HistoryRowImpl({
  *    a fresh fetch (present()/refresh()/title SSE) naturally re-renders.
  *  - rowKey / isActive / pinned / menuOpen as scalars — a ⋯-menu toggle
  *    flips `menuOpen` for exactly ONE row, so only that row re-renders.
- *  - the four callbacks by reference — all drawer-owned useCallbacks with
+ *  - the five callbacks by reference — all drawer-owned useCallbacks with
  *    stable deps (inline arrows at the call site would defeat this).
  *
  * useColorScheme stays INSIDE the impl: React.memo blocks prop-driven
  * re-renders, not hook-driven ones, so scheme flips still repaint the row.
+ * The inline-rename state (renaming/renameDraft) is LOCAL — editing never
+ * trips the comparator.
  */
 export const HistoryRow = memo(
   HistoryRowImpl,
@@ -251,7 +301,8 @@ export const HistoryRow = memo(
     a.onMenuOpenChange === b.onMenuOpenChange &&
     a.onOpen === b.onOpen &&
     a.onTogglePin === b.onTogglePin &&
-    a.onDelete === b.onDelete,
+    a.onDelete === b.onDelete &&
+    a.onRename === b.onRename,
 );
 HistoryRow.displayName = 'HistoryRow';
 
@@ -306,5 +357,15 @@ const styles = StyleSheet.create({
   },
   menuItemNote: {
     fontSize: 11,
+  },
+  /** [round 45] inline rename input — the row title's geometry plus a
+   *  subtle field look (the web's inline `chat-title-input-{id}` parity). */
+  renameInput: {
+    minHeight: 44, // RULES.md touch target
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
+    borderRadius: 8,
+    marginVertical: 2,
   },
 });

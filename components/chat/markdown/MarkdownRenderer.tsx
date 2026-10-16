@@ -44,6 +44,7 @@ import MaterialCommunityIcons from 'react-native-vector-icons/MaterialCommunityI
 import remend from 'remend';
 
 import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/tokens';
+import { markdownFontFace } from '@/lib/font-prefs';
 
 import { CodeBlock } from './CodeBlock';
 import { MarkdownTable } from './MarkdownTable';
@@ -139,6 +140,9 @@ interface InlineCtx {
   pillWrap: ViewStyle;
   pillText: TextStyle;
   paraFlow: ViewStyle;
+  /** [round 45] markdown-font faces for this render (null = default). */
+  mdRegular: string | null;
+  mdSemibold: string | null;
   selectable: boolean;
   isDark: boolean;
 }
@@ -151,8 +155,18 @@ function renderSpans(spans: Span[], ctx: InlineCtx, keyPrefix: string): React.Re
         return <Text key={key}>{span.text}</Text>;
       case 'strong':
         // strong { font-weight: 650; color: textPrimary } — RN has no 650
+        // [round 45] markdown-font knob: the semibold FACE carries the
+        // weight (numeric 600 would double-match on iOS custom families).
         return (
-          <Text key={key} style={{ fontWeight: '600', color: ctx.tokens.elements.textPrimary }}>
+          <Text
+            key={key}
+            style={{
+              ...(ctx.mdSemibold
+                ? { fontFamily: ctx.mdSemibold, fontWeight: 'normal' as const }
+                : { fontWeight: '600' as const }),
+              color: ctx.tokens.elements.textPrimary,
+            }}
+          >
             {renderSpans(span.children, ctx, key)}
           </Text>
         );
@@ -217,6 +231,11 @@ const HEADING_SCALE_REASONING = [22, 20, 18, 16, 15, 14]; // was [23,21,19,17,15
 const HEADING_SCALE_THOUGHT = [18, 17, 15, 14, 13, 12]; // z.ai thought block — smaller, muted
 
 function makeStyles(c: ColorPalette, variant: MarkdownVariant) {
+  // [round 45] markdown-font knob (lib/font-prefs.tsx): prose faces for the
+  // JS fallback pipeline. Face names carry the weight — numeric
+  // fontWeight is neutralized so iOS does not double-match custom families.
+  const mdRegular = markdownFontFace();
+  const mdSemibold = markdownFontFace('600');
   const isAnswer = variant === 'answer';
   // 'thought' = z.ai web thinking-chain step content (thoughtblockidea.txt):
   // blockquote text-sm(14px) leading-6(24px) text-black/40 dark:text-white/40.
@@ -243,6 +262,7 @@ function makeStyles(c: ColorPalette, variant: MarkdownVariant) {
   const base: TextStyle = {
     fontSize: baseFontSize,
     lineHeight,
+    ...(mdRegular ? { fontFamily: mdRegular } : {}),
     color: isAnswer ? c.elements.textPrimary : isThought ? `${c.foreground}66` : c.elements.textSecondary,
   };
 
@@ -300,7 +320,9 @@ function makeStyles(c: ColorPalette, variant: MarkdownVariant) {
     ...base,
     fontSize: headingScale[level - 1],
     lineHeight: Math.round(headingScale[level - 1] * 1.3), // heading line-height 1.3
-    fontWeight: '600', // font-weight: 650 (closest RN step)
+    ...(mdSemibold
+      ? { fontFamily: mdSemibold, fontWeight: 'normal' as const }
+      : { fontWeight: '600' as const }), // font-weight: 650 (closest RN step)
     color: isThought ? `${c.foreground}66` : c.elements.textPrimary,
     marginTop: isFirst ? 0 : headingTop,
     marginBottom: blockMargin,
@@ -324,6 +346,9 @@ function makeStyles(c: ColorPalette, variant: MarkdownVariant) {
     heading,
     liGap,
     listIndent,
+    // [round 45] faces for InlineCtx (strong spans pick these up).
+    mdRegular,
+    mdSemibold,
     paragraph: { ...base, marginBottom: blockMargin } as TextStyle,
     quote: {
       // blockquote: padding 2px 1em; textSecondary; 3px left border; bg depth-2;
@@ -738,10 +763,12 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
       pillWrap: s.pillWrap,
       pillText: s.pillText,
       paraFlow: s.paraFlow,
+      mdRegular: s.mdRegular,
+      mdSemibold: s.mdSemibold,
       selectable: !streaming,
       isDark,
     }),
-    [c, variant, s.inlineCode, s.pillWrap, s.pillText, s.paraFlow, streaming, isDark],
+    [c, variant, s.inlineCode, s.pillWrap, s.pillText, s.paraFlow, s.mdRegular, s.mdSemibold, streaming, isDark],
   );
 
   if (!content) return null;
@@ -1077,6 +1104,8 @@ export function MarkdownTableView({ block, variant = 'answer' }: MarkdownTableVi
       pillWrap: s.pillWrap,
       pillText: s.pillText,
       paraFlow: s.paraFlow,
+      mdRegular: s.mdRegular,
+      mdSemibold: s.mdSemibold,
       selectable: true,
       isDark,
     }),

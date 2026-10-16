@@ -20,6 +20,7 @@ import * as Clipboard from 'expo-clipboard';
 
 import { SessionProvider } from '@/lib/session';
 import { ThemeProvider as AppThemeProvider, useAppTheme } from '@/lib/theme';
+import { FontPrefsProvider, useFontPrefs } from '@/lib/font-prefs';
 import { ToastHost, sanitizeDisplayedErrorText } from '@/lib/toast';
 import { WorkspaceLimitHost } from '@/components/workbench/limit-modal';
 import { theme } from '@/constants/tokens';
@@ -71,7 +72,12 @@ export default function RootLayout() {
         <LicenseGate>
           <SessionProvider>
             <AppThemeProvider>
-              <RootShell />
+              {/* [round 45] font prefs — app font + markdown font (two
+                  independent user picks). Must wrap RootShell so the shell
+                  can gate on fontsReady + re-key the navigator on fontEpoch. */}
+              <FontPrefsProvider>
+                <RootShell />
+              </FontPrefsProvider>
             </AppThemeProvider>
           </SessionProvider>
         </LicenseGate>
@@ -262,6 +268,12 @@ function RootShell() {
   const { isDark } = useAppTheme();
   const c = theme(isDark ? 'dark' : 'light');
 
+  // [round 45] font prefs — fontsReady gates the first paint on the STORED
+  // font pick (no boot flash); fontEpoch re-keys the navigator when the user
+  // changes a font in Settings so every mounted <Text> re-renders once with
+  // the new family (RN resolves fontFamily at render time).
+  const { fontsReady, fontEpoch } = useFontPrefs();
+
   // Load fonts — don't block the app (per Keystone reference pattern)
   const [fontsLoaded, fontError] = useFonts({
     MaterialCommunityIcons: require('react-native-vector-icons/Fonts/MaterialCommunityIcons.ttf'),
@@ -272,6 +284,30 @@ function RootShell() {
     // components/workbench/{seti-icons,codicons,SetiGlyph}.tsx.
     'vscode-seti': require('../assets/fonts/seti.ttf'),
     'vscode-codicon': require('../assets/fonts/codicon.ttf'),
+    // [round 45] user-bundled text families (assets/fonts/**) — the app-font
+    // + markdown-font pickers (lib/font-prefs.tsx) resolve faces from these
+    // registrations. Exact static names: iOS cannot synthesize weights for
+    // custom families, so each needed weight is its own registered face
+    // (Lato/Almarai/Inria ship no 500/600 — those tiers degrade to the
+    // nearest face, see resolveFontFamily).
+    'Lato': require('../assets/fonts/Lato/Lato-Regular.ttf'),
+    'Lato-Bold': require('../assets/fonts/Lato/Lato-Bold.ttf'),
+    'Almarai': require('../assets/fonts/Almarai/Almarai-Regular.ttf'),
+    'Almarai-Bold': require('../assets/fonts/Almarai/Almarai-Bold.ttf'),
+    'InstrumentSans': require('../assets/fonts/Instrument_Sans/static/InstrumentSans-Regular.ttf'),
+    'InstrumentSans-Medium': require('../assets/fonts/Instrument_Sans/static/InstrumentSans-Medium.ttf'),
+    'InstrumentSans-SemiBold': require('../assets/fonts/Instrument_Sans/static/InstrumentSans-SemiBold.ttf'),
+    'InstrumentSans-Bold': require('../assets/fonts/Instrument_Sans/static/InstrumentSans-Bold.ttf'),
+    'Manrope': require('../assets/fonts/Manrope/static/Manrope-Regular.ttf'),
+    'Manrope-Medium': require('../assets/fonts/Manrope/static/Manrope-Medium.ttf'),
+    'Manrope-SemiBold': require('../assets/fonts/Manrope/static/Manrope-SemiBold.ttf'),
+    'Manrope-Bold': require('../assets/fonts/Manrope/static/Manrope-Bold.ttf'),
+    'InriaSerif': require('../assets/fonts/Inria_Serif/InriaSerif-Regular.ttf'),
+    'InriaSerif-Bold': require('../assets/fonts/Inria_Serif/InriaSerif-Bold.ttf'),
+    'Outfit': require('../assets/fonts/Outfit/static/Outfit-Regular.ttf'),
+    'Outfit-Medium': require('../assets/fonts/Outfit/static/Outfit-Medium.ttf'),
+    'Outfit-SemiBold': require('../assets/fonts/Outfit/static/Outfit-SemiBold.ttf'),
+    'Outfit-Bold': require('../assets/fonts/Outfit/static/Outfit-Bold.ttf'),
   });
 
   useEffect(() => {
@@ -290,7 +326,7 @@ function RootShell() {
   }, []);
 
   // If fonts still loading and no error, show nothing (splash still visible)
-  if (!fontsLoaded && !fontError) {
+  if (!fontsLoaded || (!fontsReady && !fontError)) {
     return null;
   }
 
@@ -319,6 +355,7 @@ function RootShell() {
                 first screen appeared. Workaround per the issue: no stack
                 animations on Android. iOS keeps them. */}
             <Stack
+              key={`font-${fontEpoch}`}
               screenOptions={{
                 headerShown: false,
                 animation: Platform.OS === 'android' ? 'none' : 'default',

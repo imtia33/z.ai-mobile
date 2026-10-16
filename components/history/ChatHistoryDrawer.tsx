@@ -137,7 +137,7 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { BrandLogo } from '@/components/BrandLogo';
 import { AgentIcon, ChatModeIcon } from '@/components/icons/amplify-icons';
 
-import { fetchChats, fetchPinnedChats, deleteChat, pinChat } from '@/lib/chat-api';
+import { fetchChats, fetchPinnedChats, deleteChat, pinChat, renameChat } from '@/lib/chat-api';
 import type { Chat, ChatSummary } from '@/lib/types';
 import { DrawerUserBar } from '@/components/history/DrawerUserBar';
 import { useChatSearchFilter, filterChats, withTimeRanges } from '@/lib/history';
@@ -192,6 +192,11 @@ interface ChatHistoryDrawerProps {
   /** Deep-link to Settings › Accounts — the user menu's "Add account" and
    *  stale-account rows route here (Google-prep dialog + re-auth live there). */
   onOpenAccounts?: () => void;
+  /** [round 45] Fires when a chat is renamed from a row — called AFTER the
+   *  server accepted the new title, with (chatId, nextTitle). The host
+   *  updates the open chat's header if the renamed chat is the active one
+   *  (web: `le===r() && Nh.set(ie)`). */
+  onChatRenamed?: (chatId: string, nextTitle: string) => void;
 }
 
 /** FlatList rows: one optional "Pinned" section header + chat rows (the
@@ -217,7 +222,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
   // mode/onModeChange/modeLocked are intentionally NOT destructured — they
   // are deprecated no-ops kept in the interface for host compile compat
   // (round-12 parity; see the props contract in the file header).
-  ({ onOpenChat, onNewChat, activeChatId, onOpenSettings, onOpenAccounts }, ref) => {
+  ({ onOpenChat, onNewChat, activeChatId, onOpenSettings, onOpenAccounts, onChatRenamed }, ref) => {
     const colorScheme = useColorScheme();
     const scheme = resolveScheme(colorScheme);
     const c = theme(scheme);
@@ -524,6 +529,32 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
       [activeChatId, onNewChat],
     );
 
+    // [round 45] REAL rename — the web's exact contract (live bundle
+    // prod-fe-1.1.103: `V1(token, id, {title})` → POST /api/v1/chats/{id}
+    // body {chat:{title}} — a title-only PARTIAL update; messages/history
+    // are untouched, so renaming from a summary row is safe). On success the
+    // local lists are patched in place (no refetch needed — the drawer owns
+    // both arrays) and the host is notified so the OPEN chat's header can
+    // rebind (web: `le===r() && Nh.set(ie)`).
+    const handleRename = useCallback(
+      async (chatId: string, nextTitle: string) => {
+        try {
+          await renameChat(chatId, nextTitle);
+          setChats((prev) =>
+            prev.map((c) => (c.id === chatId ? { ...c, title: nextTitle } : c)),
+          );
+          setPinned((prev) =>
+            prev.map((c) => (c.id === chatId ? { ...c, title: nextTitle } : c)),
+          );
+          onChatRenamed?.(chatId, nextTitle);
+        } catch (e) {
+          console.warn('[history] rename failed:', e);
+          Alert.alert('Rename failed', e instanceof Error ? e.message : String(e));
+        }
+      },
+      [onChatRenamed],
+    );
+
     // ── List rendering ───────────────────────────────────────────────────
     // Single-open ⋯-menu tracker — a STABLE setter the rows call with their
     // own rowKey (no per-row closures baked into the render output, so
@@ -571,6 +602,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
             onOpen={handleOpen}
             onTogglePin={handleTogglePin}
             onDelete={handleDelete}
+            onRename={handleRename}
           />
         );
       },
@@ -583,6 +615,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
         handleOpen,
         handleTogglePin,
         handleDelete,
+        handleRename,
       ],
     );
 

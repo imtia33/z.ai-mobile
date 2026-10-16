@@ -49,6 +49,7 @@ import { StreamdownText } from 'react-native-streamdown';
 import type { MarkdownStyle, Md4cFlags } from 'react-native-enriched-markdown';
 
 import { theme, resolveScheme, fonts, type ColorPalette } from '@/constants/tokens';
+import { markdownFontFace } from '@/lib/font-prefs';
 import { RichContentWebView } from './RichContentWebView';
 import { isTableOpener, parseBlocks, tableEndIndex, type Block } from './parser';
 import { MarkdownTableView } from './MarkdownRenderer';
@@ -278,6 +279,18 @@ const HEADING_SCALE_THOUGHT = [18, 17, 15, 14, 13, 12]; // MarkdownRenderer.tsx 
 const THOUGHT_TOP = 12; // :is(h1..h6) margin-block-start (thought)
 
 function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): MarkdownStyle {
+  // [round 45] MARKDOWN FONT knob (lib/font-prefs.tsx): face per weight
+  // tier, or null when the user kept the default (native md then uses the
+  // system font — the pre-round-45 look). When a face is set it CARRIES the
+  // weight, so the numeric fontWeight is neutralized ('normal') — the
+  // public API's documented pattern (StrongStyle.fontWeight: "Set to
+  // 'normal' to use the font face as-is without adding bold"). Code spans /
+  // code blocks keep the mono face on purpose (VS Code parity).
+  const mdRegular = markdownFontFace();
+  const mdMedium = markdownFontFace('500');
+  const mdSemibold = markdownFontFace('600');
+  const mdBold = markdownFontFace('700');
+
   if (variant === 'thought') {
     // z.ai web thinking-chain step (thoughtblockidea.txt): blockquote
     // text-sm(14) leading-6(24) text-black/40 dark:text-white/40 → 40% ink.
@@ -285,7 +298,9 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
     const heading = (level: number) => ({
       fontSize: HEADING_SCALE_THOUGHT[level - 1],
       lineHeight: Math.round(HEADING_SCALE_THOUGHT[level - 1] * 1.3),
-      fontWeight: '600',
+      ...(mdSemibold
+        ? { fontFamily: mdSemibold, fontWeight: 'normal' as const }
+        : { fontWeight: '600' as const }),
       color: muted,
       marginTop: level === 1 ? 0 : THOUGHT_TOP,
       marginBottom: 2,
@@ -294,6 +309,7 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
       paragraph: {
         fontSize: 14,
         lineHeight: 24,
+        ...(mdRegular ? { fontFamily: mdRegular } : {}),
         color: muted,
         marginTop: 0,
         marginBottom: 2,
@@ -309,6 +325,7 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
       blockquote: {
         fontSize: 14,
         lineHeight: 24,
+        ...(mdRegular ? { fontFamily: mdRegular } : {}),
         color: muted,
         borderWidth: 0,
         padding: 0,
@@ -317,6 +334,7 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
       list: {
         fontSize: 14,
         lineHeight: 24,
+        ...(mdRegular ? { fontFamily: mdRegular } : {}),
         color: muted,
         bulletColor: muted,
         markerColor: muted,
@@ -352,11 +370,15 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
         color: c.elements.messagesLinkColor,
         underline: false,
       },
-      strong: { color: muted },
+      strong: {
+        color: muted,
+        ...(mdBold ? { fontFamily: mdBold, fontWeight: 'normal' as const } : {}),
+      },
       table: {
         fontSize: 12,
+        ...(mdRegular ? { fontFamily: mdRegular } : {}),
         color: muted,
-        headerFontFamily: fonts.sans,
+        headerFontFamily: mdMedium ?? fonts.sans,
         headerBackgroundColor: c.elements.bgDepth2,
         headerTextColor: c.muted,
         borderColor: c.border,
@@ -392,7 +414,9 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
   const heading = (level: number) => ({
     fontSize: HEADING_SCALE_ANSWER[level - 1],
     lineHeight: Math.round(HEADING_SCALE_ANSWER[level - 1] * 1.3),
-    fontWeight: '600',
+    ...(mdSemibold
+      ? { fontFamily: mdSemibold, fontWeight: 'normal' as const }
+      : { fontWeight: '600' as const }),
     color:
       level === 5
         ? c.elements.textSecondary
@@ -407,6 +431,7 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
     paragraph: {
       fontSize: 18,
       lineHeight: 28,
+      ...(mdRegular ? { fontFamily: mdRegular } : {}),
       color: c.elements.textPrimary,
       marginTop: 0,
       marginBottom: BLOCK_MARGIN,
@@ -424,8 +449,8 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
     blockquote: {
       fontSize: 18,
       lineHeight: 28,
+      ...(mdMedium ? { fontFamily: mdMedium, fontWeight: 'normal' as const } : { fontWeight: '500' as const }),
       color: c.elements.textPrimary,
-      fontWeight: '500',
       backgroundColor: 'transparent',
       borderColor: c.border,
       borderWidth: 4,
@@ -437,6 +462,7 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
     list: {
       fontSize: 18,
       lineHeight: 28,
+      ...(mdRegular ? { fontFamily: mdRegular } : {}),
       color: c.elements.textPrimary,
       bulletColor: c.elements.textSecondary,
       markerColor: c.elements.textSecondary,
@@ -469,15 +495,19 @@ function buildMarkdownStyle(c: ColorPalette, variant: 'answer' | 'thought'): Mar
       color: c.elements.messagesLinkColor,
       underline: false, // a { text-decoration: none }
     },
-    strong: { color: c.elements.textPrimary }, // fontWeight 'bold' — no 600 step
+    strong: {
+      color: c.elements.textPrimary, // fontWeight 'bold' — no 600 step
+      ...(mdBold ? { fontFamily: mdBold, fontWeight: 'normal' as const } : {}),
+    },
     // ==mark== — user: library default #FEF08A is too bright; the muted
     // token (pastel amber on light / translucent yellow on dark) keeps the
     // mark readable.
     highlight: { backgroundColor: c.elements.messagesHighlightBackground },
     table: {
       fontSize: 14, // td text-sm
+      ...(mdRegular ? { fontFamily: mdRegular } : {}),
       color: c.foreground,
-      headerFontFamily: fonts.sans,
+      headerFontFamily: mdMedium ?? fonts.sans,
       headerBackgroundColor: c.elements.bgDepth2,
       headerTextColor: c.muted, // th text-xs font-medium muted
       borderColor: c.border,

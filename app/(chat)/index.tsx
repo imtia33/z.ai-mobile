@@ -5811,6 +5811,14 @@ export default function ChatScreen() {
         onOpenChat={handleOpenChat}
         onNewChat={handleNewChat}
         activeChatId={chatId ?? undefined}
+        onChatRenamed={(renamedId, nextTitle) => {
+          // [round 45] keep the OPEN chat's header in sync when it is the
+          // chat that was renamed from the drawer (web: `le===r() && Nh.set(ie)`).
+          if (renamedId === chatId) {
+            titleRef.current = nextTitle;
+            setChatTitle(nextTitle);
+          }
+        }}
         onOpenSettings={() => {
           historyDrawerRef.current?.close();
           router.push('/(chat)/settings');

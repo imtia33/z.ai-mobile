@@ -225,6 +225,20 @@ export async function updateChat(id: string, chat: Partial<ChatData>): Promise<C
   });
 }
 
+/**
+ * renameChat — title-only partial update. This is the web's exact rename
+ * contract (verified against the live web bundle, prod-fe-1.1.103: the
+ * rename handler calls `V1(token, id, {title})` → `POST /api/v1/chats/{id}`
+ * with body `{"chat":{"title":…}}` — NO GET, NO full-replace), so renaming
+ * from a SUMMARY-ONLY row is safe: the server merges the provided fields,
+ * messages/history are untouched. The old "no title-only endpoint → would
+ * wipe history (LWW)" assumption was wrong. Empty titles are rejected by
+ * the caller (the web toasts "Title cannot be an empty string.").
+ */
+export async function renameChat(id: string, title: string): Promise<Chat> {
+  return updateChat(id, { title });
+}
+
 export async function deleteChat(id: string): Promise<boolean> {
   return api.request<boolean>(`/api/v1/chats/${id}`, { method: 'DELETE', auth: true });
 }

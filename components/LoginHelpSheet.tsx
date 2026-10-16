@@ -127,7 +127,9 @@ export const LoginHelpSheet = forwardRef<LoginHelpSheetRef, LoginHelpSheetProps>
             <View
               style={[
                 styles.headerIconContainer,
-                { backgroundColor: c.accentSoft, borderColor: c.border },
+                // accent-soft (15%) token — elements.itemBackgroundAccent
+                // (c.accentSoft does not exist on the palette type).
+                { backgroundColor: c.elements.itemBackgroundAccent, borderColor: c.border },
               ]}
             >
               <Icon name="help-circle-outline" size={26} color={c.chatAccent} />

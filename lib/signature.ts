@@ -28,8 +28,11 @@
 
 import { sha256 } from 'js-sha256';
 
-/** Validated BEFORE signature validation (R2 §9.2) — min required 1.0.91. */
-export const ZAI_FE_VERSION = 'prod-fe-1.1.96';
+/** Validated BEFORE signature validation (R2 §9.2) — min required 1.0.91.
+ *  [round 45] bumped to the LIVE web version (chat.z.ai's index HTML loads
+ *  z-cdn.chatglm.cn/z-ai/frontend/prod-fe-1.1.103/assets/index-D2ihlxut.js
+ *  — re-verified against the raw bundle fetch). */
+export const ZAI_FE_VERSION = 'prod-fe-1.1.103';
 
 /** Bundle-extracted HMAC key constant (Uc(151, "tllz") — R2 §3). Rotate here only. */
 const HMAC_KEY = 'key-@@@@)))()((9))-xxxx&&&%%%%%';

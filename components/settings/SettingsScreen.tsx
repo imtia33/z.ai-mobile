@@ -74,6 +74,7 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { AuthBottomSheet, type AuthBottomSheetRef, type AuthSheetMode, type CapturedAccountProfile } from '@/components/AuthWebView';
 import { WorkspaceDashboardBody } from '@/components/workbench/WorkspaceDashboard';
 import { alpha, resolveScheme, theme, type ColorPalette } from '@/constants/tokens';
+import { useFontPrefs, resolveFontFamily, type FontOption } from '@/lib/font-prefs';
 import { listAccounts, getAccountToken, removeAccount, saveAccount, type AccountProfile } from '@/lib/accounts';
 import { resolveAvatarSource } from '@/lib/avatar';
 import type { AuthMethod, SessionUser } from '@/lib/api';
@@ -230,6 +231,7 @@ function SettingsRow({
   onPress,
   danger,
   last,
+  labelStyle,
   t,
 }: {
   label: string;
@@ -238,6 +240,8 @@ function SettingsRow({
   onPress?: () => void;
   danger?: boolean;
   last?: boolean;
+  /** [round 45] font-picker rows preview each option in its own face. */
+  labelStyle?: { fontFamily?: string };
   t: Palette;
 }) {
   const rowBase = {
@@ -251,9 +255,11 @@ function SettingsRow({
   const inner = (
     <>
       <View style={{ flex: 1, paddingRight: 12 }}>
-        <Text style={{ fontSize: 15, fontWeight: '500', color: danger ? t.danger : t.text }}>{label}</Text>
+        <Text style={[{ fontSize: 15, fontWeight: '500', color: danger ? t.danger : t.text }, labelStyle]}>
+          {label}
+        </Text>
         {description ? (
-          <Text style={{ fontSize: 13, color: t.muted, marginTop: 2 }}>{description}</Text>
+          <Text style={[{ fontSize: 13, color: t.muted, marginTop: 2 }, labelStyle]}>{description}</Text>
         ) : null}
       </View>
       {control}
@@ -380,11 +386,42 @@ function ProfilePane({
   );
 }
 
-// ─── Appearance pane (R12 §5.2 vocabulary, groundwork only) ──────────────────
+// ─── Appearance pane (R12 §5.2 vocabulary + round-45 font pickers) ──────────
 
 function AppearancePane({ t }: { t: Palette }) {
   // lib/theme context — setPref persists AND applies immediately.
   const { pref, setPref } = useAppTheme();
+  // [round 45] font prefs — app font + markdown font are TWO INDEPENDENT
+  // knobs (user directive: "they can have one font for markdown and another
+  // for app preferences"). setAppFont/setMarkdownFont persist, apply the
+  // module state the render patch reads, and bump fontEpoch → the root shell
+  // re-keys the navigator so every mounted <Text> re-renders with the new
+  // face. Each row label previews in its own family.
+  const { appFont, markdownFont, setAppFont, setMarkdownFont, options: fontOptions } = useFontPrefs();
+
+  const renderFontRow = (
+    option: FontOption,
+    isActive: boolean,
+    onPick: (id: string) => void,
+    isLast: boolean,
+  ) => (
+    <SettingsRow
+      key={option.id || 'default'}
+      label={option.label}
+      description={option.description}
+      last={isLast}
+      onPress={() => onPick(option.id)}
+      control={
+        <Icon
+          name={isActive ? 'check-circle' : 'circle-outline'}
+          size={22}
+          color={isActive ? t.primary : t.muted}
+        />
+      }
+      labelStyle={option.family ? { fontFamily: resolveFontFamily(option.family) } : undefined}
+      t={t}
+    />
+  );
 
   return (
     <>
@@ -404,11 +441,32 @@ function AppearancePane({ t }: { t: Palette }) {
         ))}
       </SectionCard>
 
+      <SectionCard title="App font" icon="format-font" t={t}>
+        <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19, marginBottom: 4 }}>
+          The typeface for the whole app — screens, menus, composer and headers. Each option
+          previews in its own face.
+        </Text>
+        {fontOptions.map((opt, i) =>
+          renderFontRow(opt, appFont === opt.id, setAppFont, i === fontOptions.length - 1),
+        )}
+      </SectionCard>
+
+      <SectionCard title="Markdown font" icon="file-document-outline" t={t}>
+        <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19, marginBottom: 4 }}>
+          The typeface for chat answers and markdown prose — independent from the app font, so
+          you can read in a serif while the UI stays sans. Code blocks keep the mono face.
+        </Text>
+        {fontOptions.map((opt, i) =>
+          renderFontRow(opt, markdownFont === opt.id, setMarkdownFont, i === fontOptions.length - 1),
+        )}
+      </SectionCard>
+
       <SectionCard title="Note" icon="information-outline" t={t}>
         <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
           The choice applies instantly across the whole app (Appearance override in lib/theme) and persists
           under the theme-pref storage key. The drawer account menu has the same toggle as a switch. Dark is
-          the default (RULES.md dark-first); System follows the OS setting.
+          the default (RULES.md dark-first); System follows the OS setting. The accent color and both font
+          picks persist separately.
         </Text>
       </SectionCard>
     </>
