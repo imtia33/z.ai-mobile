@@ -28,15 +28,15 @@
  * cube glyph for workspace gated on `showWorkspace`, user bar lives in
  * the drawer footer (round 10).
  */
-import React from 'react';
-import { View, useColorScheme } from 'react-native';
-import Svg, { Path, Rect } from 'react-native-svg';
-import { LinearGradient } from 'expo-linear-gradient';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { PressableFeedback } from 'heroui-native';
-import { pressScaleIcon } from '@/lib/motion';
-import { CubeIcon } from '@/components/icons/amplify-icons';
-import { theme, resolveScheme, primitives } from '@/constants/tokens';
+import React from "react";
+import { View, useColorScheme } from "react-native";
+import Svg, { Path } from "react-native-svg";
+import { LinearGradient } from "expo-linear-gradient";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { PressableFeedback } from "heroui-native";
+import { pressScaleIcon } from "@/lib/motion";
+import { CubeIcon } from "@/components/icons/amplify-icons";
+import { theme, resolveScheme, primitives } from "@/constants/tokens";
 
 /** Extra gradient band below the control row — the dissolve zone where
  * scrolled content fades away instead of hitting a hard edge. */
@@ -75,8 +75,8 @@ export function ChatHeader({
   const textColor = c.foreground;
   // Round 13 directive — both chips sit on #303030 in dark (the user's
   // picked tone); light keeps the round-12 surfaces.
-  const chipColor = scheme === 'dark' ? '#303030' : c.surfaceSecondary;
-  const pillColor = scheme === 'dark' ? '#303030' : '#efeff2';
+  const chipColor = scheme === "dark" ? "#3b3b3bff" : c.surfaceSecondary;
+  const pillColor = scheme === "dark" ? "#303030" : "#efeff2";
 
   // [ROUND 14 — exact-bg veil] "the gradient color needs to be exactly
   // same as chat area bg color": the fade is derived from the SAME
@@ -89,7 +89,7 @@ export function ChatHeader({
   const bgRgb =
     bg.length === 7
       ? `${parseInt(bg.slice(1, 3), 16)},${parseInt(bg.slice(3, 5), 16)},${parseInt(bg.slice(5, 7), 16)}`
-      : '6,6,7';
+      : "6,6,7";
   const veil = (alpha: number) => `rgba(${bgRgb},${alpha})`;
 
   // The fade covers the status-bar inset + the control row + the dissolve
@@ -100,12 +100,12 @@ export function ChatHeader({
     <View
       pointerEvents="box-none"
       style={{
-        position: 'absolute',
+        position: "absolute",
         top: 0,
         left: 0,
         right: 0,
         zIndex: 10,
-        paddingTop: insets.top,
+        paddingTop: insets.top - 10,
       }}
     >
       {/* FADE-AWAY VEIL — the EXACT chat-area background (c.background)
@@ -114,7 +114,13 @@ export function ChatHeader({
           out under the header. */}
       <LinearGradient
         colors={[veil(1), veil(0)]}
-        style={{ position: 'absolute', top: 0, left: 0, right: 0, height: fadeH }}
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          height: fadeH,
+        }}
         pointerEvents="none"
       />
 
@@ -123,36 +129,39 @@ export function ChatHeader({
       <View
         pointerEvents="box-none"
         style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          justifyContent: 'space-between',
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
           paddingHorizontal: 16,
-          paddingVertical: 8,
         }}
       >
-        {/* Menu trigger — padded chip (round-13: #303030 in dark). */}
+        {/* Menu trigger — padded chip (round-13: #5c5c5cff in dark). */}
         <PressableFeedback
           onPress={onMenuPress}
           hitSlop={{ top: 8, bottom: 8, left: 10, right: 10 }}
           animation={pressScaleIcon}
+          className="border-[#5c5c5c] border-1"
           style={{
-            width: 40,
-            height: 40,
-            borderRadius: 12,
+            width: 42,
+            height: 42,
+            borderRadius: 30,
             backgroundColor: chipColor,
-            alignItems: 'center',
-            justifyContent: 'center',
+            alignItems: "center",
+            justifyContent: "center",
           }}
           accessibilityRole="button"
           accessibilityLabel="Chat history"
         >
-          {/* User-provided menu glyph (three staggered bars: short top-right,
-              full middle, short bottom-left) — react-native-svg primitives so
-              the fill tracks the theme. */}
-          <Svg width={21} height={14} viewBox="0 0 21 14" fill="none">
-            <Rect x={7} y={0} width={14} height={3} rx={1} fill={textColor} />
-            <Rect x={0} y={5} width={21} height={4} rx={1} fill={textColor} />
-            <Rect x={0} y={11} width={13} height={3} rx={1} fill={textColor} />
+          <Svg width={24} height={24} viewBox="0 0 24 24" fill="none">
+            <Path d="M0 0h24v24H0z" fill="none" />
+            <Path
+              fill="none"
+              stroke={textColor}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              strokeWidth={1.5}
+              d="M4 12h10M4 5h16M4 19h16"
+            />
           </Svg>
         </PressableFeedback>
 
@@ -161,13 +170,14 @@ export function ChatHeader({
         {pillVisible && (
           <View
             style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 2,
-              borderRadius: 15,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              borderRadius: 20,
               backgroundColor: pillColor,
               padding: 4,
             }}
+            className="border-[#5c5c5c] border-1"
           >
             {/* New chat — owner-provided pencil-square glyph (16×16 bootstrap
                 path drawn at 20×20 so it reads at pill scale). */}
@@ -176,16 +186,16 @@ export function ChatHeader({
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               animation={pressScaleIcon}
               style={{
-                width: 32,
-                height: 32,
-                borderRadius: 11,
-                alignItems: 'center',
-                justifyContent: 'center',
+                width: 38,
+                height: 38,
+                borderRadius: 15,
+                alignItems: "center",
+                justifyContent: "center",
               }}
               accessibilityRole="button"
               accessibilityLabel="Start new chat"
             >
-              <Svg width={20} height={20} viewBox="0 0 16 16" fill="none">
+              <Svg width={24} height={24} viewBox="0 0 16 16" fill="none">
                 <Path d="M0 0h16v16H0z" fill="none" />
                 <Path
                   fill={textColor}
@@ -205,15 +215,17 @@ export function ChatHeader({
                   width: 32,
                   height: 32,
                   borderRadius: 11,
-                  backgroundColor: workspaceActive ? c.chatAccent : 'transparent',
-                  alignItems: 'center',
-                  justifyContent: 'center',
+                  backgroundColor: workspaceActive
+                    ? c.chatAccent
+                    : "transparent",
+                  alignItems: "center",
+                  justifyContent: "center",
                 }}
                 accessibilityRole="button"
                 accessibilityLabel="Workspace"
               >
                 <CubeIcon
-                  size={19}
+                  size={24}
                   color={workspaceActive ? primitives.white : textColor}
                 />
               </PressableFeedback>

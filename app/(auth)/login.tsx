@@ -29,10 +29,12 @@ import {
 import { useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
 import { Button } from 'heroui-native';
+import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
 import { useSession } from '@/lib/session';
 import { api } from '@/lib/api';
 import { AuthBottomSheet, type AuthBottomSheetRef } from '@/components/AuthWebView';
+import { LoginHelpSheet, type LoginHelpSheetRef } from '@/components/LoginHelpSheet';
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { theme, resolveScheme, type SchemeName } from '@/constants/tokens';
 
@@ -76,6 +78,7 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const authRef = useRef<AuthBottomSheetRef>(null);
+  const helpSheetRef = useRef<LoginHelpSheetRef>(null);
 
   // Called when the auth WebView closes (success or cancel) — unchanged R1 flow:
   // the sheet stored the exchanged token, refresh() re-reads the session into context.
@@ -124,6 +127,30 @@ export default function LoginScreen() {
         contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 24, justifyContent: 'center' }}
         keyboardShouldPersistTaps="handled"
       >
+        {/* Help icon button (top right) */}
+        <Pressable
+          onPress={() => helpSheetRef.current?.present()}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          accessibilityLabel="How to log in"
+          style={({ pressed }) => ({
+            position: 'absolute',
+            top: 8,
+            right: 0,
+            width: 40,
+            height: 40,
+            borderRadius: 20,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: t.surface,
+            borderWidth: 1,
+            borderColor: t.border,
+            zIndex: 10,
+            opacity: pressed ? 0.75 : 1,
+          })}
+        >
+          <Icon name="help-circle-outline" size={20} color={t.muted} />
+        </Pressable>
+
         {/* Brand block — the actual Zynx app icon (same asset as the launcher /
             sidebar brand row; the PNG carries its own dark rounded-square mark). */}
         <View style={{ alignItems: 'center', marginBottom: 36, marginTop: 48 }}>
@@ -147,27 +174,42 @@ export default function LoginScreen() {
           {/* Divider */}
           <View style={{ flexDirection: 'row', alignItems: 'center', marginVertical: 4 }}>
             <View style={{ flex: 1, height: 1, backgroundColor: t.border }} />
-            <Text style={{ fontSize: 12, color: t.muted, marginHorizontal: 12 }}>or</Text>
+            <Text style={{ fontSize: 12, color: t.muted, marginHorizontal: 12 }}></Text>
             <View style={{ flex: 1, height: 1, backgroundColor: t.border }} />
           </View>
 
-          {/* Guest mode — auto-minted guest JWT (R1 §4.1) */}
-          <Button variant="ghost" onPress={() => void handleGuest()} isDisabled={loading} style={{ minHeight: 48 }}>
-            <Text style={{ fontSize: 15, fontWeight: '500', color: t.text }}>Continue as guest</Text>
-          </Button>
-        </View>
+          
 
-        {/* Footer */}
-        <View style={{ flexDirection: 'row', justifyContent: 'center', marginBottom: 32 }}>
-          <Text style={{ fontSize: 14, color: t.muted }}>New to Zynx? </Text>
-          <Pressable onPress={() => router.push('/(auth)/signup')} hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}>
-            <Text style={{ fontSize: 14, color: t.primary, fontWeight: '500' }}>Create account</Text>
+          {/* How to login button — triggers instructions bottom sheet */}
+          <Pressable
+            onPress={() => helpSheetRef.current?.present()}
+            disabled={loading}
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              minHeight: 46,
+              borderRadius: 12,
+              borderWidth: 1,
+              borderColor: t.border,
+              backgroundColor: t.surface,
+              opacity: pressed ? 0.75 : 1,
+            })}
+          >
+            <Icon name="information-outline" size={18} color={t.primary} />
+            <Text style={{ fontSize: 14, fontWeight: '600', color: t.text }}>How to log in</Text>
           </Pressable>
         </View>
+
+        
       </ScrollView>
 
       {/* Auth bottom sheet — loads the real z.ai/auth page (keep-as-is component) */}
       <AuthBottomSheet ref={authRef} onClose={handleAuthClose} />
+
+      {/* Help bottom sheet — explains z.ai login, verification, auto-close, social OAuth & multi-account */}
+      <LoginHelpSheet ref={helpSheetRef} onSignInPress={handleSignIn} />
     </ScreenContainer>
   );
 }
