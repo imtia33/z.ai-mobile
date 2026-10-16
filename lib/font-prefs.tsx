@@ -7,11 +7,14 @@
  *
  * TWO INDEPENDENT knobs:
  *   · APP FONT       — every RN <Text>/<TextInput> that does not pin its
- *                      own family. Applied by the classic global-Text
- *                      render patch (below): the CURRENT family is read
- *                      from module state at render time, so it also covers
- *                      streams and future renders. RN has no global CSS
- *                      font — the render patch IS the established idiom.
+ *                      own family. Applied by swapping the react-native
+ *                      Text/TextInput exports for weight-aware wrappers
+ *                      (below): the CURRENT family is read from module
+ *                      state at render time, so it also covers streams
+ *                      and future renders. RN has no global CSS font —
+ *                      patching the component exports IS the idiom on
+ *                      RN 0.8x+ (function components; the old class-era
+ *                      .render monkey-patch no longer applies).
  *   · MARKDOWN FONT  — chat markdown prose only (NativeMarkdown's
  *                      markdownStyle + the JS fallback's makeStyles read
  *                      getMarkdownFontFamily() at render). Default follows
@@ -44,7 +47,7 @@ import React, {
   useState,
   type ReactNode,
 } from 'react';
-import { Platform, StyleSheet, Text, TextInput, type StyleProp, type TextStyle } from 'react-native';
+import { Platform, StyleSheet, type StyleProp, type TextStyle } from 'react-native';
 
 import { SecureStore } from '@/lib/secure-store-weak';
 
@@ -168,7 +171,7 @@ export function markdownFontFace(weight?: string | number): string | null {
   return family ? resolveFontFamily(family, weight) : null;
 }
 
-// ─── Global Text/TextInput render patch (native only) ───────────────────
+// ─── Global Text/TextInput font patch (native only) ─────────────────────
 
 /**
  * Override style for one rendered Text element — null when the app font is
@@ -179,13 +182,35 @@ export function markdownFontFace(weight?: string | number): string | null {
  * carries the weight, so the numeric fontWeight is neutralized to avoid
  * iOS double-matching (family 'Manrope-SemiBold' + trait 600 has no
  * matching face and can fall back to the system font).
+ *
+ * NESTED runs (a <Text> inside a <Text>, detected via RN's
+ * unstable_TextAncestorContext) need different semantics: the family flows
+ * down from the patched ancestor through native trait inheritance, so a
+ * nested run must NOT stamp a family of its own UNLESS it carries a numeric
+ * fontWeight — that weight is redirected to the matching registered FACE
+ * (else iOS falls back to the system font for the inherited custom family
+ * + numeric weight). Color-only / style-less nested runs stay untouched:
+ * they inherit the ancestor's face AND weight (a bold parent keeps its
+ * nested runs bold — stamping the regular face would silently un-bold them).
  */
-function fontOverrideFor(style: unknown): { fontFamily: string; fontWeight: 'normal' } | null {
+function fontOverrideFor(
+  style: unknown,
+  nested: boolean,
+): { fontFamily: string; fontWeight: 'normal' } | null {
   if (!appFontFamily) return null;
-  if (style == null) {
-    return { fontFamily: resolveFontFamily(appFontFamily), fontWeight: 'normal' };
+  const flat =
+    style == null
+      ? undefined
+      : (StyleSheet.flatten(style as StyleProp<TextStyle>) as TextStyle | undefined);
+  if (nested) {
+    if (!flat || flat.fontFamily || flat.fontWeight == null) {
+      return null;
+    }
+    return {
+      fontFamily: resolveFontFamily(appFontFamily, flat.fontWeight),
+      fontWeight: 'normal',
+    };
   }
-  const flat = StyleSheet.flatten(style as StyleProp<TextStyle>) as TextStyle | undefined;
   if (!flat || !flat.fontFamily) {
     return {
       fontFamily: resolveFontFamily(appFontFamily, flat?.fontWeight),
@@ -197,32 +222,159 @@ function fontOverrideFor(style: unknown): { fontFamily: string; fontWeight: 'nor
 
 type PatchableElement = React.ReactElement<{ style?: StyleProp<TextStyle> }>;
 
+/** Legacy (< RN 0.8x, class components) render-output patch. */
 function patchRenderOutput(origin: PatchableElement): PatchableElement {
-  const extra = fontOverrideFor(origin.props?.style);
+  const extra = fontOverrideFor(origin.props?.style, false);
   if (!extra) return origin;
   return React.cloneElement(origin, { style: [origin.props.style, extra] });
 }
 
-/** Install once (module import); the patch reads live module state. */
+// The react-native package index. Required (not imported) on purpose: this
+// file MUTATES the index's Text/TextInput exports, and a raw require keeps
+// a live handle to the module.exports object the getters live on.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const RNIndex = require('react-native') as {
+  Text?: AnyComponent;
+  TextInput?: AnyComponent;
+  /** Exported at runtime; deliberately absent from RN's public types. */
+  unstable_TextAncestorContext?: React.Context<boolean>;
+} & Record<string, unknown>;
+
+type AnyComponent = React.ComponentType<Record<string, unknown>>;
+
+/** True for legacy class components with a patchable static .render. */
+function hasRenderStatic(component: unknown): component is {
+  render: (this: unknown, ...args: unknown[]) => PatchableElement;
+} {
+  return typeof (component as { render?: unknown } | undefined)?.render === 'function';
+}
+
+/** Replace one (configurable) export property on a module namespace. */
+function swapExport(target: object, key: string, replacement: unknown): boolean {
+  try {
+    if (!(key in target)) return false;
+    Object.defineProperty(target, key, {
+      value: replacement,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Wrap the original <Text> with the app-font override. */
+function makePatchedText(OriginalText: AnyComponent): AnyComponent {
+  const ancestorCtx = RNIndex.unstable_TextAncestorContext;
+  if (!ancestorCtx) {
+    function PatchedText(props: Record<string, unknown>) {
+      const extra = fontOverrideFor(props.style, false);
+      if (!extra) return <OriginalText {...props} />;
+      return <OriginalText {...props} style={[props.style as StyleProp<TextStyle>, extra]} />;
+    }
+    PatchedText.displayName = 'Text(font-prefs)';
+    return PatchedText;
+  }
+  // With the ancestor context available, nested runs get the inheritance
+  // semantics documented on fontOverrideFor.
+  const Ctx: React.Context<boolean> = ancestorCtx;
+  function PatchedTextWithContext(props: Record<string, unknown>) {
+    const nested = useContext(Ctx);
+    const extra = fontOverrideFor(props.style, nested);
+    if (!extra) return <OriginalText {...props} />;
+    return <OriginalText {...props} style={[props.style as StyleProp<TextStyle>, extra]} />;
+  }
+  PatchedTextWithContext.displayName = 'Text(font-prefs)';
+  return PatchedTextWithContext;
+}
+
+/** Wrap the original <TextInput>; attached statics (TextInput.State, …)
+ *  are copied across so consumers reaching them off the export keep working. */
+function makePatchedTextInput(OriginalTextInput: AnyComponent): AnyComponent {
+  function PatchedTextInput(props: Record<string, unknown>) {
+    const extra = fontOverrideFor(props.style, false);
+    if (!extra) return <OriginalTextInput {...props} />;
+    return <OriginalTextInput {...props} style={[props.style as StyleProp<TextStyle>, extra]} />;
+  }
+  PatchedTextInput.displayName = 'TextInput(font-prefs)';
+  const originalStatics = OriginalTextInput as unknown as Record<string, unknown>;
+  for (const key of Object.keys(originalStatics)) {
+    if (key !== 'displayName' && !(key in PatchedTextInput)) {
+      (PatchedTextInput as unknown as Record<string, unknown>)[key] = originalStatics[key];
+    }
+  }
+  return PatchedTextInput;
+}
+
+/** Legacy class-component path: replace the static .render in place. */
+function patchClassRender(component: {
+  render: (this: unknown, ...args: unknown[]) => PatchableElement;
+}): void {
+  const originalRender = component.render;
+  component.render = function (this: unknown, ...args: unknown[]) {
+    return patchRenderOutput(originalRender.apply(this, args));
+  };
+}
+
+/**
+ * Install once (module import); the wrappers read live module state.
+ *
+ * RN 0.8x: Text and TextInput are FUNCTION components — the class-era
+ * `.render` monkey-patch silently no-ops (no such static). The working
+ * patch point is the react-native package index: its exports are lazy
+ * getters that re-read the inner module's .default on every access
+ * (`get Text() { return require('./Libraries/Text/Text').default; }`),
+ * and Babel/Metro compile `import {Text} from 'react-native'` to a
+ * property access at each USE SITE — so replacing the property (any time
+ * before the first render; this module loads from app/_layout.tsx)
+ * swaps the component for the app AND every third-party library. As belt
+ * and suspenders the inner component modules' .default is swapped too
+ * (covers deep importers); every swap is individually guarded so a future
+ * RN restructure can never brick startup — worst case the knob goes inert
+ * again, never a crash.
+ */
 function installGlobalFontPatch(): void {
-  const textRender = (Text as unknown as { render?: unknown }).render as
-    | ((this: unknown, ...args: unknown[]) => PatchableElement)
-    | undefined;
-  if (typeof textRender === 'function') {
-    const patchedText = function (this: unknown, ...args: unknown[]) {
-      return patchRenderOutput(textRender.apply(this, args));
-    };
-    (Text as unknown as { render: unknown }).render = patchedText;
+  const OriginalText = RNIndex.Text;
+  const OriginalTextInput = RNIndex.TextInput;
+
+  if (OriginalText) {
+    if (hasRenderStatic(OriginalText)) {
+      patchClassRender(OriginalText);
+    } else {
+      const patched = makePatchedText(OriginalText);
+      try {
+        // Inner module .default — the index getter re-reads it, and deep
+        // importers (rare, but some libs do) resolve to it as well.
+        (
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          require('react-native/Libraries/Text/Text') as { default?: unknown }
+        ).default = patched;
+      } catch {
+        // path moved in a future RN — the index swap below still covers consumers
+      }
+      swapExport(RNIndex, 'Text', patched);
+    }
   }
 
-  const inputRender = (TextInput as unknown as { render?: unknown }).render as
-    | ((this: unknown, ...args: unknown[]) => PatchableElement)
-    | undefined;
-  if (typeof inputRender === 'function') {
-    const patchedInput = function (this: unknown, ...args: unknown[]) {
-      return patchRenderOutput(inputRender.apply(this, args));
-    };
-    (TextInput as unknown as { render: unknown }).render = patchedInput;
+  if (OriginalTextInput) {
+    if (hasRenderStatic(OriginalTextInput)) {
+      patchClassRender(OriginalTextInput);
+    } else {
+      const patched = makePatchedTextInput(OriginalTextInput);
+      try {
+        (
+          // eslint-disable-next-line @typescript-eslint/no-require-imports
+          require('react-native/Libraries/Components/TextInput/TextInput') as {
+            default?: unknown;
+          }
+        ).default = patched;
+      } catch {
+        // path moved in a future RN — the index swap below still covers consumers
+      }
+      swapExport(RNIndex, 'TextInput', patched);
+    }
   }
 }
 
