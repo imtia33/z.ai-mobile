@@ -1067,6 +1067,11 @@ export interface BlockAccumulator {
   getSubAgents(): SubAgentRecord[];
   getText(): string;
   getThinking(): string;
+  /** [WAVE68] Cheap O(blocks) byte count (text + reasoning) for the
+   *  size-aware stream-flush cadence — getText() builds strings via join,
+   *  too costly to call per flush window (app/(chat)/index.tsx
+   *  currentStreamFlushMs). */
+  getTextLength(): number;
   getPhase(): string;
   isSeeded(): boolean;
 }
@@ -1479,6 +1484,17 @@ export function createBlockAccumulator(): BlockAccumulator {
         .filter((b): b is ReasoningBlock => b.type === 'reasoning' && typeof b.content === 'string')
         .map(b => b.content)
         .join('\n\n'),
+    // [WAVE68] length-only twin of getText()+getThinking() — no string
+    // building, just content-length arithmetic per block.
+    getTextLength: () => {
+      let n = 0;
+      for (const b of blocks) {
+        if ((b.type === 'text' || b.type === 'reasoning') && typeof b.content === 'string') {
+          n += b.content.length;
+        }
+      }
+      return n;
+    },
     getPhase: () => phase,
     isSeeded: () => seeded,
   };

@@ -248,6 +248,17 @@ const ChatSpinner = React.memo(ChatSpinnerImpl);
  *  markdown. 120ms ≈ 8.3 renders/s: well under perception lag, and 10-50×
  *  fewer re-renders than per-token flushing on a fast stream. */
 const STREAM_FLUSH_MS = 120;
+/** [WAVE68 / Windows WAVE65 parity] Size-aware flush escalation: the
+ *  interval grows from STREAM_FLUSH_MS to STREAM_FLUSH_MAX_MS as the
+ *  streamed content grows from SIZE_FLOOR to SIZE_CEIL. At 30-100KB a
+ *  per-flush re-parse of the whole message (the native md4c/TextKit path
+ *  re-parses per `markdown` prop change) can exceed the 120ms budget — the
+ *  queue never drains, JS/UI threads saturate, and the app freezes (the
+ *  "open an ongoing streaming chat" regression). Fewer, larger flushes at
+ *  size: ~8.3/s while short, ~2.5/s once past 64KB. */
+const STREAM_FLUSH_MAX_MS = 400;
+const STREAM_FLUSH_SIZE_FLOOR = 8 * 1024;
+const STREAM_FLUSH_SIZE_CEIL = 64 * 1024;
 /** Quiet-close re-attach loop caps: one listen per interval, growing from
  *  1.5s to the 6s cap, giving up after MAX_ATTACH_RETRIES silent closes in
  *  a row (~1 min of silence) — the partial answer stays, a later chat
@@ -1253,7 +1264,21 @@ export default function ChatScreen() {
   const streamFlushRef = useRef<{
     timer: ReturnType<typeof setTimeout> | null;
     writes: Array<() => void>;
-  }>({ timer: null, writes: [] });
+    /** [WAVE68] Byte mirror for the size-aware cadence (Windows WAVE65
+     *  legacyBytes): updated by the plain (string-buffer) stream paths and
+     *  by syncBlocks (accumulator byte count) before each queued write. */
+    legacyBytes: number;
+  }>({ timer: null, writes: [], legacyBytes: 0 });
+  /** [WAVE68] Content-size-aware flush interval (Windows WAVE65
+   *  currentStreamFlushMs parity — mobile's own 120ms constant was inert
+   *  at any size). */
+  const currentStreamFlushMs = useCallback(() => {
+    const size = streamFlushRef.current.legacyBytes;
+    if (size <= STREAM_FLUSH_SIZE_FLOOR) return STREAM_FLUSH_MS;
+    if (size >= STREAM_FLUSH_SIZE_CEIL) return STREAM_FLUSH_MAX_MS;
+    const t = (size - STREAM_FLUSH_SIZE_FLOOR) / (STREAM_FLUSH_SIZE_CEIL - STREAM_FLUSH_SIZE_FLOOR);
+    return Math.round(STREAM_FLUSH_MS + t * (STREAM_FLUSH_MAX_MS - STREAM_FLUSH_MS));
+  }, []);
   const coalesceStreamWrite = useCallback((write: () => void) => {
     streamFlushRef.current.writes.push(write);
     if (streamFlushRef.current.timer) return;
@@ -1262,8 +1287,8 @@ export default function ChatScreen() {
       const queue = streamFlushRef.current.writes;
       streamFlushRef.current.writes = [];
       for (const w of queue) w();
-    }, STREAM_FLUSH_MS);
-  }, []);
+    }, currentStreamFlushMs());
+  }, [currentStreamFlushMs]);
   /** Terminal settles flush the tail immediately (last ≤280ms of tokens
    *  must be on screen before done/status flips). */
   const flushStreamWriteNow = useCallback(() => {
@@ -1388,6 +1413,21 @@ export default function ChatScreen() {
     let replayThinkingStarted = false;
     let answerBuf = '';
     let thinkingBuf = '';
+    // [WAVE68 REPLAY CATCH-UP GATE — the "open an ongoing streaming chat"
+    //  freeze fix] /api/chat/continue REPLAYS the whole turn from byte 0,
+    //  so unguarded writes first SHRINK the message (30-100KB persisted
+    //  partial → short replay prefix) then regrow it — every value-keyed
+    //  cache misses, and the native markdown path re-parses/re-lays-out the
+    //  FULL message every 120ms flush at replay burst speed (the freeze).
+    //  Instead: keep the persisted partial on screen and write ONLY once the
+    //  replay has caught up to it (byte totals). The final-state flush is
+    //  guaranteed by the onDone safety below, so a pathological replay that
+    //  never crosses can never lose the tail.
+    const persistedMsg = messagesRef.current.find(m => m.id === attachId);
+    const replayCatchupLen =
+      (persistedMsg?.content?.length ?? 0) + (persistedMsg?.thinkingContent?.length ?? 0);
+    let replayCaughtUp = replayCatchupLen === 0;
+    streamFlushRef.current.legacyBytes = 0;
 
     /** WAVE49 shape-blind workspace gate (attach path — A3 F4): the same
      * flip runStream folds into ensureAssistantBubble. ANY first stream-life
@@ -1404,6 +1444,8 @@ export default function ChatScreen() {
     const syncBlocks = () => {
       const acc = blockAccumulatorRef.current;
       if (!acc) return;
+      // [WAVE68] feed the size-aware cadence from the accumulator byte count.
+      streamFlushRef.current.legacyBytes = acc.getTextLength();
       coalesceStreamWrite(() => {
         const blocks = acc.getBlocks();
         applyMessages(prev => prev.map(m =>
@@ -1504,6 +1546,12 @@ export default function ChatScreen() {
             // WAVE49: block-shape deltas are stream life too.
             markAnswerSeen();
             blockAccumulatorRef.current.push({ phase, delta_content: delta } as never);
+            // [WAVE68] catch-up gate: hold the persisted blocks on screen
+            // until the replayed accumulator byte count reaches them.
+            if (!replayCaughtUp) {
+              if (blockAccumulatorRef.current.getTextLength() < replayCatchupLen) return;
+              replayCaughtUp = true;
+            }
             syncBlocks();
             return;
           }
@@ -1518,7 +1566,17 @@ export default function ChatScreen() {
           } else {
             return;
           }
-          // Coalesced write: one state write per STREAM_FLUSH_MS (buffers
+          // [WAVE68] catch-up gate: while the replay is still behind the
+          // persisted partial, keep rendering the persisted partial (no
+          // shrink → no cache bust, no full re-parse storm). Once the replay
+          // overtakes it, writes flow normally and stay append-only.
+          if (!replayCaughtUp) {
+            if (answerBuf.length + thinkingBuf.length < replayCatchupLen) return;
+            replayCaughtUp = true;
+          }
+          // [WAVE68] feed the size-aware cadence from the live buffer size.
+          streamFlushRef.current.legacyBytes = answerBuf.length + thinkingBuf.length;
+          // Coalesced write: one state write per flush window (buffers
           // keep every delta — the snapshot is lossless).
           coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
             m.id === attachId
@@ -1585,6 +1643,24 @@ export default function ChatScreen() {
         onNotification: (type, content) => {
         },
         onDone: ({ completed }) => {
+          // [WAVE68 gate safety] the turn finished while the catch-up gate was
+          // still closed (pathological replay shorter than the persisted
+          // partial — byte totals can differ slightly via join separators).
+          // The coalesced writes carry the content truth on this path, so the
+          // final buffers MUST reach the state exactly once, here.
+          if (!replayCaughtUp) {
+            replayCaughtUp = true;
+            if (blocksModeRef.current && blockAccumulatorRef.current) {
+              syncBlocks();
+            } else {
+              streamFlushRef.current.legacyBytes = answerBuf.length + thinkingBuf.length;
+              coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
+                m.id === attachId
+                  ? { ...m, content: answerBuf, thinkingContent: thinkingBuf }
+                  : m
+              )));
+            }
+          }
           disarmStreamWatchdog();
           flushStreamWriteNow();
           if (completed) {
@@ -3879,11 +3955,12 @@ export default function ChatScreen() {
     };
 
     // Lossless stream buffers + coalesced state writes (see
-    // coalesceStreamWrite): the markdown re-renders at STREAM_FLUSH_MS
-    // cadence, not per token. In blocks mode the accumulator IS the buffer;
-    // in legacy mode these strings are.
+    // coalesceStreamWrite): the markdown re-renders at the size-aware
+    // WAVE68 cadence, not per token. In blocks mode the accumulator IS the
+    // buffer; in legacy mode these strings are.
     let answerBuf = '';
     let thinkingBuf = '';
+    streamFlushRef.current.legacyBytes = 0;
 
     // ── SETTLE-CLASS PERSIST GATE (2026-09-27 — the mid-stream-switch
     // bricking root cause, same fix as the Windows port) ────────────────
@@ -3922,6 +3999,8 @@ export default function ChatScreen() {
     const syncBlocks = () => {
       const acc = blockAccumulatorRef.current;
       if (!acc) return;
+      // [WAVE68] feed the size-aware cadence from the accumulator byte count.
+      streamFlushRef.current.legacyBytes = acc.getTextLength();
       coalesceStreamWrite(() => {
         const blocks = acc.getBlocks();
         applyMessages(prev => prev.map(m =>
@@ -4181,8 +4260,10 @@ export default function ChatScreen() {
             return;
           }
           ensureAssistantBubble();
-          // Coalesced write — one render per STREAM_FLUSH_MS (buffers keep
+          // Coalesced write — one render per flush window (buffers keep
           // every delta, the snapshot is lossless).
+          // [WAVE68] feed the size-aware cadence from the live buffer size.
+          streamFlushRef.current.legacyBytes = answerBuf.length + thinkingBuf.length;
           coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
             m.id === spec.assistantId
               ? { ...m, content: answerBuf, thinkingContent: thinkingBuf }
