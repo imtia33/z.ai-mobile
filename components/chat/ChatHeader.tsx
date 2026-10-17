@@ -105,7 +105,7 @@ export function ChatHeader({
         left: 0,
         right: 0,
         zIndex: 10,
-        paddingTop: insets.top - 10,
+        paddingTop: insets.top -5,
       }}
     >
       {/* FADE-AWAY VEIL — the EXACT chat-area background (c.background)
