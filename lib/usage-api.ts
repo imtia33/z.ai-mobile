@@ -13,6 +13,10 @@
  */
 
 
+// [W75 CRITICAL FIX] api.request fetches `${base}${path}` with NO /api/v1
+// auto-prefix — the paths MUST carry it themselves (unprefixed routes
+// serve the SPA HTML shell → json() throws → catch → null → the whole
+// usage surface silently hid; live-verified against chat.z.ai).
 import { api } from '@/lib/api';
 
 // ─── Types (wire shapes — web consumer parity) ────────────────────────────
@@ -89,7 +93,7 @@ function teamQuery(t?: TeamContext): string {
 export async function fetchPlanUsage(team?: TeamContext): Promise<PlanUsage | null> {
   try {
     const res = await api.request<PlanUsage | { data?: PlanUsage }>(
-      `/users/user/plan-usage${teamQuery(team)}`,
+      `/api/v1/users/user/plan-usage${teamQuery(team)}`,
       { auth: true, timeoutMs: 10000 },
     );
     // The typed client returns the body; the web reads `.data` on one shape —
@@ -123,7 +127,7 @@ export async function fetchFeatureQuotaSummary(): Promise<FeatureQuotaSummary> {
       | FeatureQuotaItem[]
       | { items?: FeatureQuotaItem[]; reset_at?: string }
       | { data?: { items?: FeatureQuotaItem[]; reset_at?: string } }
-    >('/dashboard/feature-quota/summary', { auth: true, timeoutMs: 10000 });
+    >('/api/v1/dashboard/feature-quota/summary', { auth: true, timeoutMs: 10000 });
     if (Array.isArray(res)) return { items: res, resetAt: null };
     const wrapped = (res as { data?: { items?: FeatureQuotaItem[]; reset_at?: string } } | null)?.data;
     const holder = wrapped ?? (res as { items?: FeatureQuotaItem[]; reset_at?: string } | null);
@@ -141,7 +145,7 @@ export async function fetchFeatureQuotaSummary(): Promise<FeatureQuotaSummary> {
 export async function fetchTokenUsageSummary(team?: TeamContext): Promise<TokenUsageSummary | null> {
   try {
     const res = await api.request<TokenUsageSummary | { data?: TokenUsageSummary }>(
-      `/dashboard/token-usage/summary${teamQuery(team)}`,
+      `/api/v1/dashboard/token-usage/summary${teamQuery(team)}`,
       { auth: true, timeoutMs: 10000, headers: { 'Cache-Control': 'no-store' } },
     );
     const inner = (res as { data?: TokenUsageSummary } | null)?.data;
@@ -178,7 +182,7 @@ export async function fetchCreditUsage(range?: CreditUsageRange): Promise<Credit
     }
     const qs = params.toString();
     const res = await api.request<CreditUsage | { data?: CreditUsage }>(
-      `/users/user/plan/credit-usage${qs ? `?${qs}` : ''}`,
+      `/api/v1/users/user/plan/credit-usage${qs ? `?${qs}` : ''}`,
       { auth: true, timeoutMs: 10000 },
     );
     const inner = (res as { data?: CreditUsage } | null)?.data;
@@ -299,7 +303,7 @@ export async function fetchSubscription(): Promise<SubscriptionInfo | null> {
   try {
     const res = await api.request<
       SubscriptionInfo | { data?: { selectedPlan?: SubscriptionInfo } | SubscriptionInfo }
-    >('/users/user/subscription', {
+    >('/api/v1/users/user/subscription', {
       auth: true,
       timeoutMs: 10000,
       headers: { 'Cache-Control': 'no-store' },
