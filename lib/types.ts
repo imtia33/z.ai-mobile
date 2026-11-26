@@ -242,6 +242,10 @@ export interface ChatCompletionRequest {
     content: string;
   }>;
   signature_prompt: string;
+  // [WAVE69/70-PORT — fe-1.2.38 research §3] selected plugins (the composer's
+  // plugin chips; web ChatPage ha[2] + user record extra.plugin_refs).
+  // Omitted from the wire body when nothing is selected.
+  plugin_refs?: string[];
   // R2 §2 params: settings.params spread (temperature/top_p/top_k numbers) +
   // format string, keep_alive NUMBER (seconds — R2 §2 recommended interface
   // `keep_alive?: number`; R3 §2.3 `keep_alive?: number | null` "keep-alive
@@ -324,6 +328,17 @@ export interface ChatCompletionData {
   delta_arguments?: string;
   phase: 'answer' | 'thinking' | 'tool_call' | 'tool_response' | 'done';
   chatPhase?: string;
+  // [WAVE70-PORT — fe-1.2.38 research §5/§7] the server's authoritative
+  // per-turn model: with enable_switch_model_in_session the model rides
+  // EVERY completions body per turn, and the server echoes the model that
+  // ACTUALLY served the turn here (covers mid-chat switches AND
+  // server-side fallback). The screen stamps it on the assistant row.
+  selected_model_id?: string;
+  // [WAVE71] additive SSE fields (fe-1.2.38 §8): per-turn token usage and
+  // server-side content REWRITES (edit_content replaces the streamed answer
+  // when present). (task_id already exists above.)
+  usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; [k: string]: unknown };
+  edit_content?: string;
   // R2 §9.2: in-stream error object (HTTP 200 + error inside SSE payload).
   // Wire field for the human-readable reason is `detail` (R2 §9.2 shape).
   error?: { code?: string | number; message?: string; content?: string; detail?: string } | null;

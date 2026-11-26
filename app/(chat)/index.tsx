@@ -47,6 +47,8 @@ import { ChatInputBar, type ChatInputBarRef } from '@/components/chat/ChatInputB
 import { ChatMessageBubble } from '@/components/chat/ChatMessageBubble';
 import type { AskUserCallRef } from '@/components/chat/blocks/AskUserQuestionCard';
 import { CaptchaModal } from '@/components/chat/CaptchaModal';
+import { SelectTextSheet } from '@/components/chat/SelectTextSheet';
+import { getSelectedPluginRefs } from '@/lib/plugin-store';
 import { CaptchaEngineView } from '@/components/chat/CaptchaEngineView';
 import {
   isMintPending,
@@ -740,6 +742,16 @@ export default function ChatScreen() {
   // into a retrying chat are guard-blocked, and the stop button cancels.
   const busyRetryRef = useRef<{ timer: ReturnType<typeof setTimeout>; chatId: string; assistantId: string } | null>(null);
   const busyRetryAttemptRef = useRef(0);
+  // [WAVE70-PORT] selected_model_id echo latch — the field rides EVERY
+  // chat:completion event; this remembers the last (row, model) pair
+  // actually applied so repeated echoes stay render-free.
+  const serverModelEchoRef = useRef<{ id: string; model: string } | null>(null);
+  // [WAVE71] the SelectTextSheet target (long-press a bubble). The handler
+  // is STABLE (row memo comparator ignores it — like onAskSubmit).
+  const [selectTextTarget, setSelectTextTarget] = useState<Message | null>(null);
+  const handleRequestTextSelection = useCallback((m: Message) => {
+    setSelectTextTarget(m);
+  }, []);
   // TDZ-safe indirection: scheduleBusyRetry's 'unknown' pre-flight branch
   // re-schedules ITSELF (the probe-unavailable retry) — a direct self-
   // reference trips the React Compiler rule, so the re-schedule goes through
@@ -1585,6 +1597,23 @@ export default function ChatScreen() {
           )));
         },
         onCompletion: (data) => {
+          // [WAVE70-PORT] selected_model_id echo (attach path): the server's
+          // per-turn model — stamp the assistant row when it differs from
+          // what we sent (mid-chat switches + server-side fallback). Latch:
+          // the field rides EVERY event; apply only on (row, model) change.
+          const serverModelId =
+            typeof data?.selected_model_id === 'string' && data.selected_model_id ? data.selected_model_id : null;
+          if (serverModelId) {
+            const seen = serverModelEchoRef.current;
+            if (seen?.id !== attachId || seen.model !== serverModelId) {
+              serverModelEchoRef.current = { id: attachId, model: serverModelId };
+              const display =
+                modelCatalogRef.current?.find(m => m.id === serverModelId)?.name ?? serverModelId;
+              coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
+                m.id === attachId ? { ...m, model: serverModelId, modelName: display } : m
+              )));
+            }
+          }
           const p = data?.phase ?? '';
           const isBlockEvent =
             Array.isArray(data?.content_blocks) || p === 'tool_call' || p === 'tool_response';
@@ -3093,6 +3122,10 @@ export default function ChatScreen() {
     assistantMsg: Message;
     agentMode: boolean;
     cfg: ChatConfig;
+    /** [WAVE69/70-PORT] the composer's plugin selection at SEND time —
+     *  rides the completions body as plugin_refs (web ChatPage ha[2];
+     *  captured here so retries re-send the SAME selection). */
+    pluginRefs: string[];
     /** FIX B: whether the attempt being retried carried captcha_verify_param.
      * §19.16 id-reuse parity applies ONLY to a param-carrying rejection (the
      * web's retry spreads the SAME payload because the web never sends
@@ -4176,6 +4209,9 @@ export default function ChatScreen() {
         // OMITTED (web: `files: undefined` is dropped). ref_user_msg_id
         // stamps each file with the turn's user message id (v2 parity, R1).
         ...(wireFiles ? { files: wireFiles } : {}),
+        // [WAVE69/70-PORT] selected plugins (web ChatPage ha[2] — the
+        // composer's plugin chips); omitted when nothing is selected.
+        ...(spec.pluginRefs.length > 0 ? { plugin_refs: spec.pluginRefs } : {}),
         // Scene sub-option picks (write → ai-writing logics/styles/formats,
         // analysis → data-insight modes) — web body field order: after files.
         // WEB PARITY (2026-09-25): the web's wire fn destructures
@@ -4271,6 +4307,21 @@ export default function ChatScreen() {
           )));
         },
         onCompletion: (data) => {
+          // [WAVE70-PORT] selected_model_id echo (send path — same latch +
+          // stamp as the attach path above).
+          const serverModelId =
+            typeof data?.selected_model_id === 'string' && data.selected_model_id ? data.selected_model_id : null;
+          if (serverModelId) {
+            const seen = serverModelEchoRef.current;
+            if (seen?.id !== spec.assistantId || seen.model !== serverModelId) {
+              serverModelEchoRef.current = { id: spec.assistantId, model: serverModelId };
+              const display =
+                modelCatalogRef.current?.find(m => m.id === serverModelId)?.name ?? serverModelId;
+              coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
+                m.id === spec.assistantId ? { ...m, model: serverModelId, modelName: display } : m
+              )));
+            }
+          }
           const p = data?.phase ?? '';
           const isBlockEvent =
             Array.isArray(data?.content_blocks) || p === 'tool_call' || p === 'tool_response';
@@ -5027,6 +5078,9 @@ export default function ChatScreen() {
         assistantMsg,
         agentMode: isAgentMode,
         cfg,
+        // [WAVE69/70-PORT] plugin selection at SEND time — rides every
+        // send (and every retry of this spec) as plugin_refs.
+        pluginRefs: getSelectedPluginRefs(),
         sentWithParam: !!captchaToken,
         isFirstTurn: firstSend,
         // [WAVE47] chat-creating turn marker (see the capture above).
@@ -5189,6 +5243,9 @@ export default function ChatScreen() {
         assistantMsg: { ...parked, content_blocks: injectedBlocks },
         agentMode: isAgentModeRef.current,
         cfg: { ...configRef.current },
+        // [WAVE69/70-PORT] the composer's live plugin selection rides
+        // resume turns too (web parity: chips attach to every send).
+        pluginRefs: getSelectedPluginRefs(),
         sentWithParam: false, // corrected below when the mint resolves
         isFirstTurn: false,
         interruptResume: resume,
@@ -5632,10 +5689,13 @@ export default function ChatScreen() {
           onAskSubmit={handleAskSubmit}
           onAskSkip={handleAskSkip}
           onRetry={canRetry ? () => handleRegenerate(item.id) : undefined}
+          // [WAVE71] long-press → SelectTextSheet (the in-list text is no
+          // longer natively selectable — the inverted-list selection bug).
+          onRequestTextSelection={handleRequestTextSelection}
         />
       </RowMountReporterMemo>
     );
-  }, [handleRowMounted, handleRegenerate, handleAskSubmit, handleAskSkip]);
+  }, [handleRowMounted, handleRegenerate, handleAskSubmit, handleAskSkip, handleRequestTextSelection]);
 
   return (
     // [ROUND 13 — fade-away header] The chat column now runs to the TOP EDGE
@@ -5860,7 +5920,12 @@ export default function ChatScreen() {
           isStreaming={isStreaming}
           selectedModel={selectedModel}
           modelName={selectedModelName}
-          modelLocked={chatStarted}
+          // [WAVE70-PORT] modelLocked REMOVED — mid-chat model switching is
+          // unlocked (fe-1.2.38: enable_switch_model_in_session=true). The
+          // composer picker stays interactive for the WHOLE chat; a pick
+          // after messages exist changes the NEXT turn's model (the spec
+          // stamps model at send time) and the selected_model_id echo keeps
+          // the assistant row honest.
           onModelSelect={handleModelSelect}
           isAgentMode={isAgentMode}
           onToggleMode={handleToggleMode}
@@ -5923,6 +5988,11 @@ export default function ChatScreen() {
         fullscreen={captchaFullscreen}
         onChallengeVisible={handleChallengeVisible}
       />
+
+      {/* [WAVE71] long-press text selection (fixes the inverted-list
+          selection scroll-jump: in-list text is no longer natively
+          selectable; long-press a bubble opens THIS sheet). */}
+      <SelectTextSheet message={selectTextTarget} onClose={() => setSelectTextTarget(null)} />
 
       {/* Aliyun CAPTCHA challenge (R1 §14 / R2 §6.3) — opened when the
           completions stream demands FRONTEND_CAPTCHA_REQUIRED; the solved

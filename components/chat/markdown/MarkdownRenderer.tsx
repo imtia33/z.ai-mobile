@@ -765,10 +765,15 @@ function MarkdownRendererImpl({ content, streaming = false, variant = 'answer' }
       paraFlow: s.paraFlow,
       mdRegular: s.mdRegular,
       mdSemibold: s.mdSemibold,
-      selectable: !streaming,
+      // [WAVE71] selectable is ALWAYS false in the chat list: native text
+      // selection inside the inverted FlatList is the RN scroll-jump bug
+      // (Android's selection auto-scroll uses non-flipped coordinates — every
+      // long-press "shot the chat way up"). Selection lives in the
+      // SelectTextSheet now (long-press any bubble).
+      selectable: false,
       isDark,
     }),
-    [c, variant, s.inlineCode, s.pillWrap, s.pillText, s.paraFlow, s.mdRegular, s.mdSemibold, streaming, isDark],
+    [c, variant, s.inlineCode, s.pillWrap, s.pillText, s.paraFlow, s.mdRegular, s.mdSemibold, isDark],
   );
 
   if (!content) return null;

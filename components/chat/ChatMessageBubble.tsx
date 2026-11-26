@@ -91,6 +91,14 @@ export interface ChatMessageBubbleProps {
    * user message (desktop handleRegenerate — screen-owned). No-arg on
    * mobile: the bubble has no canRetry, presence IS eligibility. */
   onRetry?: () => void;
+  /** [WAVE71 — text selection without the scroll bug] Long-press ANY bubble
+   *  → the screen opens the SelectTextSheet (a NON-inverted, selectable
+   *  surface). Native selectable Text inside the inverted FlatList is the
+   *  RN bug source: Android's selection auto-scroll uses non-flipped
+   *  coordinates, so every long-press "shot the chat way up" (user report)
+   *  and the selection could never complete. Selection now lives ONLY in
+   *  the sheet. */
+  onRequestTextSelection?: (message: Message) => void;
 }
 
 // ─── Shared bits ─────────────────────────────────────────────────────────
@@ -329,7 +337,10 @@ function UserMessageView({ message, tokens, styles }: { message: Message; tokens
         {!!displayContent && (
           <Text
             style={styles.userText}
-            selectable
+            // [WAVE71] selectable REMOVED: native selection inside the
+            // inverted FlatList is the scroll-jump bug source (Android's
+            // selection auto-scroll uses non-flipped coordinates). Selection
+            // moved to the SelectTextSheet (long-press the bubble).
             numberOfLines={expanded ? undefined : USER_TEXT_MAX_LINES}
             onTextLayout={handleTextLayout}
           >
@@ -796,27 +807,38 @@ function AssistantMessageView({
 
 // ─── Root + memo ─────────────────────────────────────────────────────────
 
-function ChatMessageBubbleImpl({ message, isStreaming = false, onAskSubmit, onAskSkip, onRetry }: ChatMessageBubbleProps) {
+function ChatMessageBubbleImpl({ message, isStreaming = false, onAskSubmit, onAskSkip, onRetry, onRequestTextSelection }: ChatMessageBubbleProps) {
   // theme(scheme) — the sanctioned palette (replaces the amplifyTokens shadow
   // palette; the Amplify token keys map 1:1 onto the elements.* compat layer).
   const scheme = resolveScheme(useColorScheme()); // Rule 5: dark-first default
   const tokens = theme(scheme);
   const styles = useMemo(() => makeStyles(tokens), [tokens]);
 
+  // [WAVE71] long-press → SelectTextSheet. The wrapper is a plain
+  // Pressable whose ONLY gesture is onLongPress — child touchables (links,
+  // buttons, code-copy) still claim their own presses; the long-press fires
+  // on the text/dot regions, exactly where selection is wanted.
+  const longPress = onRequestTextSelection ? () => onRequestTextSelection(message) : undefined;
   if (message.role === 'user') {
-    return <UserMessageView message={message} tokens={tokens} styles={styles} />;
+    return (
+      <Pressable onLongPress={longPress} delayLongPress={350} style={styles.rowWrap} disabled={!longPress}>
+        <UserMessageView message={message} tokens={tokens} styles={styles} />
+      </Pressable>
+    );
   }
   // assistant + system both render on the assistant rail
   return (
-    <AssistantMessageView
-      message={message}
-      isStreaming={isStreaming}
-      onAskSubmit={onAskSubmit}
-      onAskSkip={onAskSkip}
-      onRetry={onRetry}
-      tokens={tokens}
-      styles={styles}
-    />
+    <Pressable onLongPress={longPress} delayLongPress={350} style={styles.rowWrap} disabled={!longPress}>
+      <AssistantMessageView
+        message={message}
+        isStreaming={isStreaming}
+        onAskSubmit={onAskSubmit}
+        onAskSkip={onAskSkip}
+        onRetry={onRetry}
+        tokens={tokens}
+        styles={styles}
+      />
+    </Pressable>
   );
 }
 
@@ -840,6 +862,10 @@ type Styles = ReturnType<typeof makeStyles>;
 function makeStyles(tokens: ColorPalette) {
   return StyleSheet.create({
     // ── user (UserMessage.tsx) ──
+    // [WAVE71] long-press gesture surface wrapping a whole message row.
+    rowWrap: {
+      width: '100%',
+    },
     userRoot: {
       // flex flex-col items-end gap-1 w-full pt-2 pb-1 (header row removed —
       // user directive; bubble starts the row) — round-36 "reduce vertical

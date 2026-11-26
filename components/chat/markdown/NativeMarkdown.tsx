@@ -615,13 +615,15 @@ function NativeMarkdownImpl({
           if (!table) return null;
           return <MemoTableView key={`table-${i}`} block={table} variant={variant === 'thought' ? 'thought' : 'answer'} />;
         }
+        // [WAVE71] selectable REMOVED — native selection in the inverted
+        // list is the long-press scroll-jump bug source; long-press the
+        // bubble to open the SelectTextSheet instead.
         return (
           <MemoStreamdownText
             key={`md-${i}`}
             markdown={padInlineCodeCached(seg.text)}
             flavor="github"
             streamingAnimation={streaming ?? false}
-            selectable
             markdownStyle={mdStyle}
             md4cFlags={MD4C_FLAGS}
             remendConfig={REMEND_CONFIG}

@@ -78,6 +78,7 @@ import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 import { AgentIcon, SlidersIcon, ChatModeIcon } from '@/components/icons/amplify-icons';
 import { ModelPicker } from './ModelPicker';
 import { AttachSheet, type AttachSheetRef } from './AttachSheet';
+import { PluginPicker } from './PluginPicker';
 import { ConfigSheet, type ChatConfig, type ConfigSheetRef } from './ConfigSheet';
 import {
   clipboardHasImage,
@@ -127,16 +128,16 @@ interface Props {
   // chat → desktop's null-key semantics (memory-only draft, cleared on
   // swap; nothing leaks across different fresh chats).
   chatId?: string;
-  // model (Popover-based, lockable mid-conversation)
+  // model (Popover-based — [WAVE70-PORT] ALWAYS interactive: mid-chat
+  // model switching unlocked, fe-1.2.38 enable_switch_model_in_session)
   selectedModel: string;
   modelName: string;
-  modelLocked?: boolean;
   onModelSelect: (modelId: string, modelName: string) => void;
   // mode toggle (chat ↔ agent) — ChatModeToggle port
   isAgentMode?: boolean;
   onToggleMode?: () => void;
-  /** Once a chat has started the mode is locked (user directive, same rule
-   * as modelLocked): the toggle renders disabled until a new chat. */
+  /** Once a chat has started the mode is locked (user directive — the MODE
+   *  stays per-chat; [WAVE70-PORT] only the MODEL picker was unlocked). */
   modeLocked?: boolean;
   // Chat RELOAD (Task 4-b, A6 F3 — Round 45 slot repurposed): REPLACES the
   // mode toggle in the left cluster once modeLocked (a chat exists). A
@@ -200,7 +201,7 @@ const SCRIM_55 = generateAlphaPalette(primitives.gray[950])[55];
 export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInputBar({
   onSend, onStop, isStreaming, disabled,
   chatId,
-  selectedModel, modelName, modelLocked = false, onModelSelect,
+  selectedModel, modelName, onModelSelect,
   isAgentMode = false,
   onToggleMode,
   modeLocked = false,
@@ -232,6 +233,7 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
     onRestore: setText,
   });
   const inputRef = useRef<TextInput>(null);
+  const [pluginsOpen, setPluginsOpen] = useState(false);
   const attachSheetRef = useRef<AttachSheetRef>(null);
   const configSheetRef = useRef<ConfigSheetRef>(null);
 
@@ -689,11 +691,32 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
               <Icon name="plus" size={18} color={mutedColor} />
             </Pressable>
 
-            {/* Model picker trigger — HeroUI Popover slot (locked mid-conversation) */}
+            {/* Plugins (MDI power-plug-outline) → PluginPicker
+                (WAVE69/70 port — fe-1.2.38 research §3/§5): selected
+                plugins ride every send as plugin_refs; oauth rows connect
+                via the SYSTEM browser (user directive — never a webview). */}
+            <Pressable
+              onPress={() => setPluginsOpen(true)}
+              hitSlop={3}
+              accessibilityRole="button"
+              accessibilityLabel="Plugins"
+              style={({ pressed }) => [
+                iconBtn(),
+                {
+                  backgroundColor: pressed ? `${c.foreground}22` : btnBg,
+                },
+              ]}
+            >
+              <Icon name="power-plug-outline" size={18} color={mutedColor} />
+            </Pressable>
+
+            {/* Model picker trigger — [WAVE70-PORT] ALWAYS interactive: the
+                mid-conversation lock is GONE (fe-1.2.38
+                enable_switch_model_in_session=true — the web picker stays
+                open too). A mid-chat pick changes the NEXT turn's model. */}
             <ModelPicker
               selectedModel={selectedModel}
               modelName={modelName}
-              locked={modelLocked || isStreaming}
               onSelect={onModelSelect}
               isAgentMode={isAgentMode}
             />
@@ -881,6 +904,10 @@ export const ChatInputBar = forwardRef<ChatInputBarRef, Props>(function ChatInpu
         onChange={onConfigChange}
         locked={modeLocked}
       />
+
+      {/* [WAVE69/70 port] Plugins sheet — plain Modal (SelectTextSheet
+          idiom): selection toggles + system-browser OAuth connects. */}
+      <PluginPicker visible={pluginsOpen} onClose={() => setPluginsOpen(false)} />
     </View>
   );
 });
