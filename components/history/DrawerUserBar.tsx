@@ -38,7 +38,7 @@
  * (RULES.md §6); touch targets ≥44pt.
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, Image, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Switch } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
@@ -49,6 +49,20 @@ import { showErrorToast, showToast } from '@/lib/toast';
 import { useSession } from '@/lib/session';
 import { useAppTheme } from '@/lib/theme';
 import { theme, dropdownShadowStyle, alpha, type ColorPalette } from '@/constants/tokens';
+// [W73 mobile port] the usage widget + dashboard surface (Windows W69/W73
+// parity — the fixed response shapes).
+import {
+  fetchSubscription,
+  fetchFeatureQuotaSummary,
+  fetchPlanUsage,
+  pickAgentModeCredits,
+  pickFiveHourLimit,
+  pickWeeklyLimit,
+  limitRemainingPercent,
+  formatResetTime,
+  type FeatureQuotaItem,
+  type PlanLimit,
+} from '@/lib/usage-api';
 
 /** Avatar <Image> sources resolve through lib/avatar.ts — the shared
  *  authenticated resolver. Absolute OAuth-provider URLs pass through; the
@@ -145,6 +159,49 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
   // fetched with THAT account's token (files are per-user server-side).
   const [accountTokens, setAccountTokens] = useState<Record<string, string | null>>({});
   const [switchingId, setSwitchingId] = useState<string | null>(null);
+  // [W73] Usage-remaining snapshot (the web sidebar's user-menu widget —
+  // Windows W69/W73 parity): loaded when the popup opens; all failures
+  // degrade to null rows (the section simply hides, the web's pattern).
+  interface UsageSnapshot {
+    free: boolean;
+    level: string | null;
+    credits: FeatureQuotaItem | null;
+    fiveHour: PlanLimit | undefined;
+    weekly: PlanLimit | undefined;
+  }
+  const [usageSnapshot, setUsageSnapshot] = useState<UsageSnapshot | null>(null);
+  useEffect(() => {
+    if (!menuOpen || !user) return;
+    let cancelled = false;
+    void (async () => {
+      const [sub, quota] = await Promise.all([fetchSubscription(), fetchFeatureQuotaSummary()]);
+      if (cancelled) return;
+      const team =
+        sub?.planType === 'team' && sub.organizationId && sub.projectId
+          ? { org_id: sub.organizationId, project_id: sub.projectId }
+          : undefined;
+      const planUsage = await fetchPlanUsage(team);
+      if (cancelled) return;
+      const free = !!sub && sub.planType === 'personal' && String(sub.level ?? '').toLowerCase() === 'free';
+      const credits = pickAgentModeCredits(quota.items) ?? null;
+      const limits = planUsage?.limits;
+      const snap = {
+        free,
+        level: sub?.level ?? null,
+        credits,
+        fiveHour: pickFiveHourLimit(limits),
+        weekly: pickWeeklyLimit(limits),
+      };
+      if (!sub && !credits && !snap.fiveHour && !snap.weekly) {
+        setUsageSnapshot(null);
+        return;
+      }
+      setUsageSnapshot(snap);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [menuOpen, user]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -191,6 +248,15 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
     closeMenu();
     onOpenSettings();
   }, [closeMenu, onOpenSettings]);
+
+  // [W73] Usage dashboard — the web's usage-card "Usage" button: the
+  // full-screen dashboard (tokens today/MTD, the 7/30-day model chart,
+  // trial quotas). Closes the menu + drawer, then pushes the route.
+  const handleUsagePress = useCallback(() => {
+    closeMenu();
+    onCloseDrawer?.();
+    router.push('/(chat)/usage');
+  }, [closeMenu, onCloseDrawer, router]);
 
   const handleSignOutPress = useCallback(() => {
     setConfirming(true); // inline confirm — second tap never signs out directly
@@ -449,7 +515,9 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
                   items off-screen. */}
               <View style={{ maxHeight: 216 }}>
                 <ScrollView nestedScrollEnabled={true}>
-                  {accounts.length > 0 ? (
+                  {/* [W73] the usage section header — gated by the snapshot
+                      (not the accounts list). */}
+                  {usageSnapshot ? (
                     <Text
                       style={{
                         fontSize: 11,
@@ -457,6 +525,74 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
                         color: mutedColor,
                         letterSpacing: 0.6,
                         paddingHorizontal: 14,
+                        paddingTop: 10,
+                        paddingBottom: 2,
+                      }}
+                    >
+                      USAGE REMAINING
+                    </Text>
+                  ) : null}
+                  {usageSnapshot ? (
+                    <View style={{ paddingHorizontal: 14, paddingVertical: 8, gap: 8 }}>
+                      {usageSnapshot.free ? (
+                        <>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                            <Text style={{ fontSize: 13, fontWeight: '500', color: textColor }}>Free</Text>
+                            <Pressable
+                              onPress={() => void Linking.openURL('https://chat.z.ai/subscribe/plans')}
+                              accessibilityRole="button"
+                              accessibilityLabel="Upgrade plan"
+                              style={{
+                                minHeight: 24,
+                                paddingLeft: 10,
+                                paddingRight: 10,
+                                borderRadius: 12,
+                                backgroundColor: accentColor,
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              <Text style={{ fontSize: 11.5, fontWeight: '600', color: '#fff' }}>Upgrade</Text>
+                            </Pressable>
+                          </View>
+                          {usageSnapshot.credits ? (
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                              <Text style={{ fontSize: 13, fontWeight: '500', color: textColor }}>Credits</Text>
+                              <Text style={{ fontSize: 12, color: mutedColor, fontVariant: ['tabular-nums'] as const }}>
+                                {usageSnapshot.credits.remaining} {usageSnapshot.credits.remaining === 1 ? 'use' : 'uses'}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          {[usageSnapshot.fiveHour, usageSnapshot.weekly].map((limit, i) =>
+                            limit && limitRemainingPercent(limit) != null ? (
+                              <View
+                                key={limit.type + String(i)}
+                                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}
+                              >
+                                <Text style={{ fontSize: 13, fontWeight: '500', color: textColor }}>
+                                  {i === 0 ? '5 hours' : 'Weekly'}
+                                </Text>
+                                <Text style={{ fontSize: 12, color: mutedColor, fontVariant: ['tabular-nums'] as const }}>
+                                  {limitRemainingPercent(limit)}%{formatResetTime(limit) ? ` · ${formatResetTime(limit)}` : ''}
+                                </Text>
+                              </View>
+                            ) : null,
+                          )}
+                        </>
+                      )}
+                    </View>
+                  ) : null}
+                  {accounts.length > 0 ? (
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '700',
+                        color: mutedColor,
+                        letterSpacing: 0.6,
+                        paddingLeft: 14,
                         paddingTop: 10,
                         paddingBottom: 2,
                       }}
@@ -544,6 +680,9 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
               </View>
               <View style={{ height: 1, backgroundColor: separatorColor }} />
               <View style={{ paddingVertical: 6 }}>
+                {/* [W73] Item 0 — Usage dashboard (the web's usage-card
+                    "Usage" button — the full dashboard screen). */}
+                <MenuItem icon="chart-bar" label="Usage dashboard" onPress={handleUsagePress} c={c} />
                 {/* Item 1 — Settings */}
                 <MenuItem icon="cog-outline" label="Settings" onPress={handleSettingsPress} c={c} />
                 {/* Item 2 — Dark mode (HeroUI Switch — user directive: the
