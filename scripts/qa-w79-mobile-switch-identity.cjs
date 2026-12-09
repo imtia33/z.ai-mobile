@@ -16,7 +16,10 @@
  * (W78) and validation then "succeeded" as the WRONG identity — the silent
  * revert, plus permanently cross-wired slots.
  *
- *   A. Bearer-ONLY refresh channel — credentials:'omit' on the RN fetch.
+ *   A. MATCHED-PAIR refresh channel (W80) — credentials:'omit' on the RN
+ *      fetch + the SAME credential as an explicit Cookie header (the
+ *      W79 Bearer-only channel broke persistence: no cookie context, no
+ *      rotation, dead-on-boot sessions).
  *   B. OWNERSHIP CHECKS — every rotation's mint is verified against the
  *      credential it replaces (switch target / boot stored / refresh
  *      active) before any write.
@@ -56,8 +59,10 @@ const accountsTs = readRel("lib/accounts.ts");
 const sessionTsx = readRel("lib/session.tsx");
 const drawerTsx = readRel("components/history/DrawerUserBar.tsx");
 
-/* ── A. Bearer-ONLY refresh channel ──────────────────────────────────── */
-console.log("A. Bearer-only refresh channel");
+/* ── A. MATCHED-PAIR refresh channel (W80: Bearer-only broke persistence;
+ * the same credential now rides the Bearer AND an explicit Cookie header,
+ * ambient store suppressed) ──────────────────────────────────────────── */
+console.log("A. matched-pair refresh channel");
 {
   const refreshIdx = apiTs.indexOf("async function refreshSession");
   const refreshSlice = apiTs.slice(refreshIdx, apiTs.indexOf("// ─── Auth API"));
@@ -72,7 +77,18 @@ console.log("A. Bearer-only refresh channel");
   );
   check(
     "A3 the explicit Bearer attach survives (W78 arg routing intact)",
-    /if \(token\) headers\['Authorization'\] = `Bearer \$\{token\}`;/.test(refreshSlice),
+    // W80: single-line attach became a matched-pair block (Bearer + Cookie)
+    /headers\['Authorization'\] = `Bearer \$\{token\}`;/.test(refreshSlice),
+  );
+  check(
+    "A4 [W80] the matched Cookie header rides the refresh (same credential)",
+    /headers\['Cookie'\] = `token=\$\{token\}`;/.test(refreshSlice),
+    "the resolver needs the cookie context; same value as the Bearer",
+  );
+  check(
+    "A5 [W80] the Cookie attach is INSIDE the same `if (token)` block",
+    /if \(token\) \{\s*\n\s*headers\['Authorization'\][\s\S]*?headers\['Cookie'\] = `token=\$\{token\}`;\s*\n\s*\}/.test(refreshSlice),
+    "no Bearer without its Cookie and vice versa — matched BY CONSTRUCTION",
   );
 }
 

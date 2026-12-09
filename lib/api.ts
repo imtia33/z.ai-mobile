@@ -221,6 +221,22 @@ export interface SessionRefreshResult {
  * rotateRegisteredAccounts) or switchAccount's target — instead of reading
  * the ACTIVE key; the storage read remains the default for the W77
  * boot/refresh paths.
+ *
+ * [W80] The channel is a MATCHED PAIR: the same credential goes out as the
+ * explicit Bearer AND as an explicit `Cookie: token=<jwt>` header, with the
+ * ambient cookie store suppressed (credentials:'omit'). The endpoint
+ * resolves token_v2 sessions from BOTH layers (live-verified: explicit
+ * Cookie-header-only POST → 409 session-resolved; no channel → 401
+ * SESSION_MISSING), and the pre-W79 'include' mode proved the server
+ * REQUIRES the cookie context for real sign-ins — the W79 Bearer-only
+ * channel left the refresh resolving NO session on the user's token_v2
+ * credential, so it never rotated, aged out while the app was closed, and
+ * boot's 401 wiped it ("sessions deleted on restart" — the W79 regression,
+ * the exact §7 contingency). Matching the pair BY CONSTRUCTION keeps the
+ * cookie from ever shadowing the Bearer (they are the same value) while
+ * restoring the context the endpoint needs. RN fetch permits the explicit
+ * Cookie header (chat-api.ts has sent one on every chat request since the
+ * captcha-parity era).
  */
 async function refreshSession(tokenArg?: string | null): Promise<SessionRefreshResult> {
   // W78: an explicit argument rotates THAT credential (a registry slot);
@@ -233,7 +249,18 @@ async function refreshSession(tokenArg?: string | null): Promise<SessionRefreshR
     Origin: CHAT_BASE,
     Referer: `${CHAT_BASE}/`,
   };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+    // W80: MATCHED PAIR — the same credential as the session COOKIE the
+    // endpoint's resolver reads (the auth mint's Set-Cookie value IS the
+    // JWT — live-verified), sent as an explicit header so the cookie and
+    // the Bearer agree BY CONSTRUCTION. credentials:'omit' below keeps the
+    // ambient native/WebView cookie store from appending a DIFFERENT
+    // account's `token` cookie after the explicit one (the server reads
+    // the cookie layer first — the W79 shadow mechanism; an ambient
+    // disagreement must never ride the refresh again).
+    headers['Cookie'] = `token=${token}`;
+  }
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000);
@@ -241,16 +268,17 @@ async function refreshSession(tokenArg?: string | null): Promise<SessionRefreshR
     const res = await fetch(`${CHAT_BASE}/api/v1/auths/refresh`, {
       method: 'POST',
       headers,
-      // W79: Bearer-ONLY identity on the refresh channel. The endpoint
-      // resolves sessions from the cookie ALONE as well (live-verified:
-      // cookie-only POST → 409 session-resolved; no cookie + no Bearer →
-      // 401 SESSION_MISSING). RN fetch shares the native cookie store with
-      // the auth WebView, so riding it (the pre-W79 include-mode) let the
+      // W79/W80: the ambient cookie store must never ride the refresh —
+      // RN fetch shares the native cookie store with the auth WebView, and
+      // the server reads the cookie layer FIRST (live-verified: an explicit
+      // cookie alone resolves the session; a cookie/Bearer disagreement
+      // mints the COOKIE's account). The pre-W79 'include' mode let the
       // LAST AUTH WEBVIEW SIGN-IN's session shadow the explicit Bearer —
-      // during a switch the server then minted the CURRENT account's
-      // rotation instead of the TARGET's (the "auto-switches back / never
-      // actually switched" report). The explicit Bearer is now the SOLE
-      // identity.
+      // during a switch the server minted the CURRENT account's rotation
+      // instead of the TARGET's (the "auto-switches back" report). But the
+      // W79 'omit' alone broke persistence (the resolver needs the cookie
+      // context for a token_v2 session — this wave's regression), so the
+      // context now travels as the EXPLICIT matched Cookie header above.
       credentials: 'omit',
       body: '{}',
       signal: controller.signal,

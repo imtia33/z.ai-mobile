@@ -61,7 +61,8 @@ check(
 );
 check(
   "A3 the explicit credential rides the Bearer header",
-  /if \(token\) headers\['Authorization'\] = `Bearer \$\{token\}`;/.test(apiTs),
+  // W80: the single-line attach became a matched-pair block (Bearer + Cookie)
+  /headers\['Authorization'\] = `Bearer \$\{token\}`;/.test(apiTs),
 );
 
 /* ── B. lib/accounts.ts — the registry token lifecycle ────────────────── */

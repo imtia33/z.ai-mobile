@@ -205,3 +205,66 @@ differs from the last sign-in — exactly on switches.
   user id is refused at switch entry (stale-mark + "re-login required"),
   and the dormant-slot sweep stale-marks (never rotates) cross-wired
   slots — the repair path for slots poisoned by the pre-W79 flow.
+
+## 8. Follow-up (W80) — the Bearer-only channel overcorrected: the resolver needs the cookie context, and persistence broke again
+
+**User report:** "the session persistence is broken again" (immediately
+after W79 shipped).
+
+**Live re-probes (2026-12-09):** `/api/config` v2 issuers still ON; the
+FE is still `prod-fe-1.2.84` and its refresh call is STILL
+`credentials:"include"` + Bearer — the web never dropped its cookie
+context; the refresh 409/403 protocol answers are unchanged. Three new
+transport probes (curl, explicit headers):
+
+1. **Explicit `Cookie: token=<jwt>` header ONLY (no jar, no Bearer) →
+   409 SESSION_MODE_UNSUPPORTED** — the session RESOLVED. An explicit
+   Cookie header reaches the resolver (a dropped header would answer 401
+   SESSION_MISSING, the no-channel control). RN fetch and the Electron
+   main-process fetch both permit explicit Cookie headers (chat-api.ts
+   has sent one on every chat request since the captcha-parity era; the
+   Origin spoof in auth.cjs has worked since W77).
+2. **Matched pair (explicit Cookie + Bearer, same value) → resolves.**
+3. **Disagreeing pair (Cookie=A, Bearer=B) → resolves as the COOKIE's
+   session** — re-confirming W79's finding that the cookie layer wins,
+   which is exactly why the pair must be MATCHED.
+
+**Root cause.** W79 correctly removed the ambient cookie jar
+(`credentials:'include'`) from the refresh channel — but replaced it with
+NOTHING. The token_v2 resolver, however, reads the cookie context: on
+the user's real token_v2 sessions the Bearer-only refresh stopped
+resolving (the §7 contingency: "if the server ever REQUIRES the cookie
+context for refresh"), so `refreshSession` 401'd on every boot. The
+failure was non-fatal by design, so nothing crashed — but the stored JWT
+never rotated, aged out while the app was closed, and the next boot's
+validation 401 wiped the credentials: "sessions deleted on restart," the
+W77 bug again. (Guest probes cannot reproduce this: a guest Bearer
+classifies as an unsupported mode BEFORE the session-record lookup, so
+guest refresh 409s identically on every channel — the resolver path only
+matters for real token_v2 sign-ins, which is why the W79 QA was green
+while the user's persistence broke.)
+
+**Why the timeline proves it:** W77/W78 (ambient `include`) rotated fine
+— persistence held; W79 (`omit`, no cookie at all) — persistence broke.
+The only delta on the refresh channel between "working" and "broken" is
+the cookie context's PRESENCE, and the protocol probes show nothing
+else moved.
+
+**Fix (W80) — the MATCHED PAIR:** the refresh channel now sends the SAME
+credential twice — `Authorization: Bearer <jwt>` AND an explicit
+`Cookie: token=<jwt>` header — with `credentials:'omit'` so no ambient
+store can append a foreign `token` cookie behind the pair. The cookie
+context the resolver needs is restored, and because the pair is matched
+BY CONSTRUCTION (one value, two channels), the W79 shadow mechanism — a
+cookie disagreeing with the Bearer — is structurally impossible: there
+is no jar to disagree. The mint's Set-Cookie value IS the JWT
+(live-verified), so `token=<jwt>` is exactly the cookie z.ai's own mint
+would have planted. The W79 ownership/identity/poisoned-slot guards
+stay as defense-in-depth.
+
+**Known limit:** a multi-`Set-Cookie` refresh response could rotate the
+cookie layer independently of the mint; irrelevant to the app (it replays
+the explicit pair from the stored credential on every call, never from
+a jar). If z.ai ever binds the cookie to a server-side session record
+with a DIFFERENT value than the JWT, the pair contract needs a re-probe
+— record it here when observed.
