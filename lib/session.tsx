@@ -61,6 +61,27 @@
  *     401/403 = expired, transport) — the UNCHANGED getSession() validation
  *     below stays the sole life/death authority: a failed refresh can never
  *     log the user out, only validation decides.
+ *
+ * W78 (token_v2 × multi-account — the "account switching is not working"
+ * fix): W77's rotations only ever touched the ACTIVE credential, so a
+ * DORMANT registry account's saved JWT expired while another account (or a
+ * guest) was signed in — switchAccount loaded an expired token, validation
+ * 401'd, the row was marked stale, and the UI blocks stale rows entirely
+ * (a dead end with no recovery). Three changes:
+ *   - rotateRegisteredAccounts (lib/accounts.ts) fires on every successful
+ *     boot/refresh/switch — a throttled sweep that keeps every dormant
+ *     slot's rotating credential alive and re-arms rows whose stale flag
+ *     was set by a failure the credential actually survived.
+ *   - switchAccount rotates the TARGET's own saved token (refreshSession
+ *     now takes an explicit credential) and persists the rotated
+ *     generation into its slot IMMEDIATELY — the previous flow validated
+ *     first and only wrote the slot via captureAccount at the end, so a
+ *     mid-switch failure orphaned the just-minted generation (the slot
+ *     kept the expired JWT that could no longer refresh).
+ *   - switchAccount marks the target stale ONLY on definitive 401/403
+ *     rejection; transient failures restore the previous credentials and
+ *     leave the row fresh for a retry (W77 flagged rows on ANY error —
+ *     one offline moment permanently blocked a healthy account).
  */
 
 import {
@@ -77,7 +98,9 @@ import {
     getAccount,
     getAccountToken,
     markAccountStale,
+    rotateRegisteredAccounts,
     saveAccount,
+    saveAccountToken,
     touchLastUsed,
 } from './accounts';
 import { api, type AuthMethod, type SessionUser } from './api';
@@ -255,6 +278,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             // 39-2: keep the accounts index in sync (upsert is write-free
             // when unchanged; guests are never registered).
             await captureAccount(session, method);
+            // W78: keep dormant registry slots rotated too (throttled,
+            // best-effort, never touches the active credential).
+            rotateRegisteredAccounts().catch(() => {});
             log(`boot() DONE — authenticated as ${method} (role=${session.role})`);
             return;
           } else {
@@ -424,15 +450,22 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     clearJar();                    // drop previous account's session/WAF cookies
     invalidateCaptchaTokenCache(); // captcha WebViews must inject the NEW JWT
 
-    // W77: the target's saved JWT is a rotating token_v2 credential that may
-    // have expired while dormant — best-effort refresh BEFORE validation (a
-    // failure falls through to the normal getSession() below, which marks the
-    // target stale and restores the previous credentials exactly as before).
+    // W77+W78: the target's saved JWT is a rotating token_v2 credential that
+    // likely expired while dormant — best-effort refresh BEFORE validation.
+    // W78: the refresh presents the TARGET's own saved token (refreshSession
+    // takes an explicit credential), and the rotated generation is persisted
+    // into the target's slot IMMEDIATELY (the old flow only wrote the slot
+    // via captureAccount after a successful validation — a mid-switch
+    // failure orphaned the fresh generation and left the slot holding the
+    // expired JWT that can no longer refresh). Non-fatal by contract: a
+    // failure falls through to the normal getSession() below, which decides
+    // life/death exactly as before.
     try {
-      const refreshed = await api.refreshSession();
+      const refreshed = await api.refreshSession(storedToken);
       if (!stale() && refreshed?.token) {
         log('switchAccount: target token rotated');
-        await api.storeToken(refreshed.token);
+        await api.storeToken(refreshed.token);          // ACTIVE key
+        await saveAccountToken(targetUserId, refreshed.token); // target slot — NOW
       }
     } catch {
       /* non-fatal — validation decides */
@@ -449,17 +482,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setToken(session.token);
       setAuthMethodState(account.authMethod);
       setSessionError(null);
-      // Persist any rotated token + clear the stale flag (no-op when fresh).
+      // Persist the validated session (rotated token + stale-flag clear —
+      // no-op when fresh) and keep the OTHER dormant slots rotated too.
       await captureAccount(session, account.authMethod);
+      rotateRegisteredAccounts().catch(() => {});
       bumpEpoch();
       log('switchAccount() DONE — now:', session.name);
       return session;
     } catch (err) {
       log('switchAccount() FAILED:', err instanceof Error ? err.message : String(err));
       if (stale()) throw err; // superseded — the newer transition owns storage/state
-      // Mark the target stale (entry kept for re-login) and restore the
-      // previous ACTIVE credentials so the app stays on its working session.
-      await markAccountStale(targetUserId).catch(() => {});
+      // W78: mark the target stale ONLY on definitive rejection — a
+      // transient failure (offline/timeout/5xx) is no evidence the saved
+      // credential died; W77 flagged rows on ANY error, permanently
+      // blocking healthy accounts behind the UI's stale gate.
+      if (isAuthRejection(err)) {
+        await markAccountStale(targetUserId).catch(() => {});
+      }
       if (prevToken) {
         await api.storeToken(prevToken);
         await api.storeAuthMethod(prevMethod);
@@ -474,6 +513,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setToken(null);
         setAuthMethodState(null);
       }
+      // W78: a transient failure must not strand the ACTIVE key on the
+      // (unvalidated) rotated generation — restore prevToken above already
+      // handles the active key; the target SLOT keeps the rotated token
+      // (it was minted for that account and stays usable on retry — the
+      // ownership check happened at mint time).
       // The jar was wiped at switch start and refilled by the FAILED target's
       // responses — the restored session must not inherit them (repro:
       // A→B switch, B's WAF cookies land, validation fails → A's requests
@@ -553,6 +597,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         // onClose → refresh) lands — capture the freshly-validated account
         // into the index. Idempotent; no-op for guests and unchanged state.
         await captureAccount(session, method);
+        // W78: keep dormant registry slots rotated too (throttled,
+        // best-effort, never touches the active credential).
+        rotateRegisteredAccounts().catch(() => {});
         log('refresh() DONE — session updated');
       } else {
         log('refresh() — no session in response, re-booting...');

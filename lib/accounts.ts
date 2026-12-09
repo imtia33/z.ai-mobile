@@ -60,11 +60,34 @@
  *     server-valid; the local index+token-key delete always runs afterwards.
  *     Deliberately NOT routed through api.request() — that attaches the
  *     ACTIVE token via auth:true; this call must present the REMOVED one.
+ *
+ * W78 (token_v2 × multi-account — the "account switching is not working"
+ * fix): the W77 rotation only ever refreshed the ACTIVE credential, so a
+ * DORMANT registry account's slot token kept aging while another account
+ * (or a guest) was signed in — under the platform's short-lived rotating
+ * sessions (RESEARCH-PROD-FE-1.2.83-AUTH-SESSIONS.md) it expired, and the
+ * next switch attempt 401'd into a dead "Re-login required" row. The
+ * registry now owns its own token lifecycle:
+ *   - saveAccountToken(userId, token) — CAS write into a slot; skips when
+ *     the value is unchanged (refresh answers with a new generation every
+ *     call, so an unchanged value means another writer just rotated it).
+ *   - clearAccountStale(userId) — a successful rotation re-arms a stale row
+ *     (the credential is known-good again; W77 left stale entries frozen).
+ *   - rotateRegisteredAccounts(opts) — throttled single-flight sweep that
+ *     POSTs /api/v1/auths/refresh with EACH dormant account's own slot
+ *     token and CASes the rotated generation back into the slot. It never
+ *     touches the ACTIVE 'token'/'auth_method' keys, skips accounts whose
+ *     slot token is missing, and verifies the minted JWT belongs to the
+ *     account before persisting (a mis-issued token must never cross-wire
+ *     accounts). Any per-account failure is swallowed (409 = legacy token,
+ *     401/403 = genuinely dead — the row's stale flag stays the UI signal;
+ *     transient errors just leave the slot for the next sweep).
  */
 
 import { Platform } from 'react-native';
 import { SecureStore } from './secure-store-weak';
 import { api } from './api';
+import { extractUserIdFromToken } from './signature';
 import type { AuthMethod } from './api';
 
 export interface AccountProfile {
@@ -395,4 +418,160 @@ export async function markAccountStale(userId: string): Promise<void> {
     all[idx] = { ...all[idx], staleAt: new Date().toISOString() };
     await writeRaw(INDEX_KEY, JSON.stringify(all));
   });
+}
+
+// ─── W78: token_v2 slot rotation (dormant accounts) ──────────────────────
+
+/**
+ * [W78] Compare-and-set write of an account's slot token. Skipped when the
+ * value is unchanged — the refresh endpoint answers with a NEW generation on
+ * every call, so an identical value means another writer just rotated the
+ * slot (sweep vs a concurrent switch); rewriting it would only burn a
+ * write. Serialized; never throws (writeRaw's never-throw contract).
+ */
+export async function saveAccountToken(userId: string, token: string): Promise<void> {
+  if (!userId || !token) return;
+  await serialized(async () => {
+    const prev = await readRaw(tokenKeyFor(userId));
+    if (prev === token) return; // CAS: unchanged — skip the write
+    await writeRaw(tokenKeyFor(userId), token);
+  });
+}
+
+/**
+ * [W78] Clear an account's staleAt flag — a successful server-side
+ * validation or a successful slot rotation re-arms the row (the credential
+ * is known-good again). W77 left stale entries frozen forever; the switch
+ * UI blocks on staleAt, so a healthy-but-previously-flagged account could
+ * never recover without this. Serialized; no-op when absent or fresh.
+ */
+export async function clearAccountStale(userId: string): Promise<void> {
+  await serialized(async () => {
+    const all = await listAccounts();
+    const idx = all.findIndex((a) => a.userId === userId);
+    if (idx < 0) return;
+    if (!all[idx].staleAt) return; // fresh — no-op
+    const { staleAt: _staleAt, ...rest } = all[idx];
+    void _staleAt;
+    all[idx] = rest;
+    await writeRaw(INDEX_KEY, JSON.stringify(all));
+  });
+}
+
+/**
+ * [W78] Keep every DORMANT registered account's rotating credential alive.
+ *
+ * The W77 refresh-first paths only rotate the ACTIVE account's token — a
+ * dormant account's saved JWT is a short-lived token_v2 credential that
+ * expires while another account (or a guest) is signed in, and the next
+ * switch attempt 401s into the "Re-login required" dead end (the reported
+ * "account switching is not working"). This sweep runs alongside the W77
+ * active rotations: for each registered account other than the ACTIVE one,
+ * POST /api/v1/auths/refresh with THAT account's own slot token, verify the
+ * minted JWT belongs to the account, and CAS it back into the slot.
+ *
+ * Contract:
+ *   - NEVER rotates the ACTIVE account's slot (its slot token can be the
+ *     very JWT the ACTIVE 'token' key holds — rotating it out from under a
+ *     live session is the one way this sweep could break the current user;
+ *     the W77 boot/refresh paths + captureAccount already keep that slot in
+ *     sync). Skipped by extracted user id AND by slot-token equality (the
+ *     id read is best-effort — the equality check still guards the edge).
+ *   - ATTEMPTS stale rows too, deliberately: the sweep's successful
+ *     rotation is what RE-ARMS a wrongly-flagged row (W77 marked rows
+ *     stale on failures the credential survived, and the switch UI blocks
+ *     on staleAt — without this, a stale row is a dead end forever). A
+ *     genuinely dead slot (revoked / long-expired) simply 401s again and
+ *     keeps its flag — the server decides, one cheap POST per row per
+ *     sweep.
+ *   - Single-flight + throttled (ROTATE_THROTTLE_MS): callers fire it on
+ *     every boot/refresh/switch success; the throttle keeps a chatty
+ *     foreground flow from spamming refreshes while still running often
+ *     enough that dormant slots stay well inside their TTL.
+ *   - Skips rows with no slot token (missing credential — the switch
+ *     path's own handling covers them).
+ *   - Per-account isolation: every failure is swallowed. 401/403 (dead
+ *     slot), 409 (legacy-mode token — nothing to rotate) and transient
+ *     transport errors all just leave the slot for the next sweep. A
+ *     verification mismatch (minted token belongs to a different user id)
+ *     drops the rotation entirely — a cross-wired slot must never persist.
+ *   - resolve { ranAt: number } — informational only.
+ */
+const ROTATE_THROTTLE_MS = 5 * 60 * 1000;
+let rotateLastRanAt = 0;
+let rotateInflight: Promise<void> | null = null;
+
+export async function rotateRegisteredAccounts(
+  opts: { force?: boolean } = {},
+): Promise<{ ranAt: number }> {
+  // Throttle (bypassable for explicit user action): a call inside the
+  // window reports the last run's timestamp without firing another.
+  if (!opts.force && Date.now() - rotateLastRanAt < ROTATE_THROTTLE_MS) {
+    return { ranAt: rotateLastRanAt };
+  }
+  if (rotateInflight) {
+    await rotateInflight.catch(() => {});
+    return { ranAt: rotateLastRanAt };
+  }
+  rotateLastRanAt = Date.now(); // claim the window UP FRONT (single-flight)
+
+  const run = (async () => {
+    let accounts: AccountProfile[] = [];
+    try {
+      accounts = await listAccounts();
+    } catch {
+      return; // index unreadable — nothing to rotate
+    }
+    if (!accounts.length) return;
+    // The ACTIVE session's credential is off-limits (see the contract
+    // note): resolve its user id + raw token, best-effort, up front.
+    let activeToken: string | null = null;
+    try {
+      activeToken = await api.getToken();
+    } catch {
+      activeToken = null;
+    }
+    let activeId = '';
+    if (activeToken) {
+      try {
+        activeId = extractUserIdFromToken(activeToken);
+      } catch {
+        activeId = '';
+      }
+    }
+    for (const account of accounts) {
+      if (activeId && account.userId === activeId) continue; // ACTIVE — W77 owns it
+      let token: string | null = null;
+      try {
+        token = await getAccountToken(account.userId);
+      } catch {
+        continue;
+      }
+      if (!token) continue; // missing slot token — switch path's own error
+      if (activeToken && token === activeToken) continue; // active credential, unresolved id
+      try {
+        // Rotate THIS slot's credential (never the active key).
+        const refreshed = await api.refreshSession(token);
+        if (!refreshed?.token) continue;
+        // Ownership check: a mis-issued token must never cross-wire slots.
+        const mintedId = extractUserIdFromToken(refreshed.token);
+        if (mintedId && mintedId !== account.userId) continue;
+        await saveAccountToken(account.userId, refreshed.token);
+        // A live rotation proves the credential good — re-arm a frozen row.
+        await clearAccountStale(account.userId);
+      } catch {
+        // 401/403 = dead slot (stale flag stays), 409 = legacy token,
+        // transient = next sweep — all non-fatal by contract.
+        continue;
+      }
+    }
+  })();
+
+  rotateInflight = run;
+  try {
+    await run;
+  } finally {
+    rotateInflight = null;
+  }
+  return { ranAt: rotateLastRanAt };
 }

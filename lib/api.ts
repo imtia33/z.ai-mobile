@@ -215,9 +215,18 @@ export interface SessionRefreshResult {
  * to the unchanged getSession() validation, which stays the sole life/death
  * authority). Best-effort by contract: ANY failure throws with `status`
  * attached — callers treat refresh failure as NON-fatal.
+ *
+ * [W78] The optional tokenArg rotates a SPECIFIC stored credential — a
+ * dormant registry account's slot token (lib/accounts.ts
+ * rotateRegisteredAccounts) or switchAccount's target — instead of reading
+ * the ACTIVE key; the storage read remains the default for the W77
+ * boot/refresh paths.
  */
-async function refreshSession(): Promise<SessionRefreshResult> {
-  const token = await getToken();
+async function refreshSession(tokenArg?: string | null): Promise<SessionRefreshResult> {
+  // W78: an explicit argument rotates THAT credential (a registry slot);
+  // undefined (the W77 callers) keeps the ACTIVE-key read. An explicit null
+  // sends no Bearer at all — the server's 401/409 is non-fatal by contract.
+  const token = tokenArg !== undefined ? tokenArg : await getToken();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'X-WebUI-CSRF': '1',
@@ -298,8 +307,10 @@ export const api = {
   storeAuthMethod: setAuthMethod,
   getAuthMethod,
 
-  /** [W77] Rotate the stored session JWT (POST /api/v1/auths/refresh).
-   * Best-effort — throws on any failure; callers fall through to getSession(). */
+  /** [W77/W78] Rotate a session JWT (POST /api/v1/auths/refresh). With no
+   * argument rotates the ACTIVE stored token; `refreshSession(token)` rotates
+   * that specific credential (registry slot / switch target). Best-effort —
+   * throws on any failure; callers fall through to getSession(). */
   refreshSession,
 
   chatBaseUrl: CHAT_BASE,

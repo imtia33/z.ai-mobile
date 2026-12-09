@@ -113,3 +113,48 @@ stale → signed out on every restart.
 - Full web-parity keepalive (expiry-120 s timer + mid-request refresh interceptor) not
   ported; boot/refresh/switch-time refresh covers the persistence bug.
 - `expires_in` is observed (logged) but not yet persisted for scheduling.
+
+## 6. Follow-up (W78) — the multi-account regression this rollout caused, and its fix
+
+**User report:** "account switching is not working" (immediately after W77 shipped).
+
+**Why W77 alone was not enough.** The W77 refresh-first paths rotate ONE
+credential — the ACTIVE account's token (the storage key every request
+reads). But the multi-account registry (round 39-2) stores EACH account's
+JWT in its own `account_token_<userId>` slot, and those dormant slots were
+never rotated. Under the pre-rollout long-lived JWTs that was fine; under
+token_v2 each dormant slot's credential expires while another account (or a
+guest) is signed in. `switchAccount` then loads an expired JWT → the W77
+pre-validation refresh 401s (non-fatal, as designed) → `getSession()` 401s
+→ the target row is marked stale → the switch UI blocks stale rows
+entirely → "Re-login required", a dead end with no recovery (nothing ever
+cleared a stale flag). W77 thus fixed persistence for the ACTIVE account
+while silently breaking the registry's core assumption ("each account's
+long-lived JWT is kept on the device" — lib/accounts.ts header).
+
+**Aggravator:** W77's switchAccount failure path marked the target stale on
+ANY validation error — a transient offline blip permanently blocked a
+healthy account behind the stale gate.
+
+**Fix (W78, this wave):**
+- `api.refreshSession(tokenArg?)` — rotate a SPECIFIC stored credential
+  (registry slot / switch target), not just the ACTIVE key.
+- `lib/accounts.ts` — `saveAccountToken` (CAS write), `clearAccountStale`
+  (re-arm), `rotateRegisteredAccounts` (throttled single-flight sweep over
+  every dormant slot: refresh with the slot's own token → verify the minted
+  JWT's user id → CAS into the slot → clear stale. Stale rows are attempted
+  deliberately — a successful rotation is what re-arms them; a dead slot
+  just 401s again. The ACTIVE account's slot is never swept: the W77
+  boot/refresh paths + captureAccount keep it in sync, and rotating a live
+  session's own slot out from under it is the one way the sweep could break
+  the current user).
+- `lib/session.tsx` — switchAccount rotates the target's own saved token
+  and persists the rotated generation to its slot IMMEDIATELY (a mid-switch
+  failure no longer orphans the fresh generation); marks the target stale
+  ONLY on definitive 401/403 (transient failures restore + leave the row
+  fresh); the sweep fires on every successful boot/refresh/switch.
+
+Live re-probes at fix time (2026-12-09): /api/config v2 issuers still ON;
+refresh 409 (guest Bearer) / 403 (foreign origin) unchanged; the live FE is
+now prod-fe-1.2.84 with a byte-identical refresh call shape — no protocol
+change to track.
