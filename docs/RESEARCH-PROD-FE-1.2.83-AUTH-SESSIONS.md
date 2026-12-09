@@ -268,3 +268,74 @@ the explicit pair from the stored credential on every call, never from
 a jar). If z.ai ever binds the cookie to a server-side session record
 with a DIFFERENT value than the JWT, the pair contract needs a re-probe
 — record it here when observed.
+
+## 9. Follow-up (W81) — the missing keepalive: why the web persists long-term and the apps died mid-run
+
+**User report:** "the issue is long-term persistence — it persists for a
+minute or two, but long-term the session is invalid, mid-run. Web sessions
+persist. We are bandaging instead of fixing it."
+
+**Re-dump (2026-12-09, prod-fe-1.2.84 + the server-rendered boot script):**
+the previous waves were missing the OTHER half of the web's session
+architecture. The apps rotated at boot/switch only (W77) — the web rotates
+CONTINUOUSLY:
+
+1. **The keepalive (`WV`)**: a timer that fires at `expiry − 120s`
+   (floor 30s, cap 2^31−1ms), re-armed after EVERY rotation through the
+   token-store subscriber (`SS` notifies `{token, expiresIn, receivedAt}`);
+   `visibilitychange→visible` and `window online` force a check; single-
+   flight; skip unless token_v2 mode.
+2. **The 401 fetch interceptor (`YV`)**: any 401 on a same-origin Bearer'd
+   request OUTSIDE the auth endpoints (`GV` skip-list) triggers a refresh;
+   GET/HEAD only (`qV` — a repeated POST is not idempotent); ONE retry
+   with the rotated Bearer; expired → the dead-session handler.
+3. **Boot ordering (the server-rendered script)**: token_v2 sessions
+   refresh FIRST, before config/session/models/settings — "the token_v2
+   session refreshes on EVERY startup (the server hands back the SAME
+   token when still fresh)" — and the response seeds
+   `window.TOKEN_SESSION_EXPIRY` from the server's `expires_in`, which
+   the keepalive consumes. The HTML comment is explicit: "access expires
+   in about 1 hour" and local expiry ESTIMATES were removed — the
+   server's number is the only authority.
+4. **Failure classes (`BV`)**: 403-blocked → blocked page (credential
+   kept); non-ok non-retryable in token_v2 mode → `vm()` clears the
+   token ("expired"); 5xx/429/transport → "unavailable" → the keepalive
+   retries at min(30s, time-left). Session death is surfaced by a MODAL
+   (5s countdown → re-login), never a silent wipe.
+
+**Root cause of the long-term regression:** the token_v2 TTL is ~1 h.
+W77's boot-time rotation kept the credential alive only across RESTARTS;
+while the app RAN, nothing rotated it. After ~1 h mid-run the credential
+expired → the next request 401'd → the app showed an invalid session.
+The web never hits this because its keepalive refreshes ~2 min before
+expiry for as long as the tab lives. This also explains the user's
+original "sessions not persisting" report fully: a closed app skips NO
+refresh (the web's tab-visible/online triggers map to the app's boot),
+but a LONG-RUNNING app skipped ALL of them.
+
+**Fix (W81 — the architecture port, not a bandage):**
+- `session-keepalive.ts` (both apps): the `WV` port — timer at
+  expiry−120s (floor 30s), re-arm per rotation, single-flight,
+  unavailable→min(30s,time-left) retry, mode-codes disarm (guest/legacy),
+  death-codes → `onExpired` exactly once (USER_BLOCKED routes 'blocked',
+  credential kept), `poke()` for external triggers, `recoverFor401()`
+  forced rotation for the interceptor.
+- Session-provider wiring (both apps): delegate registration with the
+  W79 ownership check in `onRotated` (era-guarded), foreground triggers
+  (mobile: AppState-active; Windows: visibilitychange-visible +
+  window-online), `note()` after every boot/switch/refresh rotation,
+  `poke()` at every validation (expiry learning), `clearSession()` on
+  sign-out, `onExpired` → the provider's boot (VISIBLE re-login routing,
+  never silent).
+- `api.ts` 401 recovery (both apps): the `YV` port — 401 + Bearer + GET +
+  non-auth-path → one refresh + one retry; null rethrows the original.
+- Triggers on the dormant-slot sweep (W78) keep account switching
+  working unchanged: every successful sweep rotation keeps the target
+  slot's credential fresh, so switches land on LIVE credentials.
+
+**Verification limits (recorded honestly):** guest probes cannot exercise
+the v2 rotation end-to-end (guests classify as unsupported-mode before
+the session-record lookup); the TTL itself (~1 h) was too long to
+reproduce live in this session. The architecture is byte-derived from
+the live bundle, all four prior waves' contracts are regression-tested,
+and both apps typecheck/lint clean.

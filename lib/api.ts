@@ -100,6 +100,27 @@ function observeServerDate(res: { headers?: { get?: (k: string) => string | null
 
 // ─── HTTP helper ────────────────────────────────────────────────────────
 
+/**
+ * [W81] The 401-recovery hook — set by lib/session.tsx at provider mount.
+ * The web's fetch interceptor (decoded `YV`): a 401 on a Bearer'd request
+ * (outside the auth endpoints) means the presented credential just died —
+ * rotate it via the keepalive and retry ONCE with the fresh Bearer. GET/HEAD
+ * only (web parity — a repeated POST/DELETE is not idempotent). null = no
+ * recovery (guest, no stored credential, or a rotation failure) — the
+ * original 401 rethrows and the existing call-site classification owns it.
+ */
+let recoverOn401: ((path: string, method: string) => Promise<string | null>) | null = null;
+
+/** Wired by the session provider; returns the rotated token or null. */
+export function set401Recovery(fn: ((path: string, method: string) => Promise<string | null>) | null): void {
+  recoverOn401 = fn;
+}
+
+/** Auth endpoints never 401-recover — the web's `GV` skip-list (a failed
+ *  sign-in is NOT a dead session; retrying it with a rotated Bearer would
+ *  loop the sign-in error). */
+const NO_RECOVER_PATH = /\/api\/v1\/auths\/(refresh|signin|signout|signup|phone\/|password\/|two-factor\/|wechat\/|email\/)/;
+
 async function request<T>(
   path: string,
   options: {
@@ -129,12 +150,32 @@ async function request<T>(
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const res = await fetch(`${base}${path}`, {
+    let res = await fetch(`${base}${path}`, {
       method,
       headers: finalHeaders,
       body: body ? JSON.stringify(body) : undefined,
       signal: controller.signal,
     });
+
+    // W81: 401 recovery — the web's YV interceptor. Only when the request
+    // carried a Bearer (a real-session call), never on auth endpoints, and
+    // only for idempotent methods (GET — this request helper has no HEAD);
+    // ONE retry with the rotated credential.
+    if (
+      res.status === 401 && auth && finalHeaders['Authorization'] &&
+      !NO_RECOVER_PATH.test(path) && method === 'GET'
+    ) {
+      const rotated = recoverOn401 ? await recoverOn401(path, method).catch(() => null) : null;
+      if (rotated) {
+        finalHeaders['Authorization'] = `Bearer ${rotated}`;
+        res = await fetch(`${base}${path}`, {
+          method,
+          headers: finalHeaders,
+          body: body ? JSON.stringify(body) : undefined,
+          signal: controller.signal,
+        });
+      }
+    }
 
     observeServerDate(res);
     // Session parity (captcha): remember the session/WAF cookies z.ai hands

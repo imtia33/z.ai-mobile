@@ -94,6 +94,7 @@ import {
     useState,
     type ReactNode,
 } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 import {
     getAccount,
     getAccountToken,
@@ -103,10 +104,11 @@ import {
     saveAccountToken,
     touchLastUsed,
 } from './accounts';
-import { api, type AuthMethod, type SessionUser } from './api';
+import { api, set401Recovery, type AuthMethod, type SessionUser } from './api';
 import { invalidateCaptchaTokenCache } from './captcha-session';
 import { clearJar } from './cookie-jar';
 import { extractUserIdFromToken } from './signature';
+import { sessionKeepalive } from './session-keepalive';
 import { resetIdentityScopedWorkspaceState } from '@/components/workbench/workspace-store';
 
 function log(...args: unknown[]) {
@@ -178,6 +180,85 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // race) and A's stale firstAnswer signal blocks B's workbench gate.
     resetIdentityScopedWorkspaceState();
     setSessionEpoch((e) => e + 1);
+  }, []);
+
+  // ── W81: the web-parity session keepalive ──────────────────────────────
+  // The web keeps its token_v2 credential alive with a timer the apps never
+  // had: rotate at expiry−120s (floor 30s), re-arm after every rotation,
+  // force a check on foreground/online, single-flight, and route a
+  // definitively-dead session to a VISIBLE re-login instead of a silent
+  // mid-run wipe ("works for a minute or two, then invalid — while the web
+  // keeps working"). See lib/session-keepalive.ts for the full contract.
+  useEffect(() => {
+    // Captured ONCE at mount: the era at delegate-registration time. The
+    // era guards below compare eraRef.current against this snapshot — the
+    // era only moves FORWARD (every transition increments), so "moved on"
+    // is always strictly greater, and the comparison stays correct for the
+    // provider's whole lifetime without re-registering.
+    const eraAtMount = eraRef.current;
+    sessionKeepalive.register({
+      refresh: (tok) => api.refreshSession(tok),
+      getToken: () => api.getToken(),
+      onRotated: async (newToken, expiresIn) => {
+        // Era guard: a rotation that lands after an identity transition
+        // (sign-out/switch/sign-in) is void — reject the write; the keepalive
+        // drops its state and the new identity's own boot re-learns it.
+        if (eraRef.current !== eraAtMount) return false;
+        // W79 ownership check (defense-in-depth — the W80 channel cannot
+        // disagree, but a mint for another user id is still discarded).
+        const active = await api.getToken();
+        const mintedId = extractUserIdFromToken(newToken);
+        const activeId = active ? extractUserIdFromToken(active) : '';
+        if (mintedId && activeId && mintedId !== activeId) {
+          log(`keepalive: rotation DISCARDED — minted for ${mintedId}, active is ${activeId}`);
+          return false;
+        }
+        if (active && newToken === active) {
+          // Idempotent server (still-fresh refresh hands back the same JWT):
+          // nothing to write — accept and just re-arm the timer.
+          return true;
+        }
+        await api.storeToken(newToken);
+        // Mirror the session provider's state so in-flight readers see the
+        // rotated credential without waiting for the next validation.
+        setToken(newToken);
+        void expiresIn;
+        return true;
+      },
+      onExpired: (reason) => {
+        // The credential died MID-RUN. Route to re-login VISIBLY — never a
+        // silent logout (the web shows its expired-session modal; the app's
+        // equivalent is boot(), whose dead-token branch clears cleanly and
+        // lands the user on the auth screen). Guests are never routed here.
+        if (reason === 'blocked') {
+          log('keepalive: USER_BLOCKED — credential kept, re-booting');
+          void runBootRef.current?.();
+          return;
+        }
+        log('keepalive: session expired mid-run — clean re-login routing');
+        // Era transition invalidates any in-flight boot/refresh for the dead
+        // identity, then boot() classifies the (now-dead) stored credential
+        // exactly as the W77 contract defines: definitive rejection → clean
+        // sign-out; transient → token kept. Either way the user SEES it.
+        eraRef.current += 1;
+        bootInflight.current = null;
+        void runBootRef.current?.();
+      },
+    });
+    // Foreground trigger — the web's visibilitychange→visible handler. The
+    // keepalive's fresh-window gate makes this a pure re-arm while fresh.
+    const sub = AppState.addEventListener('change', (state: AppStateStatus) => {
+      if (state === 'active') sessionKeepalive.poke('foreground');
+    });
+    // W81: the api layer's 401 hook routes through the keepalive's forced
+    // rotation (recoverFor401 bypasses the fresh-window gate — the request
+    // just PROVED the credential dead). onRotated's era/ownership guards
+    // still gate the write; null rethrows the original 401.
+    set401Recovery(() => sessionKeepalive.recoverFor401());
+    return () => {
+      sub.remove();
+      set401Recovery(null);
+    };
   }, []);
 
   /**
@@ -264,6 +345,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
               await api.storeToken(refreshed.token);
               if (stale()) return;
               storedToken = refreshed.token;
+              // W81: arm the keepalive from the SERVER's expires_in (the
+              // web's TOKEN_SESSION_EXPIRY seed — the only expiry authority).
+              sessionKeepalive.note(refreshed.token, refreshed.expiresIn);
             }
           }
         } catch (refreshErr) {
@@ -283,6 +367,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           if (session && session.token) {
             setUser(session);
             setToken(session.token);
+            // W81: boot validation is the keepalive's expiry-LEARNING point —
+            // the app just performed requests with this credential, so it is
+            // alive; poke so the keepalive re-learns mode/expiry (a no-op
+            // re-arm while fresh; a real refresh when boot's rotation was
+            // unavailable e.g. offline). Guests self-disarm inside (409).
+            sessionKeepalive.poke('boot-validated');
             const method = session.role === 'guest' ? 'guest' : 'email';
             setAuthMethodState(method);
             // 39-2: keep the accounts index in sync (upsert is write-free
@@ -365,6 +455,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return p;
   }, [runBoot]);
 
+  // W81: the keepalive's onExpired routes through THIS provider's boot (the
+  // dead-token classification + clean re-login routing live there). Captured
+  // once: boot is a STABLE useCallback (its whole dep chain — runBoot →
+  // [bumpEpoch, captureAccount] — is stable), so the mount-time closure
+  // remains the current boot for the provider's lifetime.
+  const runBootRef = useRef(boot);
+
   const runSignInWithToken = useCallback(async (newToken: string, method: AuthMethod = 'email') => {
     log('signInWithToken() — method:', method, 'token len:', newToken.length);
     // New identity era — any in-flight boot/refresh from the previous one is
@@ -392,6 +489,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // cached captcha JWT must not leak into the new session's requests.
     clearJar();
     invalidateCaptchaTokenCache();
+    // W81: fresh sign-in — the keepalive learns its credential at the first
+    // poke (sign-in responses are FLAT legacy shape: no expires_in — the
+    // keepalive's timer arms from the first rotation after validation).
+    sessionKeepalive.clearSession();
+    sessionKeepalive.poke('sign-in');
     // 39-2: register non-guest logins in the accounts index.
     await captureAccount(session, method);
     if (method !== 'guest') {
@@ -507,6 +609,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           log('switchAccount: target token rotated');
           await api.storeToken(refreshed.token);          // ACTIVE key
           await saveAccountToken(targetUserId, refreshed.token); // target slot — NOW
+          // W81: the switch's rotation is the new identity's first — arm
+          // the keepalive for the TARGET's credential immediately.
+          sessionKeepalive.note(refreshed.token, refreshed.expiresIn);
         }
       }
     } catch {
@@ -537,6 +642,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setToken(session.token);
       setAuthMethodState(account.authMethod);
       setSessionError(null);
+      // W81: expiry-learning on the switch's validation too (parity with
+      // boot — covers the offline-rotation-fell-through path).
+      sessionKeepalive.poke('switch-validated');
       // Persist the validated session (rotated token + stale-flag clear —
       // no-op when fresh) and keep the OTHER dormant slots rotated too.
       await captureAccount(session, account.authMethod);
@@ -606,6 +714,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // hygiene switchAccount already had, signOut was missing it.
     clearJar();
     invalidateCaptchaTokenCache();
+    // W81: the keepalive dies with the identity — no rotation, no timer,
+    // no mid-run re-login routing from a session that no longer exists.
+    sessionKeepalive.clearSession();
     setUser(null);
     setToken(null);
     setAuthMethodState(null);
@@ -641,6 +752,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           } else {
             log(`refresh: session token rotated (expiresIn=${refreshed.expiresIn ?? 'unknown'})`);
             await api.storeToken(refreshed.token);
+            // W81: keep the keepalive armed from the server's TTL.
+            sessionKeepalive.note(refreshed.token, refreshed.expiresIn);
           }
         }
       } catch (refreshErr) {
@@ -657,6 +770,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         const method = session.role === 'guest' ? 'guest' : 'email';
         setAuthMethodState(method);
         setSessionError(null);
+        // W81: expiry-learning on the auth-sheet close path too.
+        sessionKeepalive.poke('refresh-validated');
         // 39-2: this is where the AuthBottomSheet flow (login/signup →
         // onClose → refresh) lands — capture the freshly-validated account
         // into the index. Idempotent; no-op for guests and unchanged state.
