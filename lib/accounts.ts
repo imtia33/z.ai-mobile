@@ -82,6 +82,10 @@
  *     accounts). Any per-account failure is swallowed (409 = legacy token,
  *     401/403 = genuinely dead — the row's stale flag stays the UI signal;
  *     transient errors just leave the slot for the next sweep).
+ *   - W79: POISONED-SLOT SCAN — a slot whose stored JWT resolves to a
+ *     DIFFERENT user id is stale-marked instead of rotated (the pre-W79
+ *     cookie-shadowed refresh could cross-wire slots; rotating the foreign
+ *     credential would keep the poison alive as the wrong identity).
  */
 
 import { Platform } from 'react-native';
@@ -549,6 +553,19 @@ export async function rotateRegisteredAccounts(
       }
       if (!token) continue; // missing slot token — switch path's own error
       if (activeToken && token === activeToken) continue; // active credential, unresolved id
+      // W79: POISONED-SLOT SCAN — a slot whose stored JWT resolves to a
+      // DIFFERENT user id is cross-wired (the pre-W79 cookie-shadowed
+      // refresh could mint the current account's token into another
+      // account's slot). Rotating a foreign credential keeps the poison
+      // alive (it would succeed as the wrong identity and re-arm the row);
+      // instead stale-mark the row so the switch UI surfaces re-login.
+      // Best-effort: an unreadable payload id (empty) falls through to the
+      // normal rotation, whose own ownership check still guards the write.
+      const slotOwnerId = extractUserIdFromToken(token);
+      if (slotOwnerId && slotOwnerId !== account.userId) {
+        await markAccountStale(account.userId).catch(() => {});
+        continue;
+      }
       try {
         // Rotate THIS slot's credential (never the active key).
         const refreshed = await api.refreshSession(token);

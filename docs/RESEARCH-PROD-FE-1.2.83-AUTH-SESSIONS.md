@@ -158,3 +158,50 @@ Live re-probes at fix time (2026-12-09): /api/config v2 issuers still ON;
 refresh 409 (guest Bearer) / 403 (foreign origin) unchanged; the live FE is
 now prod-fe-1.2.84 with a byte-identical refresh call shape — no protocol
 change to track.
+
+## 7. Follow-up (W79) — the refresh channel's cookie shadow, and the silent switch revert
+
+**User report:** "I click on the account I want to switch to but it does not
+switch — like it auto-switches to the current account. I don't think it
+switched in the first place."
+
+**Live probes (2026-12-09, decisive):**
+1. `GET /api/v1/auths/` with cookie=A + Bearer=B → resolves **B** (Bearer
+   wins on validation).
+2. The auth mint sets `Set-Cookie: token=<JWT>; HttpOnly` — z.ai keeps a
+   session COOKIE alongside the Bearer app-auth, and the token cookie
+   rotates on every auth call.
+3. `POST /api/v1/auths/refresh` with the COOKIE ONLY (no Bearer) → 409
+   `SESSION_MODE_UNSUPPORTED` — i.e. the endpoint RESOLVES the session from
+   the cookie **alone** (it got far enough to classify the session mode).
+4. Neither channel → 401 `SESSION_MISSING`.
+
+**Root cause (mobile).** The W77 refresh protocol mirrored the web's
+sliding-session context: `credentials:'include'` on RN fetch — but RN fetch
+shares the **native cookie store with the auth WebView**, whose cookie is
+the last sign-in's session, not the switch target's. On a switch the cookie
+and the explicit target Bearer disagreed; the server (cookie identity, probe
+3) minted the CURRENT account's rotation, and W78's switchAccount persisted
+that mint **unchecked** into the ACTIVE key and the target's slot. The
+Bearer-wins validation (probe 1) then validated the WRONG identity, the
+flow applied it as a success, and the toast said "Switched to B" while the
+app stayed on A. Worse: the target's slot was permanently cross-wired, so
+every retry re-poisoned both credentials.
+
+**Why W77 looked fine:** right after a sign-in the cookie and Bearer agree
+(same session); the disagreement appears only when the active account
+differs from the last sign-in — exactly on switches.
+
+**Fix (W79):**
+- Bearer-ONLY refresh: `credentials:'omit'` on the RN fetch (the explicit
+  Bearer is the sole identity).
+- OWNERSHIP CHECK on every rotation (switch/boot/refresh): a mint for
+  another user id is discarded whole — nothing is written.
+- IDENTITY GUARD on switch validation: a validated session whose
+  `id !== target` is a FAILED switch (restore + no stale-mark), never an
+  applied success. A wrong-identity success was the one unrecoverable
+  outcome.
+- POISONED-SLOT handling: a saved slot credential that belongs to another
+  user id is refused at switch entry (stale-mark + "re-login required"),
+  and the dormant-slot sweep stale-marks (never rotates) cross-wired
+  slots — the repair path for slots poisoned by the pre-W79 flow.

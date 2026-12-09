@@ -251,10 +251,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           const refreshed = await api.refreshSession();
           if (stale()) return;
           if (refreshed?.token) {
-            log(`boot: session token rotated (expiresIn=${refreshed.expiresIn ?? 'unknown'})`);
-            await api.storeToken(refreshed.token);
-            if (stale()) return;
-            storedToken = refreshed.token;
+            // W79: OWNERSHIP CHECK — a rotation minted for a different user
+            // (cookie-shadowed refresh) must never overwrite the stored
+            // credential; discard and let validation decide with the
+            // unchanged stored token.
+            const mintedId = extractUserIdFromToken(refreshed.token);
+            const storedId = extractUserIdFromToken(storedToken);
+            if (mintedId && storedId && mintedId !== storedId) {
+              log(`boot: rotation DISCARDED — minted for ${mintedId}, stored is ${storedId}`);
+            } else {
+              log(`boot: session token rotated (expiresIn=${refreshed.expiresIn ?? 'unknown'})`);
+              await api.storeToken(refreshed.token);
+              if (stale()) return;
+              storedToken = refreshed.token;
+            }
           }
         } catch (refreshErr) {
           if (stale()) return;
@@ -437,6 +447,24 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       throw new Error('Saved sign-in is missing — re-login required.');
     }
 
+    // W79: POISONED-SLOT GUARD — the saved credential must BELONG to the
+    // target. The pre-W79 refresh channel rode the native cookie store
+    // shared with the auth WebView, so a switch's rotation could mint the
+    // CURRENT account's token and W78 persisted it into the target's slot
+    // unchecked (cross-wired: A's slot holding B's credential — the
+    // "auto-switches back / never actually switched" report). A slot whose
+    // JWT resolves to another user id is poison: never ENTER the switch
+    // with it (validation would resolve the WRONG identity and the flow
+    // would re-poison the active credential) — route the row to re-login.
+    // Best-effort: an unreadable payload can't be verified and falls
+    // through (the identity guard at validation below still catches it).
+    const slotOwnerId = extractUserIdFromToken(storedToken);
+    if (slotOwnerId && slotOwnerId !== targetUserId) {
+      log(`switchAccount() — POISONED SLOT: target=${targetUserId} slot owner=${slotOwnerId}`);
+      await markAccountStale(targetUserId).catch(() => {});
+      throw new Error('Saved sign-in belongs to a different account — re-login required.');
+    }
+
     // Identity transition — in-flight boot/refresh resolutions for the
     // previous account are void from here on.
     eraRef.current += 1;
@@ -457,15 +485,29 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // into the target's slot IMMEDIATELY (the old flow only wrote the slot
     // via captureAccount after a successful validation — a mid-switch
     // failure orphaned the fresh generation and left the slot holding the
-    // expired JWT that can no longer refresh). Non-fatal by contract: a
+    // expired JWT that could no longer refresh). Non-fatal by contract: a
     // failure falls through to the normal getSession() below, which decides
     // life/death exactly as before.
+    // W79: OWNERSHIP CHECK — the pre-W79 refresh channel rode the native
+    // cookie store (the last auth-WebView sign-in's session), so the mint
+    // could come back minted for the CURRENT account; persisting it would
+    // cross-wire the target's slot AND silently revert the switch
+    // (validation would resolve the WRONG identity and "succeed"). A mint
+    // that does not belong to the target is DISCARDED whole (active key
+    // never gets it); the rotation is what's wrong, not the stored
+    // credential — the unchanged validation below stays the sole
+    // life/death authority.
     try {
       const refreshed = await api.refreshSession(storedToken);
       if (!stale() && refreshed?.token) {
-        log('switchAccount: target token rotated');
-        await api.storeToken(refreshed.token);          // ACTIVE key
-        await saveAccountToken(targetUserId, refreshed.token); // target slot — NOW
+        const mintedId = extractUserIdFromToken(refreshed.token);
+        if (mintedId && mintedId !== targetUserId) {
+          log(`switchAccount: rotation DISCARDED — minted for ${mintedId}, target is ${targetUserId} (cookie-shadowed refresh)`);
+        } else {
+          log('switchAccount: target token rotated');
+          await api.storeToken(refreshed.token);          // ACTIVE key
+          await saveAccountToken(targetUserId, refreshed.token); // target slot — NOW
+        }
       }
     } catch {
       /* non-fatal — validation decides */
@@ -476,6 +518,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (stale()) return null; // a newer transition (sign-out/sign-in) owns the state now
       if (!session || !session.token || session.role === 'guest') {
         throw new Error('This account needs to sign in again.');
+      }
+      // W79: IDENTITY GUARD — the validated session must BE the target.
+      // The pre-W79 cookie-shadowed refresh could mint the CURRENT
+      // account's token mid-switch, and the flow would then "succeed" with
+      // the wrong identity — the reported silent revert ("it auto-switches
+      // to the current account" / "I don't think it switched in the first
+      // place"). Any mismatch is a FAILED switch (restore, no stale-mark —
+      // the credential may be fine; the channel was wrong), never an
+      // applied one — a wrong-identity success is the one unrecoverable
+      // outcome (it re-poisons BOTH credentials).
+      if (session.id !== targetUserId) {
+        log(`switchAccount() — IDENTITY MISMATCH: validated ${session.id}, target ${targetUserId}`);
+        throw new Error(`Validated session belongs to ${session.name || 'another account'} — switch aborted.`);
       }
       await touchLastUsed(targetUserId).catch(() => {});
       setUser(session);
@@ -576,8 +631,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       try {
         const refreshed = await api.refreshSession();
         if (!stale() && refreshed?.token) {
-          log(`refresh: session token rotated (expiresIn=${refreshed.expiresIn ?? 'unknown'})`);
-          await api.storeToken(refreshed.token);
+          // W79: OWNERSHIP CHECK — same guard as boot: a mint for another
+          // user id is discarded; the stored credential stays untouched.
+          const active = await api.getToken();
+          const mintedId = extractUserIdFromToken(refreshed.token);
+          const activeId = active ? extractUserIdFromToken(active) : '';
+          if (mintedId && activeId && mintedId !== activeId) {
+            log(`refresh: rotation DISCARDED — minted for ${mintedId}, active is ${activeId}`);
+          } else {
+            log(`refresh: session token rotated (expiresIn=${refreshed.expiresIn ?? 'unknown'})`);
+            await api.storeToken(refreshed.token);
+          }
         }
       } catch (refreshErr) {
         if (!stale()) log('refresh: rotation attempt failed (non-fatal):', refreshErr instanceof Error ? refreshErr.message : String(refreshErr));

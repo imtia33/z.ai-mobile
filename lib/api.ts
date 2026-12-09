@@ -241,7 +241,17 @@ async function refreshSession(tokenArg?: string | null): Promise<SessionRefreshR
     const res = await fetch(`${CHAT_BASE}/api/v1/auths/refresh`, {
       method: 'POST',
       headers,
-      credentials: 'include',
+      // W79: Bearer-ONLY identity on the refresh channel. The endpoint
+      // resolves sessions from the cookie ALONE as well (live-verified:
+      // cookie-only POST → 409 session-resolved; no cookie + no Bearer →
+      // 401 SESSION_MISSING). RN fetch shares the native cookie store with
+      // the auth WebView, so riding it (the pre-W79 include-mode) let the
+      // LAST AUTH WEBVIEW SIGN-IN's session shadow the explicit Bearer —
+      // during a switch the server then minted the CURRENT account's
+      // rotation instead of the TARGET's (the "auto-switches back / never
+      // actually switched" report). The explicit Bearer is now the SOLE
+      // identity.
+      credentials: 'omit',
       body: '{}',
       signal: controller.signal,
     });
