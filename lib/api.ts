@@ -171,7 +171,7 @@ async function request<T>(
 }
 
 function translateError(msg: string): string {
-  const translations: Array<[RegExp, string]> = [
+  const translations: [RegExp, string][] = [
     [/此邮箱的请求过于频繁.*?重试。/i, 'Too many requests. Please wait 60 seconds and try again.'],
     [/请求过于频繁/i, 'Too many requests. Please wait and try again.'],
     [/请于.*?秒后重试/i, 'Please wait a minute and try again.'],
@@ -184,6 +184,85 @@ function translateError(msg: string): string {
     if (pattern.test(msg)) return english;
   }
   return msg;
+}
+
+// ─── Session refresh (W77 — token_v2 rotating sessions) ──────────────────
+
+/** Result of a session-refresh attempt (POST /api/v1/auths/refresh). */
+export interface SessionRefreshResult {
+  /** The rotated JWT (only when ok). */
+  token: string;
+  /** Server-issued TTL seconds, when the response carried it. */
+  expiresIn: number | null;
+}
+
+/**
+ * Rotate the stored session JWT — the platform's NEW token_v2 session
+ * lifecycle (z.ai flipped the web-session v2 issuers ON; live /api/config:
+ * token_v2_issue_enabled). The web sign-in the AuthWebView captures now
+ * issues SHORT-LIVED rotating JWTs (the web client itself refreshes them ~2
+ * min before expiry); a stored-once JWT expires while the app is closed and
+ * the next boot's validation 401s — the reported "sessions not persisting /
+ * everything gets deleted when I close the app" bug.
+ *
+ * Protocol (live-verified): POST /api/v1/auths/refresh with the web's exact
+ * headers — `X-WebUI-CSRF: 1` + `Origin: https://chat.z.ai` (the endpoint is
+ * CSRF-gated on the ORIGIN: a missing/foreign origin answers 403
+ * CSRF_ORIGIN_REJECTED; RN fetch allows the custom Origin header browsers
+ * forbid) + `Authorization: Bearer <stored>`. 200 → `{data: {token,
+ * expires_in}}`. A legacy/guest token answers 409 SESSION_MODE_UNSUPPORTED
+ * (refresh is only for v2-issued sessions — harmless; callers fall through
+ * to the unchanged getSession() validation, which stays the sole life/death
+ * authority). Best-effort by contract: ANY failure throws with `status`
+ * attached — callers treat refresh failure as NON-fatal.
+ */
+async function refreshSession(): Promise<SessionRefreshResult> {
+  const token = await getToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-WebUI-CSRF': '1',
+    Origin: CHAT_BASE,
+    Referer: `${CHAT_BASE}/`,
+  };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
+  try {
+    const res = await fetch(`${CHAT_BASE}/api/v1/auths/refresh`, {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: '{}',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const err = new Error(`refresh HTTP ${res.status}`) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    const body = (await res.json().catch(() => null)) as
+      | { data?: { token?: unknown; expires_in?: unknown } }
+      | null;
+    const newToken = typeof body?.data?.token === 'string' ? body.data.token : '';
+    if (!newToken) {
+      const err = new Error('refresh response carried no token') as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    const expiresInRaw = body?.data?.expires_in;
+    return {
+      token: newToken,
+      expiresIn: typeof expiresInRaw === 'number' && Number.isFinite(expiresInRaw) ? expiresInRaw : null,
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Session refresh timed out.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }
 
 // ─── Auth API ───────────────────────────────────────────────────────────
@@ -218,6 +297,10 @@ export const api = {
   getToken,
   storeAuthMethod: setAuthMethod,
   getAuthMethod,
+
+  /** [W77] Rotate the stored session JWT (POST /api/v1/auths/refresh).
+   * Best-effort — throws on any failure; callers fall through to getSession(). */
+  refreshSession,
 
   chatBaseUrl: CHAT_BASE,
 

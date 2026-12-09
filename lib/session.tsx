@@ -46,6 +46,21 @@
  *   - Context value is memoized (useCallback methods + useMemo value) so
  *     consumers with `refresh`/`signOut` in effect deps stop re-running on
  *     every provider render.
+ *
+ * W77 (token_v2 rotating sessions — the "sessions not persisting" fix):
+ *   - z.ai flipped the web-session v2 issuers ON (live /api/config:
+ *     token_v2_issue_enabled) — the web sign-in the AuthWebView captures now
+ *     issues SHORT-LIVED rotating JWTs (the web client itself refreshes them
+ *     ~2 min before expiry). A stored-once JWT therefore expires while the
+ *     app is closed and the next boot's validation 401s — the reported
+ *     "everything gets deleted when I close the app".
+ *   - Fix: boot(), refresh() and switchAccount() FIRST attempt a best-effort
+ *     POST /api/v1/auths/refresh (api.refreshSession — RN fetch with the
+ *     web's exact CSRF/Origin headers) and store the rotated token BEFORE
+ *     validation. ANY refresh failure is non-fatal (409 = legacy/guest token,
+ *     401/403 = expired, transport) — the UNCHANGED getSession() validation
+ *     below stays the sole life/death authority: a failed refresh can never
+ *     log the user out, only validation decides.
  */
 
 import {
@@ -199,6 +214,29 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         await api.storeToken(null);
         await api.storeAuthMethod(null);
         storedToken = null;
+      }
+
+      // W77: token_v2 rotating sessions — best-effort rotation BEFORE
+      // validation. A refreshed token keeps the stored credential alive
+      // across app restarts (the web refreshes it ~2 min before expiry while
+      // its page lives; the app's only chance is HERE, on boot). Non-fatal by
+      // contract: 409 SESSION_MODE_UNSUPPORTED = legacy/guest token (falls
+      // through to normal validation below), 401/403/transport likewise —
+      // only the unchanged getSession() decides life/death.
+      if (storedToken) {
+        try {
+          const refreshed = await api.refreshSession();
+          if (stale()) return;
+          if (refreshed?.token) {
+            log(`boot: session token rotated (expiresIn=${refreshed.expiresIn ?? 'unknown'})`);
+            await api.storeToken(refreshed.token);
+            if (stale()) return;
+            storedToken = refreshed.token;
+          }
+        } catch (refreshErr) {
+          if (stale()) return;
+          log('boot: refresh attempt failed (non-fatal):', refreshErr instanceof Error ? refreshErr.message : String(refreshErr));
+        }
       }
 
       // Step 3: If we have a stored token, validate it
@@ -386,6 +424,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     clearJar();                    // drop previous account's session/WAF cookies
     invalidateCaptchaTokenCache(); // captcha WebViews must inject the NEW JWT
 
+    // W77: the target's saved JWT is a rotating token_v2 credential that may
+    // have expired while dormant — best-effort refresh BEFORE validation (a
+    // failure falls through to the normal getSession() below, which marks the
+    // target stale and restores the previous credentials exactly as before).
+    try {
+      const refreshed = await api.refreshSession();
+      if (!stale() && refreshed?.token) {
+        log('switchAccount: target token rotated');
+        await api.storeToken(refreshed.token);
+      }
+    } catch {
+      /* non-fatal — validation decides */
+    }
+
     try {
       const session = await api.getSession();
       if (stale()) return null; // a newer transition (sign-out/sign-in) owns the state now
@@ -474,6 +526,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const era = eraRef.current;
     const stale = () => eraRef.current !== era;
     try {
+      // W77: refresh-first — this is the AuthWebView onClose / foreground
+      // pull path; rotating the token here keeps a still-valid-but-aging
+      // credential fresh. Non-fatal by contract (boot owns classification).
+      try {
+        const refreshed = await api.refreshSession();
+        if (!stale() && refreshed?.token) {
+          log(`refresh: session token rotated (expiresIn=${refreshed.expiresIn ?? 'unknown'})`);
+          await api.storeToken(refreshed.token);
+        }
+      } catch (refreshErr) {
+        if (!stale()) log('refresh: rotation attempt failed (non-fatal):', refreshErr instanceof Error ? refreshErr.message : String(refreshErr));
+      }
+
       log('refresh() — calling getSession()...');
       const session = await api.getSession();
       if (stale()) return;
