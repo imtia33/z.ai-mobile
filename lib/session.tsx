@@ -234,6 +234,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         // Mirror the session provider's state so in-flight readers see the
         // rotated credential without waiting for the next validation.
         setToken(newToken);
+        // [W83] ACTIVE-SLOT SYNC — the rotation must ALSO land in the ACTIVE
+        // user's registry slot. The W78 dormant sweep deliberately SKIPS the
+        // active account (its credential is this keepalive's job), but the
+        // keepalive only ever wrote the ACTIVE storage key: after hours of
+        // runtime the slot still held the boot-era generation while the
+        // server superseded it at every mint. A later switch back to this
+        // account loaded the superseded slot token, its refresh 409'd, and
+        // the switch auto-reverted to the previous account (the "account
+        // switching is not working" report — the slot, not the switch code,
+        // was the failure). Keeping active key == slot at every generation
+        // makes switch-back read a live credential by construction.
+        // Best-effort and failure-tolerant: slot bookkeeping must never
+        // break the rotation write itself.
+        const slotId = mintedId || activeId;
+        if (slotId) {
+          await saveAccountToken(slotId, newToken).catch(() => {});
+        }
         void expiresIn;
         return true;
       },
