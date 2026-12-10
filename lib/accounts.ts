@@ -576,9 +576,19 @@ export async function rotateRegisteredAccounts(
         await saveAccountToken(account.userId, refreshed.token);
         // A live rotation proves the credential good — re-arm a frozen row.
         await clearAccountStale(account.userId);
-      } catch {
-        // 401/403 = dead slot (stale flag stays), 409 = legacy token,
-        // transient = next sweep — all non-fatal by contract.
+      } catch (err) {
+        // [W82] DEFINITIVE-death classification: 401/403 rejection is
+        // hard evidence the slot's credential died (the server refused it
+        // outright) — stale-mark the row so the Accounts pane offers
+        // "Re-login required" instead of a perpetually-fresh row that
+        // fails on every switch. 409 (SESSION_MODE_UNSUPPORTED /
+        // LEGACY_TOKEN_INVALID) and transient failures (5xx/429/transport)
+        // stay non-fatal by contract — the sweep alone can't tell a
+        // legacy guest-generation slot from a temporarily-down gateway.
+        const status = (err as { status?: number } | null)?.status ?? 0;
+        if (status === 401 || status === 403) {
+          await markAccountStale(account.userId).catch(() => {});
+        }
         continue;
       }
     }

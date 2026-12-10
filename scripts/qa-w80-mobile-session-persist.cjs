@@ -63,12 +63,13 @@ console.log("A. matched-pair refresh channel (the W80 fix)");
   check(
     "A2 the same token is attached as both Bearer and Cookie",
     /headers\['Authorization'\] = `Bearer \$\{token\}`;/.test(refreshSlice) &&
-    /headers\['Cookie'\] = `token=\$\{token\}`;/.test(refreshSlice),
-    "the resolver reads the cookie layer; the pair must be the same value",
+    /getMatchedPairCookieHeader\(token\)/.test(refreshSlice) &&
+    /if \(pairCookie\) headers\['Cookie'\] = pairCookie;/.test(refreshSlice),
+    "the resolver reads the cookie layer; the pair must be the same value (W82: shared pair assembly)",
   );
   check(
     "A3 both attaches live in ONE if (token) block",
-    /if \(token\) \{\s*\n\s*headers\['Authorization'\] = `Bearer \$\{token\}`;\s*\n\s*\/\/ W80[\s\S]*?headers\['Cookie'\] = `token=\$\{token\}`;\s*\n\s*\}/.test(refreshSlice),
+    /if \(token\) \{\s*\n\s*headers\['Authorization'\] = `Bearer \$\{token\}`;[\s\S]*?getMatchedPairCookieHeader\(token\);[\s\S]*?headers\['Cookie'\] = pairCookie;\s*\n\s*\}/.test(refreshSlice),
     "no Bearer-without-Cookie or Cookie-without-Bearer can ever be sent",
   );
   check(

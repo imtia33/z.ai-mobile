@@ -190,25 +190,37 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // mid-run wipe ("works for a minute or two, then invalid — while the web
   // keeps working"). See lib/session-keepalive.ts for the full contract.
   useEffect(() => {
-    // Captured ONCE at mount: the era at delegate-registration time. The
-    // era guards below compare eraRef.current against this snapshot — the
-    // era only moves FORWARD (every transition increments), so "moved on"
-    // is always strictly greater, and the comparison stays correct for the
-    // provider's whole lifetime without re-registering.
-    const eraAtMount = eraRef.current;
+    // [W82] The W81 guard here captured the era ONCE at mount and rejected
+    // every rotation once it moved — but signInWithToken/switchAccount/
+    // signOut ALL bump the era (they are identity transitions, not
+    // anomalies), so after the FIRST sign-in the keepalive silently
+    // discarded EVERY rotation while the server superseded the stored
+    // generation at each mint. The app then refreshed a superseded
+    // credential forever: the "long-term persistence" chain was dead from
+    // the first discarded rotation, and a cold boot hours later validated
+    // a doomed token (the 12h-PC-off report — the chain was already
+    // broken at mint, not at boot). The guard is now CREDENTIAL identity:
+    // onRotated receives the credential the rotation was INITIATED with
+    // and compares it to the CURRENT stored credential — a mismatch means
+    // an identity transition superseded the rotation mid-flight (discard);
+    // a match is live regardless of how many era bumps happened around it
+    // (sign-out clears the stored credential → mismatch → discard).
     sessionKeepalive.register({
       refresh: (tok) => api.refreshSession(tok),
       getToken: () => api.getToken(),
-      onRotated: async (newToken, expiresIn) => {
-        // Era guard: a rotation that lands after an identity transition
-        // (sign-out/switch/sign-in) is void — reject the write; the keepalive
-        // drops its state and the new identity's own boot re-learns it.
-        if (eraRef.current !== eraAtMount) return false;
+      onRotated: async (newToken, expiresIn, presentedToken) => {
+        // Transition guard: the rotation was initiated for the credential
+        // that was stored when it fired; if storage has moved on (sign-out
+        // cleared it, a switch replaced it), the rotation is void.
+        const active = await api.getToken();
+        if (!active || active !== presentedToken) {
+          log('keepalive: rotation DISCARDED — credential moved on mid-flight');
+          return false;
+        }
         // W79 ownership check (defense-in-depth — the W80 channel cannot
         // disagree, but a mint for another user id is still discarded).
-        const active = await api.getToken();
         const mintedId = extractUserIdFromToken(newToken);
-        const activeId = active ? extractUserIdFromToken(active) : '';
+        const activeId = extractUserIdFromToken(active);
         if (mintedId && activeId && mintedId !== activeId) {
           log(`keepalive: rotation DISCARDED — minted for ${mintedId}, active is ${activeId}`);
           return false;
@@ -365,6 +377,38 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           log('getSession() response:', session ? `role=${session.role} name=${session.name} token=${session.token?.substring(0, 20)}...` : 'null');
 
           if (session && session.token) {
+            // [W82] GUEST-DOWNGRADE ABSORPTION (the cold-revival chain):
+            // the gateway NEVER 401s GET /auths/ on a dead/garbage/stale
+            // credential — it silently mints a FRESH GUEST session in the
+            // response (live-probed: 24h-old JWT, garbage Bearer, and dead
+            // Cookie all answer 200 with a new guest id). The W81 boot
+            // took the mint as-is: context got the guest mint while storage
+            // KEPT the dead real-user token and authMethod='email' — every
+            // subsequent request presented the dead credential, 401'd, and
+            // the app became unusable (the "12 hours, PC off, cannot even
+            // use the app" report — the user's real account token was
+            // long-superseded, the mint was the ONLY live credential, and
+            // storage never got it). Absorb the downgrade EXPLICITLY:
+            //   - the mint becomes the ACTIVE credential (storage follows
+            //     context — requests present the live credential);
+            //   - the dead real account's row is stale-marked (re-login
+            //     offered in the Accounts pane, not silently forgotten);
+            //   - the user lands in the app USABLE (guest chat works) with
+            //     a session notice instead of a hard wall.
+            const storedUserId = extractUserIdFromToken(storedToken);
+            const downgrade = session.role === 'guest' && storedMethod !== 'guest' && !!storedUserId;
+            if (downgrade) {
+              log('boot: stored real-user credential DOWNGRADED to guest — absorbing mint');
+              await api.storeToken(session.token);
+              if (stale()) return;
+              await markAccountStale(storedUserId).catch(() => {});
+              if (stale()) return;
+              clearJar(); // the dead account's cookies must not ride the guest mint
+              invalidateCaptchaTokenCache();
+              setSessionError(
+                'Your sign-in expired — you are using a guest session. Sign in again from the account menu to restore your account.',
+              );
+            }
             setUser(session);
             setToken(session.token);
             // W81: boot validation is the keepalive's expiry-LEARNING point —
@@ -373,15 +417,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             // re-arm while fresh; a real refresh when boot's rotation was
             // unavailable e.g. offline). Guests self-disarm inside (409).
             sessionKeepalive.poke('boot-validated');
-            const method = session.role === 'guest' ? 'guest' : 'email';
+            const method = downgrade ? 'guest' : session.role === 'guest' ? 'guest' : 'email';
             setAuthMethodState(method);
-            // 39-2: keep the accounts index in sync (upsert is write-free
-            // when unchanged; guests are never registered).
-            await captureAccount(session, method);
-            // W78: keep dormant registry slots rotated too (throttled,
-            // best-effort, never touches the active credential).
-            rotateRegisteredAccounts().catch(() => {});
-            log(`boot() DONE — authenticated as ${method} (role=${session.role})`);
+            if (!downgrade) {
+              // 39-2: keep the accounts index in sync (upsert is write-free
+              // when unchanged; guests are never registered).
+              await captureAccount(session, method);
+              // W78: keep dormant registry slots rotated too (throttled,
+              // best-effort, never touches the active credential).
+              rotateRegisteredAccounts().catch(() => {});
+            }
+            log(`boot() DONE — authenticated as ${method} (role=${session.role}${downgrade ? ', downgraded' : ''})`);
             return;
           } else {
             log('getSession() returned no token — falling through');
@@ -622,6 +668,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const session = await api.getSession();
       if (stale()) return null; // a newer transition (sign-out/sign-in) owns the state now
       if (!session || !session.token || session.role === 'guest') {
+        // [W82] A guest mint here is the gateway's DOWNGRADE (live-probed:
+        // dead credentials never 401 — they get a fresh guest mint). That is
+        // DEFINITIVE evidence the target's saved credential died while
+        // dormant; stale-mark the row so the Accounts pane offers re-login
+        // instead of leaving a permanently-failing "fresh" row.
+        if (session && session.token && session.role === 'guest') {
+          await markAccountStale(targetUserId).catch(() => {});
+        }
         throw new Error('This account needs to sign in again.');
       }
       // W79: IDENTITY GUARD — the validated session must BE the target.
@@ -765,20 +819,44 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       if (stale()) return;
       log('refresh() — getSession() response:', session ? `role=${session.role} token=${session.token?.substring(0, 20)}...` : 'null');
       if (session && session.token) {
+        // [W82] Guest-downgrade absorption on the refresh path too (same
+        // semantics as boot): a real-user session that the gateway answers
+        // with a guest mint is a dead stored credential — absorb the mint
+        // into storage (requests must present the LIVE credential) and
+        // stale-mark the real account's row for re-login. The W81 code
+        // applied the guest mint to context while storage kept the dead
+        // real-user token — every subsequent request 401'd.
+        const prevMethod = await api.getAuthMethod();
+        const prevToken = await api.getToken();
+        const prevUserId = prevToken ? extractUserIdFromToken(prevToken) : '';
+        const downgrade = session.role === 'guest' && prevMethod !== 'guest' && !!prevUserId;
+        if (downgrade) {
+          log('refresh: real-user credential DOWNGRADED to guest — absorbing mint');
+          await api.storeToken(session.token);
+          if (stale()) return;
+          await markAccountStale(prevUserId).catch(() => {});
+          if (stale()) return;
+          clearJar();
+          invalidateCaptchaTokenCache();
+        }
         setUser(session);
         setToken(session.token);
-        const method = session.role === 'guest' ? 'guest' : 'email';
+        const method = downgrade ? 'guest' : session.role === 'guest' ? 'guest' : 'email';
         setAuthMethodState(method);
-        setSessionError(null);
+        setSessionError(downgrade
+          ? 'Your sign-in expired — you are using a guest session. Sign in again from the account menu to restore your account.'
+          : null);
         // W81: expiry-learning on the auth-sheet close path too.
         sessionKeepalive.poke('refresh-validated');
         // 39-2: this is where the AuthBottomSheet flow (login/signup →
         // onClose → refresh) lands — capture the freshly-validated account
         // into the index. Idempotent; no-op for guests and unchanged state.
-        await captureAccount(session, method);
-        // W78: keep dormant registry slots rotated too (throttled,
-        // best-effort, never touches the active credential).
-        rotateRegisteredAccounts().catch(() => {});
+        if (!downgrade) {
+          await captureAccount(session, method);
+          // W78: keep dormant registry slots rotated too (throttled,
+          // best-effort, never touches the active credential).
+          rotateRegisteredAccounts().catch(() => {});
+        }
         log('refresh() DONE — session updated');
       } else {
         log('refresh() — no session in response, re-booting...');

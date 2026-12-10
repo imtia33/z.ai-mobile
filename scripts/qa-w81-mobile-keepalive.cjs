@@ -206,8 +206,10 @@ console.log("D. W77-W80 regressions");
   const refreshIdx = apiTs.indexOf("async function refreshSession");
   const refreshSlice = apiTs.slice(refreshIdx, apiTs.indexOf("// ─── Auth API"));
   check(
-    "D1 W80 matched pair intact on refreshSession",
-    /headers\['Cookie'\] = `token=\$\{token\}`;/.test(refreshSlice) &&
+    "D1 W80/W82 matched pair intact on refreshSession",
+    // W82: the literal `token=${token}` attach became the shared
+    // getMatchedPairCookieHeader assembly — same value as the Bearer.
+    /getMatchedPairCookieHeader\(token\)/.test(refreshSlice) &&
     /credentials: 'omit',/.test(refreshSlice),
   );
   const bootIdx = sessionTsx.indexOf("const runBoot = useCallback");

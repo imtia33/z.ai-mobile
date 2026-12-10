@@ -51,8 +51,16 @@ const RETRY_MS = 30 * 1000;
 /** setTimeout cap on every platform (2^31 − 1 ms). */
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
-/** Detail codes that mean "nothing to rotate" — legacy/guest credentials. */
-const MODE_CODES = /^(SESSION_MODE_UNSUPPORTED|SESSION_MODE_CONFLICT|AUTH_CREDENTIAL_CONFLICT|SESSION_PROTOCOL_INVALID)$/;
+/** Detail codes that mean "nothing to rotate" — legacy/guest credentials.
+ * [W82] LEGACY_TOKEN_INVALID added: a STALE legacy/guest generation (the
+ * one a cold boot presents after the server GC'd it — live-probed 24h
+ * after mint) answers 409 with THIS code, not SESSION_MODE_UNSUPPORTED.
+ * It is still "nothing to rotate" (disarm — the credential is guest/legacy,
+ * and the boot/refresh flows own the cold-revival fallback), but the W81
+ * regex missed it, so a cold-booted app's first keepalive check fell into
+ * the unavailable-branch and retried every 30 s against a credential that
+ * would never rotate. */
+const MODE_CODES = /^(SESSION_MODE_UNSUPPORTED|SESSION_MODE_CONFLICT|AUTH_CREDENTIAL_CONFLICT|SESSION_PROTOCOL_INVALID|LEGACY_TOKEN_INVALID)$/;
 /** Detail codes that mean "this session is definitively dead". */
 const DEATH_CODES = /^(SESSION_MISSING|SESSION_INVALID|SESSION_REVOKED|SESSION_EXPIRED|SESSION_PROTOCOL_UNSUPPORTED|USER_BLOCKED)$/;
 
@@ -63,9 +71,13 @@ export interface KeepaliveDelegate {
   refresh: (token: string | null) => Promise<{ token: string; expiresIn: number | null }>;
   /** The CURRENT stored credential (re-read per call — other flows mutate it). */
   getToken: () => Promise<string | null>;
-  /** Persist a successful rotation. Return false to DISCARD it (ownership /
-   *  era guard); the keepalive then drops its state and idles. */
-  onRotated: (token: string, expiresIn: number | null) => Promise<boolean>;
+  /** Persist a successful rotation. [W82] receives the credential the
+   *  rotation was INITIATED with (`presentedToken`) — the provider's
+   *  transition guard compares it against the CURRENT stored credential
+   *  (a mismatch means an identity transition superseded the rotation mid-
+   *  flight). Return false to DISCARD it; the keepalive then drops its
+   *  state and idles. */
+  onRotated: (token: string, expiresIn: number | null, presentedToken: string) => Promise<boolean>;
   /** The session is definitively dead mid-run — route to re-login visibly. */
   onExpired: (reason: string) => void;
 }
@@ -108,9 +120,14 @@ class SessionKeepalive {
     this.rearm();
   }
 
-  /** Drop all state + timer (sign-out / identity transition). */
+  /** Drop all state + timer (sign-out / identity transition). [W82] also
+   * clears the expired latch: sign-in is a NEW lifecycle, and the W81
+   * latch leaked across it (a keepalive that routed one dead session to
+   * re-login never routed the NEXT one — after a re-login the user got
+   * no mid-run protection until an app restart). */
   clearSession(): void {
     this.state = null;
+    this.expiredSignaled = false;
     this.cancel();
   }
 
@@ -146,7 +163,7 @@ class SessionKeepalive {
     try {
       const r = await this.delegate.refresh(tok);
       if (this.destroyed) return null;
-      const accepted = await this.delegate.onRotated(r.token, r.expiresIn).catch(() => false);
+      const accepted = await this.delegate.onRotated(r.token, r.expiresIn, tok).catch(() => false);
       this.note(accepted ? r.token : '', accepted ? r.expiresIn : null);
       return accepted ? r.token : null;
     } catch (err) {
@@ -199,7 +216,7 @@ class SessionKeepalive {
     try {
       const r = await this.delegate.refresh(tok);
       if (this.destroyed) return;
-      const accepted = await this.delegate.onRotated(r.token, r.expiresIn).catch(() => false);
+      const accepted = await this.delegate.onRotated(r.token, r.expiresIn, tok).catch(() => false);
       this.note(accepted ? r.token : '', accepted ? r.expiresIn : null);
       log('keepalive: rotated, expiresIn=', r.expiresIn, 'accepted=', accepted);
     } catch (err) {

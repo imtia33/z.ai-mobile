@@ -242,6 +242,27 @@ export function getCookieHeader(): string | null {
   return pairs.join('; ');
 }
 
+/** [W82] Matched-pair assembly: the WAF/session cookies this jar captured,
+ *  with the `token` entry FORCED to the ACTIVE credential — the exact cookie
+ *  context the gateway's session resolver reads (it reads the cookie layer
+ *  FIRST: a Cookie/Bearer disagreement resolves the COOKIE's identity —
+ *  live-verified), guaranteed to agree with the Bearer the caller sends.
+ *  The jar's own `token` entry may be a stale generation (it is whatever the
+ *  last Set-Cookie left); riding it would shadow the Bearer — the W80
+ *  refresh-channel lesson, now applied to every auth'd request. Returns
+ *  null when the jar is empty and there is no token to present (the mint
+ *  path). */
+export function getMatchedPairCookieHeader(activeToken: string | null): string | null {
+  sweepExpired();
+  const pairs: string[] = [];
+  jar.forEach((entry, name) => {
+    if (name.toLowerCase() === 'token') return; // replaced by the active value below
+    pairs.push(`${name}=${entry.value}`);
+  });
+  if (activeToken) pairs.push(`token=${activeToken}`);
+  return pairs.length > 0 ? pairs.join('; ') : null;
+}
+
 /** True when the jar currently holds at least one tracked z.ai cookie —
  * fingerprint parity input: `cookie_enabled` is reported 'true' only when
  * the session really has cookies to send (see lib/fingerprint.ts). Expired

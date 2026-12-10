@@ -107,7 +107,9 @@ check(
 );
 check(
   "B9 per-account failures swallowed (sweep never throws)",
-  /} catch \{\n        \/\/ 401\/403 = dead slot/.test(accountsTs),
+  // W82: the bare catch became a definitive-death classifier — still never
+  // throws, still continues; 409/transient stay non-fatal by contract.
+  /} catch \(err\) \{\s*\n\s*\/\/ \[W82\] DEFINITIVE-death classification/.test(accountsTs),
 );
 check(
   "B10 sweep persists via the CAS write",

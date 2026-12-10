@@ -12,7 +12,7 @@
 
 import { SecureStore } from '@/lib/secure-store-weak';
 import { Platform } from 'react-native';
-import { noteSetCookie } from './cookie-jar';
+import { getMatchedPairCookieHeader, noteSetCookie } from './cookie-jar';
 
 const CHAT_BASE = 'https://chat.z.ai';
 
@@ -142,7 +142,28 @@ async function request<T>(
 
   if (auth) {
     const token = await getToken();
-    if (token) finalHeaders['Authorization'] = `Bearer ${token}`;
+    if (token) {
+      finalHeaders['Authorization'] = `Bearer ${token}`;
+      // [W82] MATCHED-PAIR channel for auth'd requests (the W80 refresh
+      // channel, extended to EVERY Bearer'd call): the gateway's session
+      // resolver reads the cookie layer FIRST (live-verified — an explicit
+      // cookie alone resolves the session; a Cookie/Bearer disagreement
+      // resolves the COOKIE's identity), so the ACTIVE credential also
+      // travels as an explicit `token` cookie — matched with the Bearer BY
+      // CONSTRUCTION — alongside the jar's WAF cookies, with the ambient
+      // native/WebView cookie store suppressed (credentials:'omit'). Why:
+      // that ambient store holds whatever the last auth-WebView visit left
+      // there; after a 12 h PC-off / phone-idle gap this is a long-dead
+      // `token` cookie that would shadow the Bearer on EVERY auth'd request
+      // (the resolver validating/minting the WRONG identity) — the silent
+      // cross-account poison the W79/W80 waves proved on refresh, applied
+      // to the whole request surface. Note the gateway's downgrade: a dead
+      // pair answers GET /auths/ with a FRESH GUEST MINT (never a 401 —
+      // live-probed), which the session layer's [W82] downgrade
+      // absorption handles.
+      const pairCookie = getMatchedPairCookieHeader(token);
+      if (pairCookie) finalHeaders['Cookie'] = pairCookie;
+    }
   }
 
   // Add timeout — prevents the app from hanging forever if z.ai is slow
@@ -154,6 +175,9 @@ async function request<T>(
       method,
       headers: finalHeaders,
       body: body ? JSON.stringify(body) : undefined,
+      // [W82] 'omit' — the ambient cookie store must never append a
+      // foreign/stale `token` cookie behind the explicit matched pair.
+      credentials: 'omit',
       signal: controller.signal,
     });
 
@@ -295,12 +319,16 @@ async function refreshSession(tokenArg?: string | null): Promise<SessionRefreshR
     // W80: MATCHED PAIR — the same credential as the session COOKIE the
     // endpoint's resolver reads (the auth mint's Set-Cookie value IS the
     // JWT — live-verified), sent as an explicit header so the cookie and
-    // the Bearer agree BY CONSTRUCTION. credentials:'omit' below keeps the
-    // ambient native/WebView cookie store from appending a DIFFERENT
-    // account's `token` cookie after the explicit one (the server reads
-    // the cookie layer first — the W79 shadow mechanism; an ambient
-    // disagreement must never ride the refresh again).
-    headers['Cookie'] = `token=${token}`;
+    // the Bearer agree BY CONSTRUCTION. [W82] the pair assembly is now the
+    // shared getMatchedPairCookieHeader (jar WAF cookies + forced token) —
+    // the refresh channel and the request() channel are ONE channel.
+    // credentials:'omit' below keeps the ambient native/WebView cookie
+    // store from appending a DIFFERENT account's `token` cookie after the
+    // explicit one (the server reads the cookie layer first — the W79
+    // shadow mechanism; an ambient disagreement must never ride the
+    // refresh again).
+    const pairCookie = getMatchedPairCookieHeader(token);
+    if (pairCookie) headers['Cookie'] = pairCookie;
   }
 
   const controller = new AbortController();

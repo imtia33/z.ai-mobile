@@ -81,13 +81,17 @@ console.log("A. matched-pair refresh channel");
     /headers\['Authorization'\] = `Bearer \$\{token\}`;/.test(refreshSlice),
   );
   check(
-    "A4 [W80] the matched Cookie header rides the refresh (same credential)",
-    /headers\['Cookie'\] = `token=\$\{token\}`;/.test(refreshSlice),
+    "A4 [W80/W82] the matched Cookie header rides the refresh (same credential)",
+    // W82: the literal `token=${token}` attach became the shared
+    // getMatchedPairCookieHeader assembly (jar WAF cookies + forced token) —
+    // same value as the Bearer, still matched BY CONSTRUCTION.
+    /getMatchedPairCookieHeader\(token\)/.test(refreshSlice) &&
+    /if \(pairCookie\) headers\['Cookie'\] = pairCookie;/.test(refreshSlice),
     "the resolver needs the cookie context; same value as the Bearer",
   );
   check(
-    "A5 [W80] the Cookie attach is INSIDE the same `if (token)` block",
-    /if \(token\) \{\s*\n\s*headers\['Authorization'\][\s\S]*?headers\['Cookie'\] = `token=\$\{token\}`;\s*\n\s*\}/.test(refreshSlice),
+    "A5 [W80/W82] the Cookie attach is INSIDE the same `if (token)` block",
+    /if \(token\) \{\s*\n\s*headers\['Authorization'\][\s\S]*?getMatchedPairCookieHeader\(token\);[\s\S]*?headers\['Cookie'\] = pairCookie;\s*\n\s*\}/.test(refreshSlice),
     "no Bearer without its Cookie and vice versa — matched BY CONSTRUCTION",
   );
 }
