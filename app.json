@@ -2,7 +2,7 @@
   "expo": {
     "name": "Zynx",
     "slug": "zai-mobile",
-    "version": "1.4.0",
+    "version": "1.5.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "zcode",
@@ -48,7 +48,11 @@
           },
           "android": {
             "newArchEnabled": true,
-            "buildArchs": ["armeabi-v7a", "arm64-v8a", "x86_64"]
+            "buildArchs": [
+              "armeabi-v7a",
+              "arm64-v8a",
+              "x86_64"
+            ]
           }
         }
       ],
@@ -83,6 +87,7 @@
       "eas": {
         "projectId": "6e9951a1-03d8-4824-9f57-6ffa0f8acd19"
       }
-    }
+    },
+    "runtimeVersion": "1.5.0"
   }
 }

@@ -70,8 +70,8 @@ console.log("A. session-keepalive module contract");
     /receivedAt \+ this\.state\.expiresIn \* 1000/.test(keepaliveTs),
   );
   check(
-    "A5 single-flight (inflight latch around the refresh)",
-    /this\.inflight = true;/.test(keepaliveTs) && /this\.inflight = false;/.test(keepaliveTs),
+    "A5 single-flight (shared in-flight PROMISE around the refresh — [W86] B$ parity)",
+    /this\.inflight = p;/.test(keepaliveTs) && /if \(this\.inflight\) return this\.inflight;/.test(keepaliveTs),
   );
   check(
     "A6 fresh-window shortcut (re-arm, no network) — the web's x===t.token branch",
@@ -79,29 +79,31 @@ console.log("A. session-keepalive module contract");
     /deadline - SAFETY_MS/.test(keepaliveTs),
   );
   check(
-    "A7 mode codes disarm (409 family) — legacy/guest credentials",
-    /SESSION_MODE_UNSUPPORTED\|SESSION_MODE_CONFLICT\|AUTH_CREDENTIAL_CONFLICT\|SESSION_PROTOCOL_INVALID/.test(keepaliveTs),
+    "A7 mode/protocol conflicts disarm via the [W86] classifier (409 family)",
+    /import \{ classifyAuthFailure \} from '\.\/auth-failure';/.test(keepaliveTs) &&
+    /cls\.kind === 'conflict'/.test(keepaliveTs),
   );
   check(
-    "A8 death codes route to onExpired EXACTLY ONCE (latch)",
-    /DEATH_CODES\.test\(code\)/.test(keepaliveTs) && /expiredSignaled/.test(keepaliveTs),
+    "A8 death/rejected route to onExpired EXACTLY ONCE (latch) via classifier",
+    /cls\.kind === 'dead' \|\| cls\.kind === 'rejected'/.test(keepaliveTs) && /expiredSignaled/.test(keepaliveTs),
   );
   check(
-    "A9 USER_BLOCKED routes 'blocked' (credential kept)",
-    /onExpired\(code === 'USER_BLOCKED' \? 'blocked' : 'expired'\)/.test(keepaliveTs),
+    "A9 USER_BLOCKED routes 'blocked' (credential kept) via classifier",
+    /cls\.kind === 'blocked'/.test(keepaliveTs) && /onExpired\('blocked'\)/.test(keepaliveTs),
   );
   check(
-    "A10 unavailable → retry min(30s, time-left)",
-    /Math\.min\(RETRY_MS, left\)/.test(keepaliveTs),
+    "A10 transient → retry floor-capped within time-left ([W86] classifier retryMs honored)",
+    /transient \(I8\)/.test(keepaliveTs) && /RETRY_MS/.test(keepaliveTs) && /left > 0/.test(keepaliveTs),
   );
   check(
     "A11 poke() forces the check (visibility/online trigger entry)",
     /poke\(reason: string\)/.test(keepaliveTs),
   );
   check(
-    "A12 recoverFor401 bypasses the fresh-window gate (forced rotation)",
-    /async recoverFor401\(\)/.test(keepaliveTs) &&
-    keepaliveTs.indexOf("recoverFor401") < keepaliveTs.indexOf("private async fire"),
+    "A12 recoverFor401: adopt-newer + await-in-flight ([W86] B$-entry parity)",
+    /async recoverFor401\(presentedToken\?: string \| null\)/.test(keepaliveTs) &&
+    /tok !== presentedToken/.test(keepaliveTs) &&
+    /if \(this\.inflight\) return this\.inflight;/.test(keepaliveTs),
   );
   check(
     "A13 clearSession drops state + timer",

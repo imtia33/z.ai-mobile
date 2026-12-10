@@ -105,6 +105,17 @@ import {
     touchLastUsed,
 } from './accounts';
 import { api, set401Recovery, type AuthMethod, type SessionUser } from './api';
+import { classifyAuthFailure } from './auth-failure';
+import {
+  clearActiveMode,
+  clearUpgradeDeclined,
+  isUpgradeDeclined,
+  markUpgradeDeclined,
+  noteSlotMode,
+  readActiveMode,
+  readSlotMode,
+  writeActiveMode,
+} from './session-mode';
 import { invalidateCaptchaTokenCache } from './captcha-session';
 import { clearJar } from './cookie-jar';
 import { extractUserIdFromToken } from './signature';
@@ -327,6 +338,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const stale = () => eraRef.current !== era;
 
     try {
+      // [W86] the blocked notice is only cleared at the END of a successful
+      // (non-blocked) resolution — a mid-boot read (the blocked fence below)
+      // must survive this reset, so track it locally.
+      let bootBlockedNotice = false;
       setSessionError(null);
 
       // Step 1: Check stored auth method — read loosely: storage may hold a
@@ -349,39 +364,83 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         storedToken = null;
       }
 
-      // W77: token_v2 rotating sessions — best-effort rotation BEFORE
-      // validation. A refreshed token keeps the stored credential alive
-      // across app restarts (the web refreshes it ~2 min before expiry while
-      // its page lives; the app's only chance is HERE, on boot). Non-fatal by
-      // contract: 409 SESSION_MODE_UNSUPPORTED = legacy/guest token (falls
-      // through to normal validation below), 401/403/transport likewise —
-      // only the unchanged getSession() decides life/death.
+      // [W86] REFRESH-FIRST BOOT (web parity): the production web refreshes
+      // EVERY token_v2 session at startup BEFORE any other call — the server
+      // decides freshness (a still-fresh refresh hands back the SAME token).
+      // The app previously refreshed only as a best-effort pre-step and
+      // swallowed every failure class the same way. Now:
+      //   - token_v2-marked credential → refresh is REQUIRED (an unknown-mode
+      //     legacy credential upgrades only when not upgrade-declined);
+      //   - failure classes land in the web's exact branches (the shared
+      //     classifier): dead/rejected → validation below decides; blocked →
+      //     KEEP the credential and surface the block (never a guest mint);
+      //     conflict (409 family) → mark upgrade-declined (24 h backoff, the
+      //     web's marker) and fall to validation; transient → keep, fall to
+      //     validation (the token may still be inside its TTL).
       if (storedToken) {
-        try {
-          const refreshed = await api.refreshSession();
-          if (stale()) return;
-          if (refreshed?.token) {
-            // W79: OWNERSHIP CHECK — a rotation minted for a different user
-            // (cookie-shadowed refresh) must never overwrite the stored
-            // credential; discard and let validation decide with the
-            // unchanged stored token.
-            const mintedId = extractUserIdFromToken(refreshed.token);
-            const storedId = extractUserIdFromToken(storedToken);
-            if (mintedId && storedId && mintedId !== storedId) {
-              log(`boot: rotation DISCARDED — minted for ${mintedId}, stored is ${storedId}`);
+        const storedId = extractUserIdFromToken(storedToken);
+        const mode = await readActiveMode();
+        const refreshRequired = mode === 'token_v2';
+        const upgradeEligible = mode === 'unknown' && !(await isUpgradeDeclined(storedId || 'active'));
+        if (refreshRequired || upgradeEligible) {
+          try {
+            const refreshed = await api.refreshSession();
+            if (stale()) return;
+            if (refreshed?.token) {
+              // W79: OWNERSHIP CHECK — a rotation minted for a different user
+              // (cookie-shadowed refresh) must never overwrite the stored
+              // credential; discard and let validation decide with the
+              // unchanged stored token.
+              const mintedId = extractUserIdFromToken(refreshed.token);
+              if (mintedId && storedId && mintedId !== storedId) {
+                log(`boot: rotation DISCARDED — minted for ${mintedId}, stored is ${storedId}`);
+              } else {
+                log(`boot: session token rotated (expiresIn=${refreshed.expiresIn ?? 'unknown'})`);
+                await api.storeToken(refreshed.token);
+                if (stale()) return;
+                storedToken = refreshed.token;
+                // [W86] the server just PROVED the protocol: a refresh that
+                // returns a token (with or without expires_in) is a token_v2
+                // rotation — record it beside the credential and for the
+                // account slot, and clear any upgrade-declined marker (the
+                // web's SS() does exactly this).
+                await writeActiveMode('token_v2');
+                await clearUpgradeDeclined(storedId || 'active');
+                if (storedId) await noteSlotMode(storedId, 'token_v2', refreshed.expiresIn);
+                // W81: arm the keepalive from the SERVER's expires_in (the
+                // web's TOKEN_SESSION_EXPIRY seed — the only expiry authority).
+                sessionKeepalive.note(refreshed.token, refreshed.expiresIn);
+              }
+            }
+          } catch (refreshErr) {
+            if (stale()) return;
+            // [W86] classify with the web's exact table (NOT blanket-non-fatal):
+            const cls = classifyAuthFailure(refreshErr);
+            if (cls.kind === 'conflict' && !refreshRequired) {
+              // 409 family on an UNKNOWN-mode credential: the legacy/guest
+              // upgrade was declined — the web marks 24 h and stops trying.
+              await markUpgradeDeclined(storedId || 'active');
+              if (storedId) await noteSlotMode(storedId, 'legacy');
+              log('boot: refresh conflict — upgrade declined for 24h');
+            } else if (cls.kind === 'blocked') {
+              // USER_BLOCKED: credential KEPT (the web's block page keeps
+              // it); validation below still runs — its guest-absorption is
+              // fenced OFF for blocked accounts (the notice carries the
+              // block instead of a silent guest mint).
+              bootBlockedNotice = true;
+              log('boot: USER_BLOCKED — credential kept');
+              setSessionError('This account is blocked. Sign-in is preserved; contact z.ai support.');
             } else {
-              log(`boot: session token rotated (expiresIn=${refreshed.expiresIn ?? 'unknown'})`);
-              await api.storeToken(refreshed.token);
-              if (stale()) return;
-              storedToken = refreshed.token;
-              // W81: arm the keepalive from the SERVER's expires_in (the
-              // web's TOKEN_SESSION_EXPIRY seed — the only expiry authority).
-              sessionKeepalive.note(refreshed.token, refreshed.expiresIn);
+              // All other classes fall through to the UNCHANGED validation,
+              // which stays the sole life/death authority — a refresh
+              // failure must never itself log the user out.
+              log('boot: refresh attempt failed (falling to validation):', refreshErr instanceof Error ? refreshErr.message : String(refreshErr));
             }
           }
-        } catch (refreshErr) {
-          if (stale()) return;
-          log('boot: refresh attempt failed (non-fatal):', refreshErr instanceof Error ? refreshErr.message : String(refreshErr));
+        } else {
+          // legacy/known-legacy or upgrade-declined: skip the doomed refresh
+          // (the web's declined marker exists precisely to stop this noise).
+          log('boot: refresh skipped — mode:', mode, 'declined:', !refreshRequired && (await isUpgradeDeclined(storedId || 'active')));
         }
       }
 
@@ -413,7 +472,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             //   - the user lands in the app USABLE (guest chat works) with
             //     a session notice instead of a hard wall.
             const storedUserId = extractUserIdFromToken(storedToken);
-            const downgrade = session.role === 'guest' && storedMethod !== 'guest' && !!storedUserId;
+            let downgrade = session.role === 'guest' && storedMethod !== 'guest' && !!storedUserId;
+            // [W86] BLOCKED FENCE: a USER_BLOCKED classification from the
+            // boot refresh must never turn into a guest mint (the web routes
+            // a blocked account to a block page and KEEPS its credential —
+            // the guest-downgrade absorption is only for a genuinely DEAD
+            // credential). If the refresh said blocked, a guest role in the
+            // resolve is the BLOCK shadow, not a death: keep the stored
+            // credential, keep the notice, and do NOT absorb the mint.
+            if (downgrade && bootBlockedNotice) {
+              log('boot: blocked account resolved as guest — NOT absorbing (credential kept)');
+              setSessionError('This account is blocked. Sign-in is preserved; contact z.ai support.');
+              log('boot() DONE — blocked account (credential + identity kept)');
+              return;
+            }
             if (downgrade) {
               log('boot: stored real-user credential DOWNGRADED to guest — absorbing mint');
               await api.storeToken(session.token);
@@ -428,6 +500,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             }
             setUser(session);
             setToken(session.token);
+            // [W86] a validated REAL-USER resolve proves the credential is a
+            // live, server-recognized session — keep the protocol marker in
+            // sync (rotation above already wrote token_v2; a skipped/failed
+            // rotation leaves it as-is so decoration stays truthful).
+            if (!downgrade && session.role !== 'guest') {
+              const resolveUserId = extractUserIdFromToken(session.token) || storedUserId;
+              if ((await readActiveMode()) === 'unknown' && resolveUserId) {
+                // Reaching here unknown-mode means refresh was skipped or
+                // 409'd — the credential behaves legacy. Record that.
+                if (await isUpgradeDeclined(resolveUserId)) await noteSlotMode(resolveUserId, 'legacy');
+              }
+            }
             // W81: boot validation is the keepalive's expiry-LEARNING point —
             // the app just performed requests with this credential, so it is
             // alive; poke so the keepalive re-learns mode/expiry (a no-op
@@ -451,11 +535,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           }
         } catch (err) {
           if (stale()) return;
-          if (isAuthRejection(err)) {
-            // Definitive rejection: the stored token is dead. Mark its
-            // accounts-index entry stale (profile is kept for "Re-login
-            // required"), then clear.
-            log('getSession() REJECTED (401/403):', err instanceof Error ? err.message : String(err));
+          // [W86] classify the validation failure with the web's table.
+          // 401/403 (rejected) stays the definitive path (clear + stale-
+          // mark); gateway-coded deaths land the same way; conflicts and
+          // transients keep the credential (the web never destroys a
+          // session on a mode/protocol conflict or a 429/5xx/transport).
+          const cls = classifyAuthFailure(err);
+          if (cls.kind === 'rejected' || cls.kind === 'dead') {
+            log('getSession() REJECTED:', err instanceof Error ? err.message : String(err));
             const failedUserId = extractUserIdFromToken(storedToken);
             if (failedUserId) {
               await markAccountStale(failedUserId).catch(() => {});
@@ -465,6 +552,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             await api.storeToken(null);
             if (stale()) return;
             await api.storeAuthMethod(null);
+            // [W86] clear the mode marker WITH the credential (the web's
+            // vm(): token and marker go together).
+            await clearActiveMode();
             // Same hygiene as signOut: the dead session's `token`/WAF cookies
             // (and cached captcha JWT) must not keep flowing on the guest/
             // sign-in requests that follow (repro: expired JWT → boot 401 →
@@ -473,10 +563,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             invalidateCaptchaTokenCache();
             return;
           }
-          // TRANSIENT failure (offline / timeout / 5xx / DNS): do NOT clear
-          // the stored credentials — a network blip on boot must never log
-          // the user out. The token stays; the next boot/refresh revalidates.
-          log('getSession() FAILED (transient):', err instanceof Error ? err.message : String(err));
+          if (cls.kind === 'blocked') {
+            // Blocked: keep EVERYTHING (credential, marker, context); show
+            // the notice. Never a guest mint, never a wipe.
+            log('getSession() USER_BLOCKED — credential kept');
+            setSessionError('This account is blocked. Sign-in is preserved; contact z.ai support.');
+            return;
+          }
+          // TRANSIENT (offline / timeout / 5xx / DNS / 429) and CONFLICT
+          // classes: do NOT clear the stored credentials — a network blip
+          // or a protocol conflict on boot must never log the user out.
+          // The token stays; the next boot/refresh revalidates.
+          log('getSession() FAILED (transient/conflict):', err instanceof Error ? err.message : String(err));
           setSessionError(err instanceof Error ? err.message : String(err));
           return;
         }
@@ -672,6 +770,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           log('switchAccount: target token rotated');
           await api.storeToken(refreshed.token);          // ACTIVE key
           await saveAccountToken(targetUserId, refreshed.token); // target slot — NOW
+          // [W86] the server proved the target's protocol on its own
+          // credential: record it for the slot AND the active marker (the
+          // web's SS() marker write), clearing any declined marker.
+          await writeActiveMode('token_v2');
+          await clearUpgradeDeclined(targetUserId);
+          await noteSlotMode(targetUserId, 'token_v2', refreshed.expiresIn);
           // W81: the switch's rotation is the new identity's first — arm
           // the keepalive for the TARGET's credential immediately.
           sessionKeepalive.note(refreshed.token, refreshed.expiresIn);
@@ -713,6 +817,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       setToken(session.token);
       setAuthMethodState(account.authMethod);
       setSessionError(null);
+      // [W86] the validated switch resolves the TARGET's real session: if
+      // the rotation above was skipped/unavailable, adopt the slot's
+      // recorded mode as the ACTIVE marker so request decoration stays
+      // truthful for the (possibly legacy) target credential.
+      if ((await readActiveMode()) === 'unknown') {
+        const slotRec = await readSlotMode(targetUserId);
+        if (slotRec.mode !== 'unknown') await writeActiveMode(slotRec.mode);
+      }
       // W81: expiry-learning on the switch's validation too (parity with
       // boot — covers the offline-rotation-fell-through path).
       sessionKeepalive.poke('switch-validated');
@@ -780,6 +892,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     }
     await api.storeToken(null);
     await api.storeAuthMethod(null);
+    // [W86] the web's vm(): the mode marker goes WITH the credential (never
+    // leave a marker without its credential — a stale marker would decorate
+    // the next session's requests with the dead protocol).
+    await clearActiveMode();
     // The signed-out account's `token` cookie + WAF cookies (and its cached
     // captcha JWT) must not leak into the next session's requests — same
     // hygiene switchAccount already had, signOut was missing it.
@@ -823,6 +939,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           } else {
             log(`refresh: session token rotated (expiresIn=${refreshed.expiresIn ?? 'unknown'})`);
             await api.storeToken(refreshed.token);
+            // [W86] SS()-parity: record the proven protocol beside the
+            // credential + slot; clear any declined marker.
+            await writeActiveMode('token_v2');
+            const rotatedId = extractUserIdFromToken(refreshed.token) || activeId;
+            if (rotatedId) {
+              await clearUpgradeDeclined(rotatedId);
+              await noteSlotMode(rotatedId, 'token_v2', refreshed.expiresIn);
+            }
             // W81: keep the keepalive armed from the server's TTL.
             sessionKeepalive.note(refreshed.token, refreshed.expiresIn);
           }

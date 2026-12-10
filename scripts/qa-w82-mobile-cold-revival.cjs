@@ -68,6 +68,7 @@ function readRel(p) {
 }
 
 const keepaliveTs = readRel("lib/session-keepalive.ts");
+const authFailureTs = readRel("lib/auth-failure.ts");
 const sessionTsx = readRel("lib/session.tsx");
 const apiTs = readRel("lib/api.ts");
 const jarTs = readRel("lib/cookie-jar.ts");
@@ -78,7 +79,8 @@ console.log("A. session-keepalive module (W82)");
 {
   check(
     "A1 LEGACY_TOKEN_INVALID classified as mode-class (disarm, not retry-forever)",
-    /SESSION_MODE_UNSUPPORTED\|SESSION_MODE_CONFLICT\|AUTH_CREDENTIAL_CONFLICT\|SESSION_PROTOCOL_INVALID\|LEGACY_TOKEN_INVALID/.test(keepaliveTs),
+    /'LEGACY_TOKEN_INVALID'/.test(authFailureTs) && /MODE_CONFLICT/.test(authFailureTs) &&
+    keepaliveTs.includes("auth-failure"),
     "live-probed: a 24h-old guest generation answers 409 LEGACY_TOKEN_INVALID",
   );
   check(
@@ -87,8 +89,9 @@ console.log("A. session-keepalive module (W82)");
     "the transition guard in session.tsx needs the credential the rotation started with",
   );
   check(
-    "A3 onRotated call sites pass the presented token (timer + 401 recovery)",
-    (keepaliveTs.match(/onRotated\(r\.token, r\.expiresIn, tok\)/g) || []).length === 2,
+    "A3 onRotated receives the presented token (shared rotate() covers timer + 401 recovery)",
+    /onRotated\(r\.token, r\.expiresIn, tok\)/.test(keepaliveTs) &&
+    /private async rotate\(tok: string, reason: string\)/.test(keepaliveTs),
     "both recoverFor401 and fire() must hand the guard its input",
   );
   check(
@@ -100,7 +103,7 @@ console.log("A. session-keepalive module (W82)");
     "A5 W81 contract intact: constants + fresh-window + single-flight",
     /SAFETY_MS = 120 \* 1000/.test(keepaliveTs) &&
     /tok === this\.state\.token/.test(keepaliveTs) &&
-    /this\.inflight = true;/.test(keepaliveTs),
+    /this\.inflight = p;/.test(keepaliveTs),
   );
 }
 
@@ -130,7 +133,8 @@ console.log("B. session provider (W82)");
   );
   check(
     "B5 boot downgrade detection: guest mint + non-guest stored method + real stored id",
-    /const downgrade = session\.role === 'guest' && storedMethod !== 'guest' && !!storedUserId;/.test(sessionTsx),
+    /let downgrade = session\.role === 'guest' && storedMethod !== 'guest' && !!storedUserId;/.test(sessionTsx) &&
+    /if \(downgrade && bootBlockedNotice\)/.test(sessionTsx),
   );
   check(
     "B6 refresh path absorbs the downgrade too",

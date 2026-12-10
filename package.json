@@ -1,7 +1,7 @@
 {
   "name": "zai-mobile",
   "main": "expo-router/entry",
-  "version": "1.4.8",
+  "version": "1.5.0",
   "dependencies": {
     "@expo/ui": "~57.0.18",
     "@gorhom/bottom-sheet": "^5.2.14",
@@ -81,7 +81,9 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "postinstall": "patch-package"
+    "postinstall": "patch-package",
+    "qa:w86": "node scripts/qa-w86-mobile-web-parity.cjs",
+    "qa:session": "node scripts/qa-w80-mobile-session-persist.cjs && node scripts/qa-w81-mobile-keepalive.cjs && node scripts/qa-w82-mobile-cold-revival.cjs && node scripts/qa-w83-mobile-active-slot-sync.cjs && node scripts/qa-w86-mobile-web-parity.cjs"
   },
   "overrides": {
     "metro": "0.84.5",

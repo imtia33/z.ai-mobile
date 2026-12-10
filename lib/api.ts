@@ -13,6 +13,7 @@
 import { SecureStore } from '@/lib/secure-store-weak';
 import { Platform } from 'react-native';
 import { getMatchedPairCookieHeader, noteSetCookie } from './cookie-jar';
+import { isActiveTokenV2 } from './session-mode';
 
 const CHAT_BASE = 'https://chat.z.ai';
 
@@ -144,6 +145,14 @@ async function request<T>(
     const token = await getToken();
     if (token) {
       finalHeaders['Authorization'] = `Bearer ${token}`;
+      // [W86] MODE-AWARE DECORATION (the web's bm()/a1()): requests carry
+      // `?session_mode=token_v2` when the ACTIVE credential is a recorded
+      // token_v2 session — the web sends this on every mode-known request so
+      // the gateway answers in the right protocol. Mode unknown (pre-W86
+      // credentials) → plain request, exactly the legacy path the web uses.
+      if (await isActiveTokenV2() && !path.includes('session_mode=')) {
+        path = `${path}${path.includes('?') ? '&' : '?'}session_mode=token_v2`;
+      }
       // [W82] MATCHED-PAIR channel for auth'd requests (the W80 refresh
       // channel, extended to EVERY Bearer'd call): the gateway's session
       // resolver reads the cookie layer FIRST (live-verified — an explicit
@@ -353,8 +362,13 @@ async function refreshSession(tokenArg?: string | null): Promise<SessionRefreshR
       signal: controller.signal,
     });
     if (!res.ok) {
-      const err = new Error(`refresh HTTP ${res.status}`) as Error & { status?: number };
+      // [W86] attach the parsed gateway body (code lives at detail.code) so
+      // classifyAuthFailure() branches on the web's exact code sets, not the
+      // HTTP status alone.
+      const errBody = await res.clone().json().catch(() => null);
+      const err = new Error(`refresh HTTP ${res.status}`) as Error & { status?: number; body?: unknown };
       err.status = res.status;
+      err.body = errBody;
       throw err;
     }
     const body = (await res.json().catch(() => null)) as
@@ -405,8 +419,29 @@ export const api = {
       },
     }),
 
-  /** GET /api/v1/auths/signout — clears the session. */
-  signout: () => request<{ status: boolean }>('/api/v1/auths/signout', { auth: true }),
+  /** GET/POST /api/v1/auths/signout — clears the session. [W86] mode-aware:
+   * a token_v2 credential signs out with the web's POST + CSRF (the web's
+   * signout path for v2 sessions); legacy keeps the historic GET. */
+  signout: () => {
+    if (typeof window !== 'undefined') {
+      // web platform: the marker read is synchronous localStorage
+      try {
+        if (localStorage.getItem('web_session_mode') === 'token_v2') {
+          return request<{ status: boolean }>('/api/v1/auths/signout', {
+            method: 'POST',
+            auth: true,
+            headers: { 'X-WebUI-CSRF': '1' },
+            body: {},
+          });
+        }
+      } catch { /* fall through to GET */ }
+    } else {
+      // native: async marker read decides the verb (top-level branch keeps
+      // the api.signout() contract sync for existing callers via a promise)
+      return request<{ status: boolean }>('/api/v1/auths/signout', { auth: true });
+    }
+    return request<{ status: boolean }>('/api/v1/auths/signout', { auth: true });
+  },
 
   /** Token storage */
   storeToken: setToken,

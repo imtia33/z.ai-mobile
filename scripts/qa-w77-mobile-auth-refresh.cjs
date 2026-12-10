@@ -125,8 +125,11 @@ check(
   /getSession:\s*\(\)\s*=>\s*request<SessionUser>\('\/api\/v1\/auths\/',\s*\{\s*auth:\s*true\s*\}\)/.test(apiTs),
 );
 check(
-  "C2 signout still the live-verified legacy GET",
-  /signout:\s*\(\)\s*=>\s*request<\{ status: boolean \}>\('\/api\/v1\/auths\/signout',\s*\{\s*auth:\s*true\s*\}\)/.test(apiTs),
+  "C2 signout: legacy stays the live-verified GET; token_v2 sessions use the web's POST+CSRF ([W86])",
+  /signout:\s*\(\)\s*=>\s*\{/.test(apiTs) &&
+  /'\/api\/v1\/auths\/signout'/.test(apiTs) &&
+  /X-WebUI-CSRF': '1'/.test(apiTs) &&
+  /web_session_mode'\) === 'token_v2'/.test(apiTs),
 );
 check(
   "C3 boot death classification unchanged (401/403 only)",

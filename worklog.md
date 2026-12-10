@@ -134,3 +134,10 @@ Stage Summary:
 Stage Summary:
 - Commit: 1.4.8 (PATCH — bug fix). Account switching now reads a live credential by construction, and the rotation chain has no remaining store that can fall behind.
 - Follow-ups (research doc §4): a live 12h og-generation probe remains blocked by the captcha wall for automated clients; if the platform ever GCs idle og sessions harder than the web's own behavior, the W82 absorption keeps the app usable with a visible re-login notice.
+
+## Wave 86 mobile (2026-12-10) — W86 auth-lifecycle parity port (v1.5.0)
+
+- Ported the Windows W86 architecture 1:1 (decoded from prod-fe-1.2.85): the web's EXACT failure decision table, the web_session_mode marker store, refresh-first boot, blocked fence (no guest absorption for blocked accounts), B$-entry keepalive (adopt-newer + shared-promise single-flight), mode-aware signout (POST+CSRF for token_v2 on web; native keeps GET), and per-slot {mode,expiresIn} records.
+- NEW lib/auth-failure.ts (pure classifier, no platform branches); NEW lib/session-mode.ts (storage ladder: web → localStorage, native → SecureStore); lib/session-keepalive.ts ported from Windows W86 (shared-promise single-flight + classifier); lib/api.ts (?session_mode=token_v2 decoration, gateway body on refresh errors, mode-aware signout); lib/session.tsx (refresh-first boot, classifier on validation, blocked fence, marker writes at every rotation/switch/resolve, vm-parity clears).
+- Mobile suites updated to the W86 implementation shape (same contracts): W77 C2 (signout), W80 B4/B5, W81 A5-A12, W82 A1/A3/A5/B5. NEW qa-w86-mobile-web-parity.cjs 55/55 (behavior-executed classifier). Full regression: 259/259 across all ten suites; tsc clean; eslint clean on touched files.
+- Version 1.5.0 (package.json + app.json). Migration: pre-W86 credentials read as unknown-mode and upgrade on the first definitive server answer; no token is ever dropped.

@@ -111,13 +111,14 @@ console.log("B. W77 persistence contract (refresh-first, non-fatal)");
     /await api\.storeToken\(refreshed\.token\);/.test(bootSlice),
   );
   check(
-    "B4 boot() still wipes credentials ONLY on definitive 401/403 (isAuthRejection)",
-    /if \(isAuthRejection\(err\)\) \{/.test(bootSlice) &&
-    /await api\.storeToken\(null\);/.test(bootSlice),
+    "B4 boot() wipes credentials ONLY on definitive rejection ([W86] classifier: rejected/dead)",
+    /cls\.kind === 'rejected' \|\| cls\.kind === 'dead'/.test(bootSlice) &&
+    /await api\.storeToken\(null\);/.test(bootSlice) &&
+    /clearActiveMode\(\)/.test(bootSlice),
   );
   check(
-    "B5 transient boot failures still KEEP the stored token",
-    /TRANSIENT failure/.test(bootSlice) && /setSessionError/.test(bootSlice),
+    "B5 transient/conflict boot failures still KEEP the stored token",
+    /transient\/conflict/.test(bootSlice) && /setSessionError/.test(bootSlice),
   );
   const refreshFnIdx = sessionTsx.indexOf("const runRefresh = useCallback");
   const refreshSlice = sessionTsx.slice(refreshFnIdx, sessionTsx.indexOf("/** Single-flight refresh"));

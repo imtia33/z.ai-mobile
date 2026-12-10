@@ -42,6 +42,8 @@
  * validation re-notes it).
  */
 
+import { classifyAuthFailure } from './auth-failure';
+
 /** The safety margin before expiry at which a rotation fires (ms). */
 const SAFETY_MS = 120 * 1000;
 /** Floor for every scheduled delay — never spin faster than this (ms). */
@@ -51,18 +53,11 @@ const RETRY_MS = 30 * 1000;
 /** setTimeout cap on every platform (2^31 − 1 ms). */
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
-/** Detail codes that mean "nothing to rotate" — legacy/guest credentials.
- * [W82] LEGACY_TOKEN_INVALID added: a STALE legacy/guest generation (the
- * one a cold boot presents after the server GC'd it — live-probed 24h
- * after mint) answers 409 with THIS code, not SESSION_MODE_UNSUPPORTED.
- * It is still "nothing to rotate" (disarm — the credential is guest/legacy,
- * and the boot/refresh flows own the cold-revival fallback), but the W81
- * regex missed it, so a cold-booted app's first keepalive check fell into
- * the unavailable-branch and retried every 30 s against a credential that
- * would never rotate. */
-const MODE_CODES = /^(SESSION_MODE_UNSUPPORTED|SESSION_MODE_CONFLICT|AUTH_CREDENTIAL_CONFLICT|SESSION_PROTOCOL_INVALID|LEGACY_TOKEN_INVALID)$/;
-/** Detail codes that mean "this session is definitively dead". */
-const DEATH_CODES = /^(SESSION_MISSING|SESSION_INVALID|SESSION_REVOKED|SESSION_EXPIRED|SESSION_PROTOCOL_UNSUPPORTED|USER_BLOCKED)$/;
+// [W86] The W81-era MODE_CODES / DEATH_CODES regexes are retired: failure
+// classification now goes through lib/auth-failure.ts — the production
+// web's EXACT code sets (AS / p$ / I8 / cf), including the W82-discovered
+// LEGACY_TOKEN_INVALID conflict and the USER_BLOCKED "credential is NOT
+// dead" case the old regex wrongly folded into death.
 
 /** What the delegate must provide (wired by lib/session.tsx). */
 export interface KeepaliveDelegate {
@@ -97,7 +92,7 @@ class SessionKeepalive {
   private delegate: KeepaliveDelegate | null = null;
   private state: RotationState | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
-  private inflight = false;
+  private inflight: Promise<string | null> | null = null;
   private destroyed = false;
   /** One-shot latch so a dead session routes to re-login exactly once. */
   private expiredSignaled = false;
@@ -150,28 +145,34 @@ class SessionKeepalive {
   /**
    * 401 recovery (the web's YV interceptor hook): force a rotation NOW —
    * a 401 means the presented credential just died, so the fresh-window
-   * shortcut is bypassed. Resolves the new token, or null when recovery
-   * failed (the caller rethrows the original 401; boot classification
-   * stays the sole life/death authority for the ORIGINAL request).
+   * shortcut is bypassed. [W86] B$-ENTRY PARITY: (a) if storage already
+   * holds a NEWER token than the one the failing request presented, adopt
+   * it immediately without a network call (the web's adopt-newer-token
+   * branch — another flow already rotated); (b) if a rotation is already
+   * in flight, AWAIT it and return its result instead of giving up (the
+   * web's shared in-process promise `Jd`). Resolves the new token, or
+   * null when recovery failed (the caller rethrows the original 401).
    */
-  async recoverFor401(): Promise<string | null> {
+  async recoverFor401(presentedToken?: string | null): Promise<string | null> {
     if (!this.delegate || this.destroyed) return null;
+    // (a) adopt-newer: storage moved past the presented credential.
     const tok = await this.delegate.getToken().catch(() => null);
     if (!tok) return null;
-    if (this.inflight) return null; // a rotation is already in flight
-    this.inflight = true;
-    try {
-      const r = await this.delegate.refresh(tok);
-      if (this.destroyed) return null;
-      const accepted = await this.delegate.onRotated(r.token, r.expiresIn, tok).catch(() => false);
-      this.note(accepted ? r.token : '', accepted ? r.expiresIn : null);
-      return accepted ? r.token : null;
-    } catch (err) {
-      this.classifyFailure(err, tok);
-      return null;
-    } finally {
-      this.inflight = false;
+    if (presentedToken && tok !== presentedToken && !this.inflight) {
+      // A different credential is stored now. If it is the SAME identity
+      // (same user id), it is a newer generation — adopt. (A different
+      // identity means a transition superseded the failing request —
+      // return the current credential anyway; the caller's retry will
+      // present whatever is active, which is exactly what the web does.)
+      return tok;
     }
+    // (b) in-flight: join it rather than lose the recovery.
+    if (this.inflight) return this.inflight;
+    const p = this.rotate(tok, 'recover-401').finally(() => {
+      if (this.inflight === p) this.inflight = null;
+    });
+    this.inflight = p;
+    return p;
   }
 
   // ─── internals ────────────────────────────────────────────────────────
@@ -195,7 +196,10 @@ class SessionKeepalive {
     }
   }
 
-  /** The scheduled check — the web's `p()`. */
+  /** The scheduled check — the web's `p()`. [W86] single-flight is now a
+   * shared PROMISE (the web's Jd): the 401-recovery path can join an
+   * in-flight rotation instead of failing; exactly one network rotation
+   * per credential at any moment. */
   private async fire(reason: string): Promise<void> {
     if (!this.delegate || this.destroyed || this.inflight) return;
     const tok = await this.delegate.getToken().catch(() => null);
@@ -211,76 +215,87 @@ class SessionKeepalive {
         return;
       }
     }
-    this.inflight = true;
+    const p = this.rotate(tok, reason).finally(() => {
+      if (this.inflight === p) this.inflight = null;
+    });
+    this.inflight = p;
+    await p;
+  }
+
+  /** One rotation run — refresh, ownership-checked persist, re-arm. */
+  private async rotate(tok: string, reason: string): Promise<string | null> {
+    if (!this.delegate || this.destroyed) return null;
     log('keepalive: rotating (' + reason + ')');
     try {
       const r = await this.delegate.refresh(tok);
-      if (this.destroyed) return;
+      if (this.destroyed) return null;
       const accepted = await this.delegate.onRotated(r.token, r.expiresIn, tok).catch(() => false);
       this.note(accepted ? r.token : '', accepted ? r.expiresIn : null);
       log('keepalive: rotated, expiresIn=', r.expiresIn, 'accepted=', accepted);
+      return accepted ? r.token : null;
     } catch (err) {
       this.classifyFailure(err, tok);
-    } finally {
-      this.inflight = false;
+      return null;
     }
   }
 
-  /** Map a refresh failure to the web's status classes. */
+  /** Map a refresh failure through the web's EXACT decision table
+   * (lib/auth-failure.ts — the shared classifier, W86). The W81-era
+   * status-only mapping is retired: every class now lands where the
+   * production web puts it. */
   private classifyFailure(err: unknown, presentedToken: string): void {
-    const status = (err as { status?: number } | null)?.status ?? 0;
-    const body = (err as { body?: unknown } | null)?.body;
-    const detail = (body as { detail?: { code?: string } } | null)?.detail;
-    const code = typeof detail?.code === 'string' ? detail.code : '';
-    if (code && DEATH_CODES.test(code)) {
+    const cls = classifyAuthFailure(err);
+    if (cls.kind === 'dead' || cls.kind === 'rejected') {
       this.state = null;
       this.cancel();
       if (!this.expiredSignaled) {
         this.expiredSignaled = true;
-        log('keepalive: session dead (', code, ') — routing to re-login');
-        this.delegate?.onExpired(code === 'USER_BLOCKED' ? 'blocked' : 'expired');
-      }
-      return;
-    }
-    if (code && MODE_CODES.test(code)) {
-      // Legacy/guest credential — nothing rotates. Disarm until the next
-      // validation/sign-in re-learns the mode (guest JWTs carry no exp).
-      log('keepalive: mode unsupported — disarming');
-      this.state = null;
-      this.cancel();
-      return;
-    }
-    if (status === 401 || (status === 403 && code === '')) {
-      // No parsed code: 401 = definitively rejected; 403 on the app channel
-      // (Origin-spoofed RN fetch / Electron bridge) is not a CSRF artifact —
-      // treat as rejection. The browser fallback's 403 CSRF_ORIGIN_REJECTED
-      // carries its code and lands in the unavailable branch below.
-      this.state = null;
-      this.cancel();
-      if (!this.expiredSignaled) {
-        this.expiredSignaled = true;
-        log('keepalive: refresh rejected (HTTP ' + status + ') — routing to re-login');
+        log('keepalive: session dead (', cls.kind === 'dead' ? cls.code : 'HTTP-rejected', ') — routing to re-login');
         this.delegate?.onExpired('expired');
       }
       return;
     }
-    // Unavailable (transport / 5xx / 429 / CSRF-fallback): retry while the
-    // credential is still inside its TTL; past the deadline the 401
-    // recovery owns the rest (the web's `min(30s, time-left)` branch).
+    if (cls.kind === 'blocked') {
+      // cf/USER_BLOCKED: the account is banned — the CREDENTIAL IS NOT DEAD
+      // (the web keeps it and shows a block page). Disarm the timer (no
+      // point rotating), route the blocked state ONCE; never a guest mint.
+      this.state = null;
+      this.cancel();
+      if (!this.expiredSignaled) {
+        this.expiredSignaled = true;
+        log('keepalive: USER_BLOCKED — credential kept, blocked state routed');
+        this.delegate?.onExpired('blocked');
+      }
+      return;
+    }
+    if (cls.kind === 'conflict') {
+      // p$ conflicts + LEGACY_TOKEN_INVALID: nothing rotates for THIS
+      // credential. Disarm; the boot path owns the upgrade-declined marker
+      // (24 h backoff) and the next validation re-learns the mode.
+      log('keepalive: mode/protocol conflict (', cls.code, ') — disarming');
+      this.state = null;
+      this.cancel();
+      return;
+    }
+    // transient (I8): retry while the credential is still inside its TTL
+    // (the web's min(30s, time-left) branch; server Retry-After is
+    // respected by the classifier when present — the 30 s floor keeps the
+    // app responsive on a busy gateway).
+    void presentedToken;
     const left = this.state && this.state.expiresIn !== null
       ? this.state.receivedAt + this.state.expiresIn * 1000 - Date.now()
       : 0;
+    const delay = Math.min(Math.max(Math.min(RETRY_MS, cls.retryMs ? Math.min(cls.retryMs, RETRY_MS) : RETRY_MS), left > 0 ? FLOOR_MS : 0), MAX_DELAY_MS);
     if (left > 0) {
-      log('keepalive: refresh unavailable (HTTP ' + status + ') — retry in', Math.min(RETRY_MS, left), 'ms');
+      log('keepalive: refresh transient — retry in', delay, 'ms');
       this.cancel();
       this.timer = setTimeout(() => {
         this.timer = null;
         void this.fire('retry');
-      }, Math.min(Math.max(Math.min(RETRY_MS, left), 0), MAX_DELAY_MS));
+      }, Math.min(delay, Math.max(left, FLOOR_MS)));
     } else {
       this.cancel();
     }
-    void presentedToken;
   }
 }
 
