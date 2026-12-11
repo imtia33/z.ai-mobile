@@ -10,6 +10,18 @@ import { getCookieHeader } from './cookie-jar';
 import { getDeviceId } from './device-id';
 import { getFeVersion } from './captcha-engine';
 import {
+  RESUME_PROTOCOL,
+  RESUME_WATCHDOG_MS,
+  advanceCursor,
+  cursorFromSnapshot,
+  extractResumeErrorCode,
+  getResumeClientId,
+  isMessageDoneEvent,
+  resumeErrorDecision,
+  type ResumeCursor,
+  type ResumeStepResult,
+} from './chat-resume';
+import {
   buildSortedPayload,
   computeXSignature,
   extractUserIdFromToken,
@@ -809,6 +821,291 @@ export async function streamChatContinue(
     return;
   }
   xhr.send(JSON.stringify({ message_id: messageId }));
+}
+
+// ─── [W87 mobile, W95 shape] Resume protocol v2 — POST /api/chat/continue with a cursor ──
+//
+// The production web's resumable streaming protocol (prod-fe-1.2.85 Dne +
+// the ChatPage resume loop; Windows port: src/lib/chat-api.ts @ 3ed9b8c —
+// this is the 1:1 mobile port of THAT shape, the W95-fixed semantics baked
+// in). v1 (above) RE-DELIVERS the whole message; v2 SNAPSHOTS the
+// server-side state and resumes from a cursor {run_id, seq, offset} —
+// long answers recover without multi-MB replays, and the snapshot carries
+// the PRE-ATTACH prefix (the parts streamed before the app was opened).
+//
+// Transport: the RN native XHR (the correct mobile idiom — RN's XHR
+// delivers incremental responseText through its own native network stack;
+// the O(n²) full-body re-slice cost that forced the W95 web/browser switch
+// to fetch+getReader does not exist on this platform). The SSE framing,
+// watchdog, abort channel, snapshot window and settle table are the W95
+// contracts:
+//   · chat:resume mode:snapshot OPENS the window; while open EVERY event is
+//     buffered to the sink via onResumeWindowEvent (the web's im route —
+//     INCLUDING chat:resume_blocks, the indexed pre-attach batches the
+//     Windows pre-W95 parser DROPPED: empty apply → gap → cursor wipe →
+//     "the parts before I opened the app are missing").
+//   · snapshot_end applies via the sink; a FAILED apply (gap) settles
+//     {kind:'retry', have:null} and STOPS READING (web parity).
+//   · watchdog: 30 s no-data abort (pm); caller abort classifies cancelled.
+//
+//   attempt result (ResumeStepResult) drives the screen's retry policy
+//   (watchdog 30 s, max 10, backoff 1 s→30 s ×jitter, max_duration free).
+
+export interface ContinueV2Options {
+  chatId?: string;
+  have?: ResumeCursor | null;
+}
+
+export interface ContinueV2Callbacks extends SSECallbacks {
+  /**
+   * chat:resume handshake events. For mode:'snapshot_end' the sink applies
+   * the snapshot and may return false = apply FAILED (gap) — the transport
+   * then stops reading and settles a retry with have:null, exactly the
+   * web's `if(!pe)return{kind:"retry",sawSnapshot:M,have:null}`.
+   */
+  onResumeEvent?: (data: Record<string, unknown>) => boolean | void;
+  /**
+   * [W95] EVERY event observed while the snapshot window is open (the
+   * web's `if(_){im(_,se);continue}`): the head completion (metadata.
+   * resume_snapshot), chat:resume_blocks batches, subagent:record
+   * payloads, status/source frames — all buffered into the accumulator
+   * instead of dispatching live; the screen replays them after the apply.
+   */
+  onResumeWindowEvent?: (ev: { type?: unknown; data?: unknown }) => void;
+  /** A numbered event advanced the cursor (the screen stores the new one). */
+  onCursorAdvance?: (cursor: ResumeCursor) => void;
+}
+
+/**
+ * One v2 continue attempt (the web's inner `f`): POST /api/chat/continue
+ * {message_id, resume_protocol: 2, chat_id, resume_client_id, have} and
+ * run the resume-aware SSE loop until the stream ends, aborts, or the
+ * watchdog trips. Resolves the step outcome — the CALLER owns retries.
+ */
+export async function streamChatContinueV2(
+  messageId: string,
+  callbacks: ContinueV2Callbacks,
+  signal?: AbortSignal,
+  options: ContinueV2Options = {},
+): Promise<ResumeStepResult> {
+  const token = await api.getToken();
+  if (!token) throw new Error('No auth token');
+
+  const { chatId, have } = options;
+  let haveCursor: ResumeCursor | null = have ?? null;
+
+  // The web's Dne body: message_id always; the v2 fields only when
+  // resumeProtocol is set (we always speak v2 here — v1 is the fallback fn).
+  const body: Record<string, unknown> = { message_id: messageId };
+  body.resume_protocol = RESUME_PROTOCOL;
+  if (chatId) body.chat_id = chatId;
+  body.resume_client_id = getResumeClientId();
+  if (haveCursor) body.have = haveCursor;
+
+  let settled = false;
+  let sawSnapshot = false;
+  let sawDone = false;
+  let protocolDetected: 1 | 2 | null = null;
+  let stepResult: ResumeStepResult | null = null;
+  // The snapshot window flag (the web's `_ != null`): opened by
+  // chat:resume mode:snapshot, closed by snapshot_end (or the sink's
+  // failed-apply settle). While OPEN every event buffers via
+  // onResumeWindowEvent — nothing dispatches live.
+  let snapshotWindowOpen = false;
+  // pm(): the 30 s data watchdog — kicked on EVERY chunk; a live stream of
+  // heartbeats never trips it, silence does (abort → the handlers below
+  // return the retry classification). The watchdog aborts the SAME XHR
+  // the caller's signal aborts — one abort channel, the flags decide the
+  // classification.
+  let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  let watchdogFired = false;
+  const kickWatchdog = () => {
+    if (watchdogTimer) clearTimeout(watchdogTimer);
+    watchdogTimer = setTimeout(() => {
+      watchdogFired = true;
+      try { xhr.abort(); } catch { /* settled */ }
+    }, RESUME_WATCHDOG_MS);
+  };
+  const stopWatchdog = () => { if (watchdogTimer) clearTimeout(watchdogTimer); watchdogTimer = null; };
+
+  // Single-settle (idempotent, mirrors finish/fail above).
+  const settle = (r: ResumeStepResult) => {
+    if (settled) return;
+    settled = true;
+    stopWatchdog();
+    stepResult = r;
+  };
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', `${BASE}/api/chat/continue`, true);
+  xhr.responseType = 'text';
+  // Dne header parity: Authorization, Content-Type, Accept-Language,
+  // X-FE-Version. NO Cookie, NO X-Signature (the web's continue carries no
+  // signature — R2 §7's contract, confirmed in the 1.2.85 bundle). The FE
+  // version uses the CURRENT scraped value where available (a stale
+  // constant can 426), falling back to the bundled version.
+  xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+  xhr.setRequestHeader('Content-Type', 'application/json');
+  xhr.setRequestHeader('Accept', 'text/event-stream');
+  xhr.setRequestHeader('Accept-Language', 'en-US');
+  xhr.setRequestHeader('X-FE-Version', getFeVersion() ?? ZAI_FE_VERSION);
+
+  const onAbort = () => { try { xhr.abort(); } catch { /* settle via handlers */ } };
+  signal?.addEventListener?.('abort', onAbort);
+  const dropAbortListener = () => signal?.removeEventListener?.('abort', onAbort);
+
+  // The v2 event router (the web's inner loop body): snapshot window, cursor
+  // advance, done-detect, ordinary dispatch. `return` = stop routing this
+  // feed chunk (settled).
+  const routeEvent = (ev: { type?: unknown; data?: unknown; seq?: unknown; run_id?: unknown }) => {
+    if (settled) return;
+    if (protocolDetected === null) {
+      protocolDetected = ev.type === 'chat:resume' ? 2 : 1;
+      if (protocolDetected === 2) kickWatchdog(); // arm the watchdog for v2
+    }
+    if (ev.type === 'heartbeat') return;
+    // ── resume handshake ──
+    if (ev.type === 'chat:resume') {
+      const data = (ev.data ?? {}) as Record<string, unknown>;
+      if (data.status === 'reconnect') {
+        settle({ kind: 'retry', reason: String(data.reason ?? ''), sawSnapshot, have: haveCursor });
+        return;
+      }
+      // Window open/close mirror the web's `_` accumulator lifecycle.
+      if (data.mode === 'snapshot') snapshotWindowOpen = true;
+      // mode:snapshot opens the window in the screen; snapshot_end applies
+      // it. The web on a FAILED apply (gap) stops reading and retries with
+      // have=null IMMEDIATELY (no half-applied stream state).
+      const applied = callbacks.onResumeEvent?.(data);
+      if (data.mode === 'snapshot_end') {
+        snapshotWindowOpen = false;
+        const seeded = cursorFromSnapshot(data);
+        if (seeded) { haveCursor = seeded; sawSnapshot = true; }
+        if (applied === false) {
+          // Apply failed (snapshot gap): fresh cursor, no half-applied state.
+          settle({ kind: 'retry', sawSnapshot, have: null });
+          return;
+        }
+      }
+      return;
+    }
+    // ── [W95] snapshot window: while OPEN, every event is buffered into
+    // the accumulator via onResumeWindowEvent (the web's
+    // `if(_){im(_,se);continue}`) — including chat:resume_blocks, which
+    // a naive port drops (the Windows pre-W95 bug: empty apply → gap →
+    // cursor wipe → the pre-attach prefix NEVER rendered). Nothing
+    // dispatches live inside the window; the screen replays the buffered
+    // events after the apply.
+    if (snapshotWindowOpen) {
+      callbacks.onResumeWindowEvent?.(ev as { type?: unknown; data?: unknown });
+      return;
+    }
+    // ── RESUME_* error codes (chat:completion data.error.code) ──
+    const resumeCode = extractResumeErrorCode(ev as { type?: unknown; data?: unknown });
+    if (resumeCode) {
+      settle({ kind: 'error', action: resumeErrorDecision(resumeCode), have: haveCursor });
+      return;
+    }
+    // ── numbered events advance the cursor (active run, newer seq) ──
+    if (haveCursor) {
+      const advanced = advanceCursor(haveCursor, ev as { run_id?: unknown; seq?: unknown });
+      if (advanced !== haveCursor) {
+        haveCursor = advanced;
+        callbacks.onCursorAdvance?.(advanced as ResumeCursor);
+      }
+    }
+    // ── done-detection (nm): data.done===true && scope!=="subagent" ──
+    if (isMessageDoneEvent(ev as { type?: unknown; data?: unknown })) sawDone = true;
+    // ── ordinary events flow to the standard dispatcher ──
+    try {
+      // finish() is wired to done-flagging only: the loop (not the
+      // dispatcher) owns settling — an in-stream error routes to
+      // callbacks.onError by handleSSEEvent and the loop classifies.
+      handleSSEEvent(ev as SSEEvent, callbacks, (viaDone) => { if (viaDone) sawDone = true; });
+    } catch { /* in-stream error shapes already routed */ }
+  };
+
+  // Same incremental SSE parser shape as v1 above (RN XHR responseText).
+  let pending = '';
+  let processedOffset = 0;
+  const feed = (chunk: string) => {
+    if (!chunk || settled) return;
+    callbacks.onActivity?.();
+    kickWatchdog();
+    pending += chunk.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const events = pending.split('\n\n');
+    pending = events.pop() || '';
+    for (const eventStr of events) {
+      if (!eventStr.trim() || settled) continue;
+      for (const line of eventStr.split('\n')) {
+        if (!line.startsWith('data:')) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr || jsonStr === '[DONE]') continue;
+        let ev: { type?: unknown; data?: unknown; seq?: unknown; run_id?: unknown };
+        try {
+          ev = JSON.parse(jsonStr) as typeof ev;
+        } catch { continue; } // heartbeat / partial line
+        routeEvent(ev);
+        if (settled) return;
+      }
+    }
+  };
+
+  const flushXhr = () => {
+    try {
+      const full = xhr.responseText;
+      if (full.length > processedOffset) {
+        const chunk = full.slice(processedOffset);
+        processedOffset = full.length;
+        feed(chunk);
+      }
+    } catch { /* responseText not ready yet */ }
+  };
+  xhr.onprogress = flushXhr;
+  xhr.onload = () => {
+    flushXhr();
+    dropAbortListener();
+    if (settled) return;
+    // Transport-level reject (auth/network) — the web's Dne throws the
+    // parsed JSON here; classify as retry for v2 (the screen decides give-up).
+    if (xhr.status !== 200) {
+      settle({ kind: 'retry', sawSnapshot, have: haveCursor });
+      return;
+    }
+    // Normal stream end: v1-mode streams are terminal for the message
+    // (the web's v1_ended); v2 streams end without done → retry with the
+    // cursor (the server will snapshot the delta).
+    if (protocolDetected !== 2) settle({ kind: 'v1_ended', have: haveCursor });
+    else if (sawDone) settle({ kind: 'done', have: haveCursor });
+    else settle({ kind: 'retry', sawSnapshot, have: haveCursor });
+  };
+  xhr.onerror = () => {
+    dropAbortListener();
+    if (!settled) settle({ kind: 'retry', sawSnapshot, have: haveCursor });
+  };
+  xhr.onabort = () => {
+    dropAbortListener();
+    if (settled) return;
+    // watchdog trip or caller abort: the caller's signal decides which.
+    if (signal?.aborted) settle({ kind: 'cancelled', have: haveCursor });
+    else if (watchdogFired) settle({ kind: 'retry', sawSnapshot, have: haveCursor }); // 30 s silence
+    else settle({ kind: 'retry', sawSnapshot, have: haveCursor }); // defensive
+  };
+  xhr.ontimeout = () => { dropAbortListener(); if (!settled) settle({ kind: 'retry', sawSnapshot, have: haveCursor }); };
+
+  if (signal?.aborted) {
+    dropAbortListener();
+    return { kind: 'cancelled', have: haveCursor };
+  }
+  stopWatchdog();
+  kickWatchdog(); // armed until first byte; every chunk re-kicks
+  xhr.send(JSON.stringify(body));
+
+  // Resolve once settled (XHR events drive everything; the promise resolves once).
+  return await new Promise<ResumeStepResult>(resolve => {
+    const poll = () => { if (stepResult) resolve(stepResult); else setTimeout(poll, 25); };
+    poll();
+  });
 }
 
 function handleSSEEvent(event: SSEEvent, callbacks: SSECallbacks, finish: (viaPhaseDone?: boolean) => void) {

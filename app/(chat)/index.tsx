@@ -60,7 +60,18 @@ import { ChatHistoryDrawer, type ChatHistoryDrawerRef } from '@/components/histo
 import { ScreenContainer } from '@/components/ScreenContainer';
 import { useSession } from '@/lib/session';
 import { notifyListScroll } from '@/lib/viewport-signal';
-import { createChat, streamChatCompletion, streamChatContinue, updateChat, fetchChat, fetchChatMessages, fetchModels, fetchChatSubagents, fetchRunningTasks, stopTask, normalizeServerMessage, fetchServerCompletionProtocol, getCachedCompletionProtocol, deleteChat, isMessageOngoingRejection, type LimitKind, type CompletionProtocol } from '@/lib/chat-api';
+import { createChat, streamChatCompletion, streamChatContinue, streamChatContinueV2, updateChat, fetchChat, fetchChatMessages, fetchModels, fetchChatSubagents, fetchRunningTasks, stopTask, normalizeServerMessage, fetchServerCompletionProtocol, getCachedCompletionProtocol, deleteChat, isMessageOngoingRejection, type LimitKind, type CompletionProtocol, type ContinueV2Callbacks } from '@/lib/chat-api';
+import {
+  RESUME_MAX_ATTEMPTS,
+  RESUME_REASON_MAX_DURATION,
+  createSnapshotAccumulator,
+  feedSnapshotEvent,
+  reconstructBlocks,
+  resumeBackoffMs,
+  waitResumeBackoff,
+  type ResumeCursor,
+  type SnapshotAccumulator,
+} from '@/lib/chat-resume';
 import {
   createBlockAccumulator,
   decorateWithSubagentRecords,
@@ -96,7 +107,7 @@ import {
 // receiving agent can fetch the bytes itself when the platform's upload→
 // workspace delivery fails (see lib/file-fallback.ts for the evidence).
 import { buildFileFallbackNote } from '@/lib/file-fallback';
-import type { Message, MessageFile, Model, ContentBlock } from '@/lib/types';
+import type { Message, MessageFile, Model, ContentBlock, ChatCompletionData } from '@/lib/types';
 import { buildSceneExtra } from '@/lib/scene-cfg';
 // AGENT-MODE "Internal error" fix (2026-09-25): the chat send flow must run
 // the workspace-up gate before EVERY agent-scene completions — the web never
@@ -935,6 +946,12 @@ export default function ChatScreen() {
    *  treat them as ongoing even while the server record still says
    *  done:false (the stop request may take a moment to land server-side). */
   const stoppedTurnIdsRef = useRef<Set<string>>(new Set());
+  /** [W87 mobile] The v2 resume cursor for the CURRENT attach — the
+   *  server-owned {run_id, seq, offset} seeded from chat:resume
+   *  snapshot_end metadata, advanced by numbered events, and carried
+   *  across every retry in the v2 loop (null = fresh start / wiped after
+   *  a failed snapshot apply). NEVER fabricated client-side. */
+  const resumeV2CursorRef = useRef<ResumeCursor | null>(null);
   /** The send's own assistant id (own-turn mode) — handleStop's fallback
    *  target when no attach stream is active. */
   const activeTurnAssistantIdRef = useRef<string | null>(null);
@@ -1356,6 +1373,9 @@ export default function ChatScreen() {
     blockAccumulatorRef.current = null;
     blocksModeRef.current = false;
     activeTurnAssistantIdRef.current = null;
+    // [W87 mobile] a detached v2 attach leaves a stale cursor behind — the
+    // next attach in a DIFFERENT chat must never resume another chat's run.
+    resumeV2CursorRef.current = null;
     const attachId = activeAttachIdRef.current;
     if (attachId) {
       attachTriedRef.current.delete(attachId);
@@ -1550,98 +1570,377 @@ export default function ChatScreen() {
       }, delay);
     };
 
+    /** [W87 mobile] The v2 loop and the legacy v1 attach share the EXACT
+     *  same per-event wiring (the web runs one event dispatcher for both
+     *  protocols) — extracted here once so v2-first and v1-fallback render
+     *  identically into the same bubble. Closures over the attach-local
+     *  replay buffers/gates (replayAnswerStarted/answerBuf/replayCaughtUp)
+     *  are SHARED by both paths: the buffers are per-attach (reset on the
+     *  v2→v1 handoff below and at the top of every attachLiveStream run). */
+    const v1OnToken = (delta: string, phase: string) => {
+      if (blocksModeRef.current && blockAccumulatorRef.current) {
+        // WAVE49: block-shape deltas are stream life too.
+        markAnswerSeen();
+        blockAccumulatorRef.current.push({ phase, delta_content: delta } as never);
+        // [WAVE68] catch-up gate: hold the persisted blocks on screen
+        // until the replayed accumulator byte count reaches them.
+        if (!replayCaughtUp) {
+          if (blockAccumulatorRef.current.getTextLength() < replayCatchupLen) return;
+          replayCaughtUp = true;
+        }
+        syncBlocks();
+        return;
+      }
+      if (phase === 'answer') {
+        markAnswerSeen(); // WAVE49 (was the ONLY flip site pre-w49)
+        answerBuf = replayAnswerStarted ? answerBuf + delta : delta;
+        replayAnswerStarted = true;
+      } else if (phase === 'thinking') {
+        markAnswerSeen(); // WAVE49 — thinking counts as "response arrived"
+        thinkingBuf = replayThinkingStarted ? thinkingBuf + delta : delta;
+        replayThinkingStarted = true;
+      } else {
+        return;
+      }
+      // [WAVE68] catch-up gate: while the replay is still behind the
+      // persisted partial, keep rendering the persisted partial (no
+      // shrink → no cache bust, no full re-parse storm). Once the replay
+      // overtakes it, writes flow normally and stay append-only.
+      if (!replayCaughtUp) {
+        if (answerBuf.length + thinkingBuf.length < replayCatchupLen) return;
+        replayCaughtUp = true;
+      }
+      // [WAVE68] feed the size-aware cadence from the live buffer size.
+      streamFlushRef.current.legacyBytes = answerBuf.length + thinkingBuf.length;
+      // Coalesced write: one state write per flush window (buffers
+      // keep every delta — the snapshot is lossless).
+      coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
+        m.id === attachId
+          ? { ...m, content: answerBuf, thinkingContent: thinkingBuf }
+          : m
+      )));
+    };
+    const v1OnCompletion = (data: ChatCompletionData) => {
+      // [WAVE70-PORT] selected_model_id echo (attach path): the server's
+      // per-turn model — stamp the assistant row when it differs from
+      // what we sent (mid-chat switches + server-side fallback). Latch:
+      // the field rides EVERY event; apply only on (row, model) change.
+      const serverModelId =
+        typeof data?.selected_model_id === 'string' && data.selected_model_id ? data.selected_model_id : null;
+      if (serverModelId) {
+        const seen = serverModelEchoRef.current;
+        if (seen?.id !== attachId || seen.model !== serverModelId) {
+          serverModelEchoRef.current = { id: attachId, model: serverModelId };
+          const display =
+            modelCatalogRef.current?.find(m => m.id === serverModelId)?.name ?? serverModelId;
+          coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
+            m.id === attachId ? { ...m, model: serverModelId, modelName: display } : m
+          )));
+        }
+      }
+      const p = data?.phase ?? '';
+      const isBlockEvent =
+        Array.isArray(data?.content_blocks) || p === 'tool_call' || p === 'tool_response';
+      const isSubagentScope = data?.scope === 'subagent';
+      if (!isBlockEvent && !isSubagentScope) return;
+      // WAVE49 — TOOL-FIRST AGENT RESPONSES: a block/subagent event is a
+      // first-answer signal of block shape (the NORMAL agent opening — the
+      // pre-w49 gate left the `</>` button hidden for the entire
+      // first response while the tools it exists to monitor ran unseen).
+      markAnswerSeen();
+      if (!blockAccumulatorRef.current) blockAccumulatorRef.current = createBlockAccumulator();
+      if (!blocksModeRef.current) {
+        blocksModeRef.current = true;
+        // Seed ONLY replayed-so-far strings. If the block events arrive
+        // before any delta (agent turns start with tools), the state
+        // still holds the STALE persisted partial — seeding it would
+        // duplicate once the replay re-delivers the same content. The
+        // LOCAL buffers (not state) are the source of truth — state
+        // lags them by up to STREAM_FLUSH_MS.
+        const seeded = replayAnswerStarted;
+        blockAccumulatorRef.current.seedLegacy(
+          seeded ? answerBuf : '',
+          seeded ? thinkingBuf : '',
+        );
+      }
+      blockAccumulatorRef.current.push(data);
+      syncBlocks();
+    };
+
+    /** [W87 mobile, W95 shape] PRODUCTION RESUME LOOP v2 (the web's
+     *  continueUnFinishedChat, Windows hooks/use-chat-stream.ts
+     *  runResumeV2Loop @ 3ed9b8c). Runs the v2 attempt ladder around
+     *  streamChatContinueV2:
+     *   - snapshot window (chat:resume mode:snapshot → snapshot_end) buffers
+     *     EVERY event (incl. chat:resume_blocks — the pre-attach prefix) via
+     *     feedSnapshotEvent into the accumulator, applies per lm(), and a
+     *     FAILED apply (gap) wipes the cursor and retries with have=null;
+     *   - retry ladder: RESUME_MAX_ATTEMPTS consecutive no-progress
+     *     attempts, backoff 1 s→30 s ×jitter with AppState-active
+     *     early-exit; the server's max_duration reason retries free;
+     *   - v1 fallback: a v1-shaped answer (no chat:resume events) hands the
+     *     message to the legacy attach below (SAME controller, SAME
+     *     callbacks) — the pre-W87 behavior is the fallback, never deleted.
+     * Returns 'done' | 'v1' | 'standdown'. */
+    const runResumeV2Loop = async (
+      attachId: string,
+      controller: AbortController,
+      callbacks: ContinueV2Callbacks,
+    ): Promise<'done' | 'v1' | 'standdown'> => {
+      const cursorRef = resumeV2CursorRef;
+      let attempts = 0;
+      let lastSawSnapshot = false;
+      let acc: SnapshotAccumulator | null = null;
+      let snapshotTotal = 0;
+
+      /** Apply one snapshot (the web's `z`): drain any pending coalesced
+       *  writes first (the web's `await I(o,$a)` queue-drain before the
+       *  splice — ordering guarantee: no live token interleaves the
+       *  snapshot), then reconstruct per lm(), verify no gaps, hydrate
+       *  accumulator + message state. A gap FAILS the apply so the loop
+       *  retries with have=null. */
+      const applySnapshot = (
+        id: string,
+        accumulator: SnapshotAccumulator | null,
+        sink: ContinueV2Callbacks,
+      ): boolean => {
+        if (!accumulator) return false;
+        // Lossless: every buffered write closure reads CUMULATIVE state at
+        // apply time, so draining synchronously preserves order.
+        flushStreamWriteNow();
+        const msg = messagesRef.current.find(m => m.id === id);
+        const localBlocks = (msg?.content_blocks ?? []) as unknown[];
+        const { blocks, missing } = reconstructBlocks(localBlocks as never[], accumulator, snapshotTotal);
+        if (missing.length > 0) {
+          console.warn('[chat][resume-v2] snapshot gap — retrying with a fresh cursor', missing);
+          cursorRef.current = null;
+          return false;
+        }
+        // Hydrate the accumulator so the ordinary event pipeline
+        // continues seamlessly after the snapshot window closes.
+        const acc2 = createBlockAccumulator();
+        acc2.seedBlocks(blocks as never[]);
+        blockAccumulatorRef.current = acc2;
+        blocksModeRef.current = true;
+        const head = accumulator.head as
+          | { phase?: string; usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; [k: string]: unknown }; sources?: import('@/lib/types').MessageSource[]; files?: import('@/lib/types').MessageFile[] }
+          | null;
+        coalesceStreamWrite(() => applyMessages(prev => prev.map(m => {
+          if (m.id !== id) return m;
+          return {
+            ...m,
+            content_blocks: acc2.getBlocks(),
+            content: acc2.getText(),
+            thinkingContent: acc2.getThinking(),
+            ...(head?.phase && head.phase !== 'idle' ? { phase: head.phase } : {}),
+            ...(head?.usage ? { usage: head.usage } : {}),
+            ...(Array.isArray(head?.sources) ? { sources: head.sources } : {}),
+            ...(Array.isArray(head?.files) ? { files: head.files } : {}),
+          };
+        })));
+        // Replay accumulated non-snapshot events (im's others) so tool
+        // status / citations / subagent records land in the live pipeline.
+        for (const other of accumulator.others) {
+          try { sink.onCompletion?.(other as never); } catch { /* best-effort */ }
+        }
+        for (const agent of accumulator.agents) {
+          try { sink.onSubagentRecord?.(agent); } catch { /* best-effort */ }
+        }
+        return true;
+      };
+
+      for (;;) {
+        if (controller.signal.aborted) return 'standdown';
+        if (chatIdRef.current === null) return 'standdown';
+        if (stoppedTurnIdsRef.current.has(attachId)) return 'standdown';
+        if (abortControllerRef.current !== controller) return 'standdown';
+
+        const resumeCallbacks: ContinueV2Callbacks = {
+          ...callbacks,
+          onResumeEvent: (data) => {
+            const mode = data.mode as string | undefined;
+            if (mode === 'snapshot') {
+              acc = createSnapshotAccumulator(data);
+            } else if (mode === 'snapshot_end') {
+              snapshotTotal = Number(data.blocks) || 0;
+              const ok = applySnapshot(attachId, acc, callbacks);
+              acc = null;
+              // The transport settles the gap-retry (have=null) itself —
+              // false tells it to STOP READING (the web's `if(!pe)return
+              // {kind:"retry",sawSnapshot:M,have:null}`).
+              return ok;
+            }
+            // status:reconnect / bare metadata are settled by the transport.
+            return undefined;
+          },
+          // [W95 FIX] The snapshot window: while OPEN, the transport buffers
+          // EVERY event here instead of dispatching live (the web's
+          // `if(_){im(_,se);continue}`). feedSnapshotEvent (the web's im)
+          // indexes chat:resume_blocks batches, captures the head
+          // completion (metadata.resume_snapshot), collects subagent:record
+          // payloads and defers the rest for replay. A transport without
+          // this route drops the pre-attach prefix — the exact Windows
+          // pre-W95 bug ("the parts streamed before I opened the app are
+          // invisible"), fixed here by construction.
+          onResumeWindowEvent: (ev) => {
+            if (!acc) return; // defensive: no open window
+            feedSnapshotEvent(acc, ev);
+          },
+        };
+        const step = await streamChatContinueV2(attachId, resumeCallbacks, controller.signal, {
+          chatId: chatIdRef.current ?? undefined,
+          have: cursorRef.current,
+        });
+        if (step.kind === 'retry') lastSawSnapshot = step.sawSnapshot;
+
+        if (controller.signal.aborted) return 'standdown';
+        if (chatIdRef.current === null) return 'standdown';
+        if (stoppedTurnIdsRef.current.has(attachId)) return 'standdown';
+        if (abortControllerRef.current !== controller) return 'standdown';
+
+        switch (step.kind) {
+          case 'done':
+            return 'done';
+          case 'cancelled':
+            return 'standdown';
+          case 'v1_ended':
+            // Server answered v1-style (no chat:resume events): the legacy
+            // attach pipeline owns the message from here.
+            return 'v1';
+          case 'error': {
+            switch (step.action) {
+              case 'restart':
+                cursorRef.current = null; // fresh cursor (run replaced)
+                attempts = 0;
+                continue;
+              case 'fallback_v1':
+                return 'v1';
+              case 'stop':
+                return 'standdown'; // RESUME_NOT_FOUND — dead turn
+              default:
+                // 'reload' — other RESUME_* errors: the poller's next
+                // probe refetches the message; stand down without done.
+                return 'standdown';
+            }
+          }
+          // case 'retry' — the ladder below.
+        }
+        if (!step.reason && !lastSawSnapshot) {
+          // (web `E` parity) sawSnapshot RESETS the attempt budget: the
+          // snapshot proves the run is alive and the cursor advanced.
+          attempts = 0;
+          lastSawSnapshot = false;
+        }
+        if (step.reason && step.reason !== RESUME_REASON_MAX_DURATION) {
+          // Non-progress reason → count against the budget.
+          attempts++;
+          if (attempts > RESUME_MAX_ATTEMPTS) {
+            console.warn('[chat][resume-v2] attempt budget exhausted — standing down');
+            return 'standdown';
+          }
+        }
+        // max_duration retries free (the server's own "still running").
+        const backoff = resumeBackoffMs(attempts);
+        const early = await waitResumeBackoff(backoff, controller.signal);
+        if (!early && controller.signal.aborted) return 'standdown';
+      }
+    };
+
     try {
+      // [W87 mobile] PRODUCTION RESUME FIRST: speak protocol v2 (the web's
+      // continueUnFinishedChat) before falling to the v1 whole-replay. The
+      // SAME callback wiring serves both — v2 only adds the snapshot
+      // machine (onResumeEvent/onResumeWindowEvent) around it.
+      let v2Result: 'done' | 'v1' | 'standdown' | null = null;
+      try {
+        v2Result = await runResumeV2Loop(attachId, controller, {
+          onActivity: resetStreamWatchdog,
+          onToken: v1OnToken,
+          onCompletion: v1OnCompletion,
+          onStatus: (status) => {
+            coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
+              m.id === attachId
+                ? { ...m, statusHistory: [...(m.statusHistory || []), status] }
+                : m
+            )));
+          },
+          onSource: (source) => {
+            coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
+              m.id === attachId
+                ? { ...m, sources: [...(m.sources || []), source] }
+                : m
+            )));
+          },
+          onTitle: (title) => {
+            // Same wiring as the v1 attach path below: direct paint + list
+            // refresh (scheduleTitleSync is the SEND path's debounced sync).
+            titleRef.current = title;
+            setChatTitle(title);
+            historyDrawerRef.current?.refresh();
+          },
+          onNotification: () => {},
+          onDone: () => {
+            // Settled by the v2 loop's step result, not by the transport.
+          },
+          onError: (err) => {
+            console.warn('[chat][resume-v2] in-stream error:', err.message);
+          },
+        });
+      } catch (err) {
+        console.warn('[chat][resume-v2] loop failed:', err);
+        // fall through to v1 attach on any unexpected failure
+      }
+      if (v2Result === 'done') {
+        disarmStreamWatchdog();
+        flushStreamWriteNow();
+        attachRetryCountRef.current = 0;
+        applyMessages(prev => prev.map(m => (m.id === attachId ? { ...m, done: true } : m)));
+        if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+          setIsStreaming(false);
+        }
+        if (attachChatId) {
+          void notifyRunFinished({ chatId: attachChatId, completed: true, agentMode: attachAgentMode });
+        }
+        if (completionVersionRef.current === '1' && chatIdRef.current) {
+          void persistTurn();
+        }
+        return;
+      }
+      if (v2Result === 'standdown') {
+        // Watchdog abort (liveness recovery) falls through to the v1
+        // re-attach ladder below; a USER stop/chat-switch already
+        // cleaned up via the guards.
+        if (controller.signal.aborted && watchdogAbortForRef.current === controller) {
+          watchdogAbortForRef.current = null;
+        }
+        // Any stand-down with a live chat + message settles through the
+        // v1 path (scheduleAttachRetry or poller ownership), EXCEPT when
+        // the guards themselves ordered the stand-down — then just exit.
+        if (activeAttachIdRef.current === attachId) activeAttachIdRef.current = null;
+        if (abortControllerRef.current === controller) abortControllerRef.current = null;
+        if (controller.signal.aborted) return;
+        scheduleAttachRetry();
+        return;
+      }
+      // v2Result === 'v1' or null → the legacy attach below (SAME controller,
+      // refreshed retry ladder). Falls through deliberately.
+      if (v2Result === 'v1') {
+        console.info('[chat][resume-v2] server answered v1-style or fell back — legacy attach');
+        attachRetryCountRef.current = 0;
+        blockAccumulatorRef.current = null;
+        blocksModeRef.current = false;
+        replayAnswerStarted = false;
+        replayThinkingStarted = false;
+        answerBuf = '';
+        thinkingBuf = '';
+        streamFlushRef.current.legacyBytes = 0;
+      }
       await streamChatContinue(attachId, {
         onActivity: resetStreamWatchdog,
-        onToken: (delta, phase) => {
-          if (blocksModeRef.current && blockAccumulatorRef.current) {
-            // WAVE49: block-shape deltas are stream life too.
-            markAnswerSeen();
-            blockAccumulatorRef.current.push({ phase, delta_content: delta } as never);
-            // [WAVE68] catch-up gate: hold the persisted blocks on screen
-            // until the replayed accumulator byte count reaches them.
-            if (!replayCaughtUp) {
-              if (blockAccumulatorRef.current.getTextLength() < replayCatchupLen) return;
-              replayCaughtUp = true;
-            }
-            syncBlocks();
-            return;
-          }
-          if (phase === 'answer') {
-            markAnswerSeen(); // WAVE49 (was the ONLY flip site pre-w49)
-            answerBuf = replayAnswerStarted ? answerBuf + delta : delta;
-            replayAnswerStarted = true;
-          } else if (phase === 'thinking') {
-            markAnswerSeen(); // WAVE49 — thinking counts as "response arrived"
-            thinkingBuf = replayThinkingStarted ? thinkingBuf + delta : delta;
-            replayThinkingStarted = true;
-          } else {
-            return;
-          }
-          // [WAVE68] catch-up gate: while the replay is still behind the
-          // persisted partial, keep rendering the persisted partial (no
-          // shrink → no cache bust, no full re-parse storm). Once the replay
-          // overtakes it, writes flow normally and stay append-only.
-          if (!replayCaughtUp) {
-            if (answerBuf.length + thinkingBuf.length < replayCatchupLen) return;
-            replayCaughtUp = true;
-          }
-          // [WAVE68] feed the size-aware cadence from the live buffer size.
-          streamFlushRef.current.legacyBytes = answerBuf.length + thinkingBuf.length;
-          // Coalesced write: one state write per flush window (buffers
-          // keep every delta — the snapshot is lossless).
-          coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
-            m.id === attachId
-              ? { ...m, content: answerBuf, thinkingContent: thinkingBuf }
-              : m
-          )));
-        },
-        onCompletion: (data) => {
-          // [WAVE70-PORT] selected_model_id echo (attach path): the server's
-          // per-turn model — stamp the assistant row when it differs from
-          // what we sent (mid-chat switches + server-side fallback). Latch:
-          // the field rides EVERY event; apply only on (row, model) change.
-          const serverModelId =
-            typeof data?.selected_model_id === 'string' && data.selected_model_id ? data.selected_model_id : null;
-          if (serverModelId) {
-            const seen = serverModelEchoRef.current;
-            if (seen?.id !== attachId || seen.model !== serverModelId) {
-              serverModelEchoRef.current = { id: attachId, model: serverModelId };
-              const display =
-                modelCatalogRef.current?.find(m => m.id === serverModelId)?.name ?? serverModelId;
-              coalesceStreamWrite(() => applyMessages(prev => prev.map(m =>
-                m.id === attachId ? { ...m, model: serverModelId, modelName: display } : m
-              )));
-            }
-          }
-          const p = data?.phase ?? '';
-          const isBlockEvent =
-            Array.isArray(data?.content_blocks) || p === 'tool_call' || p === 'tool_response';
-          const isSubagentScope = data?.scope === 'subagent';
-          if (!isBlockEvent && !isSubagentScope) return;
-          // WAVE49 — TOOL-FIRST AGENT RESPONSES: a block/subagent event is a
-          // first-answer signal of block shape (the NORMAL agent opening —
-          // the pre-w49 gate left the `</>` button hidden for the entire
-          // first response while the tools it exists to monitor ran unseen).
-          markAnswerSeen();
-          if (!blockAccumulatorRef.current) blockAccumulatorRef.current = createBlockAccumulator();
-          if (!blocksModeRef.current) {
-            blocksModeRef.current = true;
-            // Seed ONLY replayed-so-far strings. If the block events arrive
-            // before any delta (agent turns start with tools), the state
-            // still holds the STALE persisted partial — seeding it would
-            // duplicate once the replay re-delivers the same content. The
-            // LOCAL buffers (not state) are the source of truth — state
-            // lags them by up to STREAM_FLUSH_MS.
-            const seeded = replayAnswerStarted;
-            blockAccumulatorRef.current.seedLegacy(
-              seeded ? answerBuf : '',
-              seeded ? thinkingBuf : '',
-            );
-          }
-          blockAccumulatorRef.current.push(data);
-          syncBlocks();
-        },
+        onToken: v1OnToken,
+        onCompletion: v1OnCompletion,
         onSubagentRecord: (data) => {
           if (!blockAccumulatorRef.current) blockAccumulatorRef.current = createBlockAccumulator();
           blockAccumulatorRef.current.pushRecord(data);
