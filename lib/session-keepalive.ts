@@ -88,7 +88,9 @@ function log(...args: unknown[]): void {
   // Ships quiet; flip to console.log for device-side lifecycle tracing.
 }
 
-class SessionKeepalive {
+/** [W96] exported for the QA suites (deterministic instances with captured
+ *  timers; the app always uses the singleton below). */
+export class SessionKeepalive {
   private delegate: KeepaliveDelegate | null = null;
   private state: RotationState | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -96,6 +98,10 @@ class SessionKeepalive {
   private destroyed = false;
   /** One-shot latch so a dead session routes to re-login exactly once. */
   private expiredSignaled = false;
+  /** [W96 mobile port] Consecutive past-TTL transient-refresh attempts
+   *  (the overnight cold-boot retry ladder's backoff exponent). Reset on
+   *  any successful rotation or identity transition. */
+  private transientPastTtlAttempts = 0;
 
   /** Wire (or rewire) the delegate. Safe to call once at provider mount. */
   register(delegate: KeepaliveDelegate): void {
@@ -112,6 +118,8 @@ class SessionKeepalive {
     this.state = expiresIn !== null && Number.isFinite(expiresIn) && expiresIn >= 0
       ? { token, expiresIn, receivedAt: Date.now() }
       : null;
+    // [W96 mobile port] a successful rotation ends any past-TTL ladder.
+    this.transientPastTtlAttempts = 0;
     this.rearm();
   }
 
@@ -123,6 +131,8 @@ class SessionKeepalive {
   clearSession(): void {
     this.state = null;
     this.expiredSignaled = false;
+    // [W96 mobile port] a new identity starts the retry ladder from zero.
+    this.transientPastTtlAttempts = 0;
     this.cancel();
   }
 
@@ -294,7 +304,24 @@ class SessionKeepalive {
         void this.fire('retry');
       }, Math.min(delay, Math.max(left, FLOOR_MS)));
     } else {
+      // [W96 mobile port] PAST-TTL TRANSIENT — the overnight cold-boot
+      // strand (the Windows fix, same architecture). The learned TTL is
+      // gone (a long-dead start: state is empty at boot, left=0) and the
+      // refresh failed TRANSIENTLY — the server was never asked, so the
+      // session record may still be alive (the JWT's ~1h life is NOT the
+      // session's life; the server record outlives it by days). The
+      // pre-W96 code cancelled here and NEVER retried: a kept-but-unusable
+      // credential with no recovery until a manual restart. Bounded
+      // ladder (30 s → 5 min cap) keeps trying until the network returns
+      // or a definitive answer lands.
+      this.transientPastTtlAttempts = (this.transientPastTtlAttempts ?? 0) + 1;
+      const pastTtlDelay = Math.min(30_000 * 2 ** Math.min(this.transientPastTtlAttempts - 1, 4), 300_000);
+      log('keepalive: refresh transient PAST TTL — retry in', pastTtlDelay, 'ms (attempt', this.transientPastTtlAttempts, ')');
       this.cancel();
+      this.timer = setTimeout(() => {
+        this.timer = null;
+        void this.fire('retry-past-ttl');
+      }, pastTtlDelay);
     }
   }
 }

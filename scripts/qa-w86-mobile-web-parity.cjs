@@ -179,7 +179,10 @@ console.log("F. deliverables");
     fs.existsSync(path.join(ROOT, "..", "Z.ai.Windows", "docs/RESEARCH-W86-PARITY-ROOT-CAUSE.md")) ||
     fs.existsSync(path.join(ROOT, "docs/RESEARCH-W86-PARITY-ROOT-CAUSE.md")));
   const pkg = JSON.parse(readRel("package.json"));
-  check("F3 version bumped past 1.4.8 (W86)", pkg.version !== "1.4.8" && pkg.version.startsWith("1.5"));
+  // [W96] widened past the 1.5 pin: W87+W95 shipped 1.6.0, this wave 1.6.1.
+  // The contract is "at least the W86 feature line, never a regression to
+  // the pre-parity 1.4.x line".
+  check("F3 version bumped past 1.4.8 (W86)", pkg.version !== "1.4.8" && !pkg.version.startsWith("1.4"));
 }
 
 console.log(`\nW86 web-parity suite: ${pass} passed, ${fail} failed`);

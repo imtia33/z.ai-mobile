@@ -542,7 +542,116 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           // session on a mode/protocol conflict or a 429/5xx/transport).
           const cls = classifyAuthFailure(err);
           if (cls.kind === 'rejected' || cls.kind === 'dead') {
-            log('getSession() REJECTED:', err instanceof Error ? err.message : String(err));
+            // [W93 mobile port] ROTATE-THEN-RETRY — the web's 401
+            // interceptor (oP(): single-flight refresh + ONE retry) NEVER
+            // destroys a credential on the first 401. Mobile previously
+            // wiped IMMEDIATELY here (never got the Windows W93 fix): an
+            // expired JWT (ACCESS_TOKEN_EXPIRED) killed the whole stored
+            // credential even though the server-side session record
+            // outlives the JWT by days (the W82/W87 research). One rotation
+            // attempt with the ownership fence, then re-validate ONCE.
+            //
+            // [W96 mobile port] THE CHANNEL-VERDICT SPLIT (the Windows
+            // overnight cold-boot wipe, same architecture): the rotation's
+            // OWN failure class decides —
+            //   · rejected/dead (the SERVER refused the rotation) → wipe below
+            //   · transient/conflict/channel (the server was NEVER asked:
+            //     the refresh died in ~30ms racing the just-woken network
+            //     stack) → KEEP the credential: surface a retryable error,
+            //     poke the keepalive (its past-TTL ladder retries until the
+            //     network returns), and let the next boot/refresh rotate the
+            //     still-live session record. No data loss over a race.
+            log('getSession() REJECTED — attempting rotation before any wipe:', err instanceof Error ? err.message : String(err));
+            let retried = false;
+            let rotClass: ReturnType<typeof classifyAuthFailure> | null = null;
+            try {
+              const rotated = await api.refreshSession();
+              if (!stale() && rotated?.token) {
+                const rotId = extractUserIdFromToken(rotated.token);
+                const storedId = extractUserIdFromToken(storedToken);
+                if (!rotId || !storedId || rotId === storedId) {
+                  log('boot: rotation succeeded — re-validating with fresh credential');
+                  await api.storeToken(rotated.token);
+                  storedToken = rotated.token;
+                  await writeActiveMode('token_v2');
+                  if (storedId) await clearUpgradeDeclined(storedId);
+                  if (storedId) await noteSlotMode(storedId, 'token_v2', rotated.expiresIn);
+                  sessionKeepalive.note(rotated.token, rotated.expiresIn);
+                  retried = true;
+                } else {
+                  // Cross-account mint: a server answer, but not THIS
+                  // credential's death — the fence discarded the wrong
+                  // mint. Keep the credential (the web never destroys one
+                  // because a DIFFERENT session answered).
+                  rotClass = { kind: 'conflict', code: 'OWNERSHIP_FENCE' };
+                }
+              } else if (!stale()) {
+                log('boot: rotation attempt returned no token');
+              }
+            } catch (rotErr) {
+              if (!stale()) {
+                log('boot: rotation attempt failed (recover):', rotErr instanceof Error ? rotErr.message : String(rotErr));
+                // [W96] classify HOW it failed. A channel failure (no
+                // status/code — the transport died before the wire) never
+                // reaches the wipe; only a server verdict may.
+                rotClass = classifyAuthFailure(rotErr);
+              }
+            }
+            // [W96] the channel-verdict gate: no server verdict + no
+            // successful retry ⇒ death was never proven ⇒ KEEP.
+            if (!retried && rotClass && rotClass.kind !== 'rejected' && rotClass.kind !== 'dead') {
+              log('boot: rotation failed WITHOUT a server verdict — credential KEPT');
+              setSessionError(
+                'Could not reach z.ai to refresh your sign-in. Your session is kept — it will retry automatically, or restart the app once you are back online.',
+              );
+              sessionKeepalive.poke('boot-recover-kept');
+              return;
+            }
+            if (!retried && !rotClass) {
+              // Rotation returned no token and never threw: the refresh
+              // channel answered without a verdict — same gate, keep it.
+              log('boot: rotation produced no verdict — credential KEPT (no server evidence)');
+              setSessionError(
+                'Could not refresh your sign-in. Your session is kept — it will retry automatically, or restart the app once you are back online.',
+              );
+              sessionKeepalive.poke('boot-recover-kept');
+              return;
+            }
+            if (retried) {
+              // Re-validate ONCE with the fresh credential; a retry that
+              // ALSO rejects is the server's own definitive death sentence.
+              try {
+                const retrySession = await api.getSession();
+                if (stale()) return;
+                const retryGuest = retrySession && retrySession.token &&
+                  retrySession.role === 'guest' && storedMethod !== 'guest';
+                if (retrySession && retrySession.token && !retryGuest) {
+                  log('boot() DONE — recovered via rotate-then-retry (role=' + retrySession.role + ')');
+                  setUser(retrySession);
+                  setToken(retrySession.token);
+                  sessionKeepalive.poke('boot-validated');
+                  const method = retrySession.role === 'guest' ? 'guest' : 'email';
+                  setAuthMethodState(method);
+                  await captureAccount(retrySession, method);
+                  rotateRegisteredAccounts().catch(() => {});
+                  return;
+                }
+                log('boot: re-validation returned no token');
+              } catch (retryErr) {
+                if (stale()) return;
+                const retryCls = classifyAuthFailure(retryErr);
+                log('boot: re-validation failed after rotation (class=' + retryCls.kind + ')');
+                if (retryCls.kind !== 'rejected' && retryCls.kind !== 'dead') {
+                  // Transient/conflict on the retry: KEEP the credential
+                  // (the web leaves it for the next boot; a wipe is data
+                  // loss on a network blip mid-recovery).
+                  setSessionError(retryErr instanceof Error ? retryErr.message : String(retryErr));
+                  sessionKeepalive.poke('boot-recover-kept');
+                  return;
+                }
+              }
+            }
+            log('getSession() REJECTED (server verdict — wiping):', err instanceof Error ? err.message : String(err));
             const failedUserId = extractUserIdFromToken(storedToken);
             if (failedUserId) {
               await markAccountStale(failedUserId).catch(() => {});
