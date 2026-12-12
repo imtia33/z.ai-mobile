@@ -7,6 +7,7 @@ import { api, getServerTimeMs } from './api';
 import { uuidv4 } from './uuid';
 import { buildCompletionsQuery } from './fingerprint';
 import { getCookieHeader } from './cookie-jar';
+import { CHAT_ORIGIN as SITE_ORIGIN, SITE_USER_AGENT } from './site-persona';
 import { getDeviceId } from './device-id';
 import { getFeVersion } from './captcha-engine';
 import {
@@ -612,11 +613,17 @@ export async function streamChatCompletion(
   const xhr = new XMLHttpRequest();
   xhr.open('POST', url, true);
   xhr.responseType = 'text';
-  // setRequestHeader order mirrors the web bundle: auth first, then the
-  // version gate, then the signature.
+  // [W97] the site persona — Origin/Referer/Chrome UA. RN's XHR permits
+  // all three (browser-forbidden headers are settable here); every real
+  // chat.z.ai completion carries them, and the RN-native UA was the loudest
+  // tell on this surface. setRequestHeader order mirrors the web bundle:
+  // auth first, then the version gate, then the signature.
   xhr.setRequestHeader('Authorization', `Bearer ${token}`);
   xhr.setRequestHeader('Content-Type', 'application/json');
   xhr.setRequestHeader('Accept-Language', 'en-US');
+  xhr.setRequestHeader('Origin', SITE_ORIGIN);
+  xhr.setRequestHeader('Referer', `${SITE_ORIGIN}/`);
+  xhr.setRequestHeader('User-Agent', SITE_USER_AGENT);
   // Parity header observed on working web clients (risk-engine region hint).
   xhr.setRequestHeader('x-region', 'overseas');
   // FE-VERSION parity: prefer the value scraped from the live page (see
@@ -747,6 +754,10 @@ export async function streamChatContinue(
   xhr.setRequestHeader('Content-Type', 'application/json');
   xhr.setRequestHeader('Accept', 'text/event-stream');
   xhr.setRequestHeader('Accept-Language', 'en-US');
+  // [W97] the site persona (the completions XHR matches — see streamChatCompletion).
+  xhr.setRequestHeader('Origin', SITE_ORIGIN);
+  xhr.setRequestHeader('Referer', `${SITE_ORIGIN}/`);
+  xhr.setRequestHeader('User-Agent', SITE_USER_AGENT);
   // Session parity (harmless): carry the app's captured z.ai cookies like the
   // completions XHR does — Bearer is sufficient per R2 §7, cookies add parity.
   const cookieHeader = getCookieHeader();
@@ -948,6 +959,10 @@ export async function streamChatContinueV2(
   xhr.setRequestHeader('Content-Type', 'application/json');
   xhr.setRequestHeader('Accept', 'text/event-stream');
   xhr.setRequestHeader('Accept-Language', 'en-US');
+  // [W97] the site persona (all three chat transports match).
+  xhr.setRequestHeader('Origin', SITE_ORIGIN);
+  xhr.setRequestHeader('Referer', `${SITE_ORIGIN}/`);
+  xhr.setRequestHeader('User-Agent', SITE_USER_AGENT);
   xhr.setRequestHeader('X-FE-Version', getFeVersion() ?? ZAI_FE_VERSION);
 
   const onAbort = () => { try { xhr.abort(); } catch { /* settle via handlers */ } };

@@ -176,6 +176,7 @@ console.log("C. v2 rejoin backfill — mocked XHR (executed)");
     if (name === "./uuid") return { uuidv4: () => "id-1" };
     if (name === "./fingerprint") return { buildCompletionsQuery: () => "q=1" };
     if (name === "./cookie-jar") return { getCookieHeader: () => "" };
+    if (name === "./site-persona") return { CHAT_ORIGIN: "https://chat.z.ai", SITE_USER_AGENT: "UA", sitePersonaHeaders: () => ({}), withSitePersona: (h) => h };
     if (name === "./device-id") return { getDeviceId: async () => "dev" };
     if (name === "./captcha-engine") return { getFeVersion: () => "prod-fe-1.2.87" };
     if (name === "./chat-resume") return R;

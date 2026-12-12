@@ -49,10 +49,15 @@ const sessionTs = readRel("lib/session.tsx");
 console.log("A. lib/api.ts — api.refreshSession");
 check(
   "A1 POSTs /api/v1/auths/refresh with the web's exact headers",
+  // [W97] the Origin/Referer now arrive via withSitePersona (the shared
+  // persona — same values, composed); the CONTRACT is the refresh carries
+  // the CSRF header + the site origin + the site referer, however
+  // expressed. withSitePersona pins the values in lib/site-persona.ts.
   /\/api\/v1\/auths\/refresh/.test(apiTs) &&
     /'X-WebUI-CSRF':\s*'1'/.test(apiTs) &&
-    /Origin:\s*CHAT_BASE/.test(apiTs) &&
-    /Referer:\s*`\$\{CHAT_BASE\}\/`/.test(apiTs),
+    /withSitePersona\(/.test(apiTs) &&
+    readRel("lib/site-persona.ts").indexOf("CHAT_ORIGIN = 'https://chat.z.ai'") !== -1 &&
+    readRel("lib/site-persona.ts").indexOf("Referer") !== -1,
 );
 check(
   "A2 Bearer rides the stored token (token-aware storage)",

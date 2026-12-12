@@ -13,6 +13,7 @@
 import { SecureStore } from '@/lib/secure-store-weak';
 import { Platform } from 'react-native';
 import { getMatchedPairCookieHeader, noteSetCookie } from './cookie-jar';
+import { withSitePersona } from './site-persona';
 import { isActiveTokenV2 } from './session-mode';
 
 const CHAT_BASE = 'https://chat.z.ai';
@@ -136,10 +137,15 @@ async function request<T>(
   const { method = 'GET', body, auth = false, headers = {}, baseUrl, timeoutMs = 10000 } = options;
   const base = baseUrl || CHAT_BASE;
 
-  const finalHeaders: Record<string, string> = {
+  // [W97] the site persona — Origin/Referer/Chrome UA/Accept-Language/
+  // x-region on EVERY chat.z.ai request (caller headers win per key; the
+  // refresh channel's CSRF set composes on top). The refresh has carried
+  // this since W80; the general request surface now matches — the request
+  // shape the website itself produces, not an RN-native one.
+  const finalHeaders: Record<string, string> = withSitePersona({
     'Content-Type': 'application/json',
     ...headers,
-  };
+  });
 
   if (auth) {
     const token = await getToken();
@@ -317,12 +323,13 @@ async function refreshSession(tokenArg?: string | null): Promise<SessionRefreshR
   // undefined (the W77 callers) keeps the ACTIVE-key read. An explicit null
   // sends no Bearer at all — the server's 401/409 is non-fatal by contract.
   const token = tokenArg !== undefined ? tokenArg : await getToken();
-  const headers: Record<string, string> = {
+  // [W97] the full site persona (Origin/Referer kept — the CSRF gate's
+  // contract; UA/Accept-Language/x-region added: the refresh is the
+  // session-critical call and went out with the RN-native UA before).
+  const headers: Record<string, string> = withSitePersona({
     'Content-Type': 'application/json',
     'X-WebUI-CSRF': '1',
-    Origin: CHAT_BASE,
-    Referer: `${CHAT_BASE}/`,
-  };
+  });
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
     // W80: MATCHED PAIR — the same credential as the session COOKIE the

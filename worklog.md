@@ -170,3 +170,18 @@ Stage Summary:
 Stage Summary:
 - Commit: 1.6.1 (PATCH — a wipe-prevention bug fix + the W93 recovery port). The cold boot now: attempts one rotation before any wipe, keeps the credential through channel failures, retries on the ladder, and lands the session once the network returns. The wipe only fires on server evidence — matching Windows v1.34.1 exactly.
 - Follow-ups: none open — the parity audit between the two repos' session chains is now line-for-line (W77-W96).
+
+## Wave 97 mobile (2026-12-12) — the site persona on EVERY z.ai request surface (v1.6.2)
+
+- USER DIRECTION: "we should not try to validate as an electron app but pose as chat.z.ai right?" — the Windows twin found the main window egressing app:// + cross-site + Electron CH + no cookies; MOBILE's audit found its own version: the refresh channel has carried Origin/Referer since W80 (the CSRF gate's contract) but the general request() and ALL THREE chat XHR transports went out as a bare Bearer with the RN-native transport identity (okhttp/CFNetwork — no real chat.z.ai client ever produced that shape) and no origin context on validation resolves, session calls, or streaming completions.
+- RN ADVANTAGE: fetch/XHR permit Origin, Referer, User-Agent, Cookie directly (browser forbidden-header rules do not apply — the W80 refresh has set Origin/Referer since its first ship). So the mobile fix is the header set itself, uniformly applied — no session rewrite layer (RN has none).
+- FIX (lib/site-persona.ts, NEW): the shared persona — CHAT_ORIGIN, the Windows-parity Chrome 130 UA (electron/auth.cjs ZAI_USER_AGENT byte-for-byte: ONE identity across both clients), Accept-Language, x-region. withSitePersona() merges UNDER caller headers (per-key caller wins: the refresh's X-WebUI-CSRF composes on top; per-endpoint overrides stay possible).
+  · request(): every chat.z.ai call (auth'd AND unauth'd — the web sends Origin+Referer+Accept-Language on ALL same-origin requests) carries the persona.
+  · refreshSession: keeps X-WebUI-CSRF, GAINS the UA/Accept-Language/x-region (the session-critical call went out with the RN-native UA before).
+  · ALL THREE chat XHR transports (completions, v1 continue, v2 resume continue): Origin/Referer/UA added after open(), the web bundle's header order kept.
+- QA: NEW scripts/qa-w97-mobile-site-persona.cjs 15/15 — A: the persona module EXECUTED (the full set; caller-wins per-key; additive). B: request() EXECUTED through the transpiled module with a fetch capture — an unauth'd call goes out with the full persona to chat.z.ai. C: all three XHR transports pinned (3× Origin, 3× Referer, 3× UA, after-open order, x-region kept). D: wiring + regression (caller-wins spread, CSRF kept, byte-parity with the Windows UA, no okhttp/CFNetwork VALUES — comments stripped before the scan, W82 matched-pair intact). FULL BATTERY: W71 21, W73 13, W77 17 (A1 pin widened — the refresh now composes Origin/Referer via the persona, same values), W78 24, W79 21, W80 25, W81 31, W82 31, W83 21, W86 55, W95 59 (its api.ts transpile needed the persona shim), W96 29 — ALL GREEN. tsc --noEmit EXIT 0; eslint 0 errors.
+- HONEST LIMITS: same as Windows — the risk-engine effect is inferred from request-shape parity; at minimum every mobile surface now AGREES with the site's own client shape and with the Windows app (one UA identity, one origin story).
+
+Stage Summary:
+- Commit: 1.6.2 (PATCH — persona hardening, no session-lifecycle change). Every z.ai-bound byte from mobile now poses as chat.z.ai's own client: the refresh as before plus UA/x-region, request() and the chat streams with the full persona.
+- Follow-ups: none open. The W96 (no wipe without a server verdict) + W97 (pose as the site) pair closes the "server might reject" family from both ends.
