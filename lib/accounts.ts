@@ -120,20 +120,37 @@ function tokenKeyFor(userId: string): string {
 }
 
 // ─── Raw storage (same shape as lib/api.ts getToken/setToken) ───────────
-// Best-effort, never throw (R3 §11) — a keychain/keystore failure (device
-// locked, storage error) or a quota failure degrades to a warn instead of
-// aborting a multi-step mutation halfway (e.g. after the index write but
-// before the token-key delete).
+// [W98] TRI-STATE reads: a THROWN storage read is no longer flattened to
+// 'absent' — that flattening is exactly how the overnight registry wipe
+// started on Windows (a transiently-throwing cold-boot read looked like
+// "no accounts", and the next save's rewrite + prune sweep destroyed
+// every dormant row and its slot token). Writers can now tell the three
+// answers apart and REFUSE untrusted rewrites. writeRaw keeps the
+// never-throw contract (a failed write warns and moves on — it has
+// destroyed nothing). Native note: SecureStore rejections (device locked,
+// keystore error) are 'untrusted' exactly like localStorage exceptions.
 
-async function readRaw(key: string): Promise<string | null> {
+/** Read outcomes: 'absent' (a clean empty), 'threw' (storage exception). */
+type RawRead = { ok: true; value: string | null } | { ok: false };
+
+async function readRawTri(key: string): Promise<RawRead> {
   if (Platform.OS === 'web') {
     try {
-      return localStorage.getItem(key);
+      return { ok: true, value: localStorage.getItem(key) };
     } catch {
-      return null;
+      return { ok: false };
     }
   }
-  return SecureStore.getItemAsync(key).catch(() => null);
+  try {
+    return { ok: true, value: await SecureStore.getItemAsync(key) };
+  } catch {
+    return { ok: false };
+  }
+}
+
+async function readRaw(key: string): Promise<string | null> {
+  const r = await readRawTri(key);
+  return r.ok ? r.value : null; // legacy callers keep the flattened shape
 }
 
 async function writeRaw(key: string, value: string | null): Promise<void> {
@@ -173,7 +190,19 @@ function serialized<T>(op: () => Promise<T>): Promise<T> {
   return run;
 }
 
-// ─── Orphan GC ───────────────────────────────────────────────────────────
+// ─── [W98] Trusted index reads + rebuild-from-slots ───────────────────────
+// The Windows wipe's two enablers existed here too: untrusted reads
+// flattened to [] and a global sweep deleting slot keys not in the index.
+// The index read is now tri-state and self-healing, and the sweep is GONE
+// (an orphaned slot key is recovery data; only removeAccount deletes a key
+// it was explicitly told to remove).
+
+/** Read outcomes for the registry index. */
+export type IndexRead =
+  | { kind: 'ok'; accounts: AccountProfile[] }
+  | { kind: 'absent' }   // clean empty — a genuinely fresh device
+  | { kind: 'corrupt' }  // unparseable blob — quarantined, rebuildable
+  | { kind: 'untrusted' }; // storage THREW — refuse destructive rewrites
 
 /** Every stored 'account_token_*' key. Native: SecureStore.getAllKeys()
  * (SDK 52+ public API — localStorage does not exist on native). Web: the
@@ -193,29 +222,94 @@ async function listTokenKeys(): Promise<string[]> {
   }
   try {
     // expo-secure-store's typed surface has no key enumeration in this SDK —
-    // feature-detect the (Android-only) getAllKeys and degrade to a no-op GC
+    // feature-detect the (Android-only) getAllKeys and degrade to a no-op
     // when absent (orphan tokens are then simply left behind, never harmful).
     const enumerate = (SecureStore as unknown as { getAllKeys?: () => Promise<string[]> }).getAllKeys;
     if (!enumerate) return [];
     return (await enumerate.call(SecureStore)).filter((k: string) => k.startsWith(TOKEN_KEY_PREFIX));
   } catch {
-    return []; // enumeration unavailable — GC is best-effort
+    return []; // enumeration unavailable — rebuild is best-effort
   }
 }
 
-/** Delete every 'account_token_*' key whose userId is not in `validIds`.
- * Best-effort (storage failures ignored); runs inside the mutation mutex
- * only, so it can never race a concurrent save's write. */
-async function pruneOrphanTokens(validIds: Set<string>): Promise<void> {
+/** Read a slot token for the rebuild (best-effort, tri-state-agnostic). */
+async function slotTokenOf(userId: string): Promise<string> {
+  const r = await readRawTri(tokenKeyFor(userId));
+  return r.ok && r.value ? r.value : '';
+}
+
+/** Best-effort identity/profile from a JWT payload (never throws). */
+function profileFromSlotToken(userId: string, token: string): AccountProfile {
+  const nowIso = new Date().toISOString();
+  let email = '';
+  let name = 'Account';
   try {
-    const keys = await listTokenKeys();
-    for (const key of keys) {
-      if (!validIds.has(key.slice(TOKEN_KEY_PREFIX.length))) {
-        await writeRaw(key, null);
-      }
+    const parts = token.split('.');
+    if (parts.length === 3) {
+      const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/'))) as {
+        email?: string; name?: string;
+      };
+      if (typeof payload.email === 'string' && payload.email) email = payload.email;
+      if (typeof payload.name === 'string' && payload.name) name = payload.name;
     }
+  } catch { /* unreadable payload — the placeholder profile still recovers the row */ }
+  return {
+    userId,
+    email,
+    name,
+    avatar: '',
+    authMethod: 'email',
+    addedAt: nowIso,
+    lastUsedAt: nowIso,
+    staleAt: nowIso, // recovered rows need a validation before they are fresh
+  };
+}
+
+/** Rebuild rows from surviving slot keys (the recovery shape itself). */
+async function rebuildFromSlots(): Promise<AccountProfile[]> {
+  const keys = await listTokenKeys();
+  const out: AccountProfile[] = [];
+  for (const key of keys) {
+    const id = key.slice(TOKEN_KEY_PREFIX.length);
+    out.push(profileFromSlotToken(id, await slotTokenOf(id)));
+  }
+  return out;
+}
+
+/**
+ * The trusted read: distinguish absent/corrupt/untrusted, quarantine a
+ * corrupt blob, and REBUILD the registry from surviving slot keys when
+ * the index is unreadable — never return a destructive [] when slots
+ * prove accounts exist. Rebuilt rows land stale-marked (a validation or a
+ * successful rotation re-arms them).
+ */
+async function readIndexTrusted(): Promise<IndexRead> {
+  const r = await readRawTri(INDEX_KEY);
+  if (!r.ok) {
+    const rebuilt = await rebuildFromSlots();
+    if (rebuilt.length > 0) return { kind: 'ok', accounts: rebuilt };
+    return { kind: 'untrusted' };
+  }
+  if (!r.value) {
+    const rebuilt = await rebuildFromSlots();
+    if (rebuilt.length > 0) return { kind: 'ok', accounts: rebuilt };
+    return { kind: 'absent' };
+  }
+  try {
+    const parsed: unknown = JSON.parse(r.value);
+    return { kind: 'ok', accounts: sanitizeIndex(parsed) };
   } catch {
-    // Enumeration/delete failed — nothing else to prune.
+    // Corrupt blob: quarantine ONCE (the pre-W98 quarantine contract),
+    // then rebuild from slots — the sweep-free recovery path.
+    try {
+      if (Platform.OS === 'web' && !localStorage.getItem(INDEX_CORRUPT_KEY)) {
+        localStorage.setItem(INDEX_CORRUPT_KEY, r.value);
+      }
+    } catch { /* best-effort */ }
+    console.warn('[accounts] corrupt index quarantined at', INDEX_CORRUPT_KEY);
+    const rebuilt = await rebuildFromSlots();
+    if (rebuilt.length > 0) return { kind: 'ok', accounts: rebuilt };
+    return { kind: 'corrupt' };
   }
 }
 
@@ -252,29 +346,11 @@ function sanitizeIndex(raw: unknown): AccountProfile[] {
 
 /** Every registered account (guests never appear), unsorted. */
 export async function listAccounts(): Promise<AccountProfile[]> {
-  try {
-    const raw = await readRaw(INDEX_KEY);
-    if (!raw) return [];
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      return sanitizeIndex(parsed);
-    } catch {
-      // Corrupt blob: quarantine ONCE so the next save's recover-to-empty
-      // doesn't silently destroy every registered profile forever.
-      // Best-effort (writeRaw never throws; on native the Android ~2048-byte
-      // value cap may reject an oversized blob — acceptable by contract).
-      try {
-        const quarantined = await readRaw(INDEX_CORRUPT_KEY);
-        if (!quarantined) {
-          await writeRaw(INDEX_CORRUPT_KEY, raw);
-          console.warn('[accounts] corrupt index quarantined at', INDEX_CORRUPT_KEY);
-        }
-      } catch { /* best-effort */ }
-      return [];
-    }
-  } catch {
-    return [];
-  }
+  // [W98] the trusted read underneath: a thrown/corrupt index with
+  // surviving slots REBUILDS instead of flattening to [] (the wipe's
+  // step 1); the flat [] now only ever means a genuinely fresh device.
+  const r = await readIndexTrusted();
+  return r.kind === 'ok' ? r.accounts : [];
 }
 
 export async function getAccount(userId: string): Promise<AccountProfile | null> {
@@ -297,7 +373,17 @@ export async function saveAccount(
   if (!profile.userId || !token) return;
 
   await serialized(async () => {
-    const all = await listAccounts();
+    // [W98] TRUSTED READ ONLY: a thrown storage read is 'untrusted' —
+    // writing now would persist a one-row registry over the real one (the
+    // overnight wipe's exact mechanism, the Windows twin). Refuse; the
+    // next save (moments later, same boot) retries against recovered
+    // storage. Native: a locked keychain read lands here too.
+    const read = await readIndexTrusted();
+    if (read.kind === 'untrusted') {
+      console.warn('[accounts] saveAccount: index read untrusted — write REFUSED (no wipe)');
+      return;
+    }
+    const all = read.kind === 'ok' ? read.accounts : [];
     const idx = all.findIndex((a) => a.userId === profile.userId);
     const nowIso = new Date().toISOString();
 
@@ -337,8 +423,10 @@ export async function saveAccount(
 
     await writeRaw(INDEX_KEY, JSON.stringify(all));
     await writeRaw(tokenKeyFor(profile.userId), token);
-    // The map just changed shape — drop token keys with no index entry.
-    await pruneOrphanTokens(new Set(all.map((a) => a.userId)));
+    // [W98] THE GLOBAL PRUNE SWEEP IS DEAD: deleting every slot key not in
+    // the just-written index was the wipe's step 4 (over an untrusted read
+    // it deleted EVERY dormant credential). An orphaned slot key is now
+    // recovery data — the exact shape readIndexTrusted's rebuild consumes.
   });
 }
 
@@ -380,14 +468,20 @@ export async function removeAccount(userId: string): Promise<void> {
     // local delete (read → revoke → delete are one atomic step).
     const token = await getAccountToken(userId);
     revokeServerSession(token);
-    const all = await listAccounts();
-    const next = all.filter((a) => a.userId !== userId);
+    // [W98] trusted read: refuse the index rewrite when storage is
+    // untrusted (deleting a row we cannot actually see would be another
+    // blind wipe; the token-key delete below is skipped in lockstep).
+    const read = await readIndexTrusted();
+    if (read.kind === 'untrusted') {
+      console.warn('[accounts] removeAccount: index read untrusted — write REFUSED (no wipe)');
+      return;
+    }
+    if (read.kind !== 'ok') return; // nothing indexed — only its own key dies below
+    const next = read.accounts.filter((a) => a.userId !== userId);
     await writeRaw(INDEX_KEY, next.length ? JSON.stringify(next) : null);
     await writeRaw(tokenKeyFor(userId), null);
-    // The map just changed shape — drop token keys with no index entry
-    // (covers this removal's key even if its write above failed, plus any
-    // older orphans).
-    await pruneOrphanTokens(new Set(next.map((a) => a.userId)));
+    // [W98] no global sweep: ONLY this account's key is deleted — the one
+    // the caller explicitly removed. Surviving slot keys are recovery data.
   });
 }
 
@@ -399,7 +493,10 @@ export async function getAccountToken(userId: string): Promise<string | null> {
 /** Bump lastUsedAt (switch/login time) — no-op when absent. Serialized. */
 export async function touchLastUsed(userId: string): Promise<void> {
   await serialized(async () => {
-    const all = await listAccounts();
+    // [W98] trusted read — refuse the rewrite on an untrusted storage read.
+    const read = await readIndexTrusted();
+    if (read.kind !== 'ok') return;
+    const all = read.accounts;
     const idx = all.findIndex((a) => a.userId === userId);
     if (idx < 0) return;
     if (all[idx].staleAt) {
@@ -415,7 +512,10 @@ export async function touchLastUsed(userId: string): Promise<void> {
 /** Flag an account as needing re-login (keep the entry + profile). Serialized. */
 export async function markAccountStale(userId: string): Promise<void> {
   await serialized(async () => {
-    const all = await listAccounts();
+    // [W98] trusted read — a stale-mark must never become a blind rewrite.
+    const read = await readIndexTrusted();
+    if (read.kind !== 'ok') return;
+    const all = read.accounts;
     const idx = all.findIndex((a) => a.userId === userId);
     if (idx < 0) return;
     if (all[idx].staleAt) return; // already marked
@@ -451,7 +551,10 @@ export async function saveAccountToken(userId: string, token: string): Promise<v
  */
 export async function clearAccountStale(userId: string): Promise<void> {
   await serialized(async () => {
-    const all = await listAccounts();
+    // [W98] trusted read — refuse the rewrite on an untrusted storage read.
+    const read = await readIndexTrusted();
+    if (read.kind !== 'ok') return;
+    const all = read.accounts;
     const idx = all.findIndex((a) => a.userId === userId);
     if (idx < 0) return;
     if (!all[idx].staleAt) return; // fresh — no-op

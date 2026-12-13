@@ -185,3 +185,17 @@ Stage Summary:
 Stage Summary:
 - Commit: 1.6.2 (PATCH — persona hardening, no session-lifecycle change). Every z.ai-bound byte from mobile now poses as chat.z.ai's own client: the refresh as before plus UA/x-region, request() and the chat streams with the full persona.
 - Follow-ups: none open. The W96 (no wipe without a server verdict) + W97 (pose as the site) pair closes the "server might reject" family from both ends.
+
+## Wave 98 mobile (2026-12-13) — the dormant-account registry wipe, RN port (v1.6.3)
+
+- USER REPORT (same as Windows): "session persisted overnight, but only the currently focused account — the other accounts did not persist." The Windows W98 root-cause analysis applies verbatim, with an RN twist: readRaw() flattened BOTH a localStorage exception (web) AND a SecureStore/keychain rejection (native — device locked, keystore error) to 'absent'; a cold-boot saveAccount then rewrote the index to one row and the pruneOrphanTokens sweep deleted every other slot token. Native cold-boot is the highest-risk window of all: the keychain legitimately refuses reads before first unlock.
+- FIX (the Windows W98 twin, SecureStore-aware):
+  · TRI-STATE TRUSTED READS: readRawTri()/readIndexTrusted() distinguish 'absent'/'corrupt'/'untrusted' (threw — including keychain refusals). Every index mutation (saveAccount, removeAccount, markAccountStale, clearAccountStale, touchLastUsed) REFUSES to rewrite on an untrusted read.
+  · REBUILD-FROM-SLOTS: a corrupt/absent index with surviving slot keys is reconstructed (identity from the JWT payload, rows stale-marked; a validation or rotation re-arms them). The corrupt blob is still quarantined (web branch; native quarantine was already best-effort due to the ~2048-byte value cap).
+  · THE GLOBAL PRUNE SWEEP IS DEAD: pruneOrphanTokens is deleted. An orphaned slot key is recovery data; only removeAccount deletes a key it was explicitly told to remove.
+- QA: NEW scripts/qa-w98-mobile-registry-wipe.cjs 23/23 — the transpiled accounts.ts EXECUTED on the web-platform branch against a throw-on-demand fake localStorage: the overnight repro (storage throws → saveAccount/removeAccount refuse, both dormant tokens survive), rebuild-from-slots (corrupt/absent index recovered + stale-marked + quarantined), the sweep is dead (orphan survives every mutation; removeAccount deletes only its told key), happy-path regression (round-trip, stale flags, idempotent skip, CAS skip, guest rejection, concurrent-save mutex), wiring (no sweep, all mutations trusted-read, rotateRegisteredAccounts never deletes, the W96 boot gate untouched). FULL BATTERY: W71 21, W73 13, W77 17, W78 24, W79 21, W80 25, W81 31, W82 31, W83 21, W86 55, W95 59, W96 29, W97 15 — ALL GREEN. tsc --noEmit EXIT 0; eslint 0.
+- HONEST LIMITS: same as Windows — the transient-throw is inferred from the W96 just-woken-race precedent; the fix is defensive for ANY read failure, corrupt blob, or torn write. The native (SecureStore) branch shares the same code path but was exercised via the web branch in this sandbox (no Android runtime here); its readRawTri mapping is the one-line SecureStore rejection catch.
+
+Stage Summary:
+- Commit: 1.6.3 (PATCH — registry durability). Dormant accounts now survive cold boots by construction on both platforms: no mutation may rewrite the index on untrusted evidence, and the registry can rebuild itself from its own slot keys.
+- Follow-ups: none open. W96 (active credential, both platforms) + W98 (registry, both platforms) close the cold-boot data-loss family from both ends.
