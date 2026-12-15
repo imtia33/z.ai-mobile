@@ -199,3 +199,13 @@ Stage Summary:
 Stage Summary:
 - Commit: 1.6.3 (PATCH — registry durability). Dormant accounts now survive cold boots by construction on both platforms: no mutation may rewrite the index on untrusted evidence, and the registry can rebuild itself from its own slot keys.
 - Follow-ups: none open. W96 (active credential, both platforms) + W98 (registry, both platforms) close the cold-boot data-loss family from both ends.
+
+## Wave 99 mobile (2026-12-15) — the silent-wipe notice, mobile twin (v1.6.4)
+
+- The Windows W99 gap existed here too: the boot wipe branch cleared the credential on a definitive server verdict (SESSION_REVOKED & co) but never set sessionError — the app landed on the auth stack silently. Now the wipe always carries user copy: "Your sign-in expired on the server — please sign in again."
+- The two W99 workspace features (Export chat as JSON, client-side zip) are Windows-workbench affordances — mobile has no workbench/file-tree surface (no terminal pane by design), so they have no mobile twin. Auth parity only in this wave.
+- QA: FULL BATTERY all green (W71 21, W73 13, W77 17, W78 24, W79 21, W80 25, W81 31, W82 31, W83 21, W86 55, W95 59, W96 29, W97 15, W98 23). tsc --noEmit EXIT 0.
+
+Stage Summary:
+- Commit: 1.6.4 (PATCH — UX completeness on the definitive wipe).
+- Follow-ups: none open.

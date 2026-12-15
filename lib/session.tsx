@@ -670,6 +670,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             // jar still answered getCookieHeader with the dead token cookie).
             clearJar();
             invalidateCaptchaTokenCache();
+            // [W99] THE SILENT WIPE (mobile twin of the Windows fix): a
+            // definitive server rejection wiped the credential but left
+            // sessionError null — the app landed on the auth stack with zero
+            // indication why. The wipe now always carries user copy so the
+            // gate's screens can surface it.
+            setSessionError('Your sign-in expired on the server — please sign in again.');
             return;
           }
           if (cls.kind === 'blocked') {
