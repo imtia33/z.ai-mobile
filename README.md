@@ -7,8 +7,7 @@ a live workspace panel, chat history, and settings. Signed in with a
 single z.ai account at a time; all traffic goes straight to the z.ai APIs
 from the client (no server of our own).
 
-> Repository: <https://github.com/imtia33/z.ai-mobile>
-> Sibling desktop port: <https://github.com/imtia33/Z.ai.Windows>
+
 
 ## ⚠️ Disclaimer — read this first
 
@@ -30,7 +29,10 @@ warranty of any kind, under the [MIT License](LICENSE).
 
 ```bash
 npm install          # install dependencies (patch-package runs on postinstall)
-npx expo start       # start Metro; then press a (Android) / i (iOS) / w (web)
+```
+The app requires a dev build or production build as the app requires native support.
+```bash
+npx eas build --platform android --profile production
 ```
 
 - **Android**: `npm run android` (or scan the QR from `expo start` with the
