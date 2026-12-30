@@ -1,11 +1,7 @@
 # Z.ai Mobile (Zynx)
 
 An unofficial mobile client for [chat.z.ai](https://chat.z.ai) — an
-Expo / React Native app with JWT auth (email + Aliyun captcha, guest
-accounts), SSE chat streaming with rich assistant blocks, agent mode with
-a live workspace panel, chat history, and settings. Signed in with a
-single z.ai account at a time; all traffic goes straight to the z.ai APIs
-from the client (no server of our own).
+Expo / React Native app.
 
 
 
