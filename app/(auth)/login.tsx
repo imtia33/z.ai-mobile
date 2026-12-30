@@ -208,7 +208,7 @@ export default function LoginScreen() {
       {/* Auth bottom sheet — loads the real z.ai/auth page (keep-as-is component) */}
       <AuthBottomSheet ref={authRef} onClose={handleAuthClose} />
 
-      {/* Help bottom sheet — explains z.ai login, verification, auto-close, social OAuth & multi-account */}
+      {/* Help bottom sheet — explains z.ai login, verification, auto-close, social OAuth */}
       <LoginHelpSheet ref={helpSheetRef} onSignInPress={handleSignIn} />
     </ScreenContainer>
   );

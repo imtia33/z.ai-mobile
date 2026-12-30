@@ -27,7 +27,7 @@ export async function loadCaptchaSessionToken(): Promise<string | null> {
   return cachedToken;
 }
 
-/** Round 39-2 (multi-account): drop the cached JWT so the next
+/** Drop the cached JWT so the next
  * loadCaptchaSessionToken() re-reads storage. Called on account switch —
  * the captcha WebViews must inject the NEW active account's token as the
  * `token` cookie, not the previous account's cached one. */

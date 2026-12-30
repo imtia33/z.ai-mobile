@@ -9,10 +9,10 @@
  *   - native → SecureStore (the app's credential store — the marker travels
  *     with the credential, so both live in the same security domain).
  *
- * Multi-account: the ACTIVE key (`web_session_mode`) mirrors the web exactly
- * on web; on native the same key rides SecureStore. Every accounts-registry
- * slot carries its own mode (+ the server's expires_in observed at its last
- * mint) so a dormant slot's refresh classifies with the same authority.
+ * The ACTIVE key (`web_session_mode`) mirrors the web exactly on web; on
+ * native the same key rides SecureStore. The per-user slot carries its own
+ * mode (+ the server's expires_in observed at its last mint) so a stored
+ * credential's refresh classifies with the same authority.
  *
  * Migration (upgrade from v1.4.8/W83): credentials that predate the mode
  * store read as `unknown` — boot/refresh upgrade the marker on the first
@@ -91,7 +91,7 @@ export async function clearActiveMode(): Promise<void> {
   await storageRemove(ACTIVE_KEY);
 }
 
-// ─── Per-slot mode bookkeeping (multi-account extension) ──────────────────
+// ─── Per-slot mode bookkeeping ───────────────────────────────────────────
 //
 // Stored as a small JSON blob under `account_mode_<userId>`:
 //   { mode, observedAt, expiresIn } — the expiresIn is the web's

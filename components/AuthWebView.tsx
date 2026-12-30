@@ -1,23 +1,7 @@
 /**
  * AuthWebView — loads the REAL z.ai auth page in a WebView bottom sheet.
  *
- * MULTI-ACCOUNT MODES (user directive: Google sign-in needs a prep step):
- *   mode='default'     → https://chat.z.ai/auth as-is (login screens, stale
- *                        re-auth of the SAME account). No storage clearing.
- *   mode='add'         → ADD-ACCOUNT: the WebView may still hold the PREVIOUS
- *                        account's web session (cookies + localStorage), which
- *                        would make /auth silently re-capture the active account
- *                        instead of signing in a new one. Cleared on present.
- *   mode='google-prep' → GOOGLE ADD-ACCOUNT: our DIY browser keeps its own
- *                        Google cookie jar — when Google only sees ONE session,
- *                        its OAuth auto-picks that account (no chooser). The
- *                        sheet therefore starts at accounts.google.com/
- *                        AddSession?continue=chat.z.ai/auth so the user signs
- *                        the OTHER Google account into the jar FIRST, then the
- *                        flow lands on /auth and the chooser picks between all
- *                        sessions.
- *
- * ANTI AUTO-PICK (both modes): every main-frame navigation to Google's OAuth
+ * ANTI AUTO-PICK: every main-frame navigation to Google's OAuth
  * authorization endpoints (accounts.google.com/o/oauth2/*) is rewritten to
  * carry prompt=select_account — Google's documented OIDC prompt value that
  * forces the "Choose an account" page (with "Use another account") instead of
@@ -46,14 +30,6 @@ const AUTH_URL = 'https://chat.z.ai/auth';
 /** Google's add-session flow: sign in ANOTHER Google account WITHOUT dropping
  * the sessions already in the jar, then continue back into the z.ai auth page
  * (whose OAuth hops get the chooser forced by forceSelectAccount below). */
-const GOOGLE_ADD_SESSION_URL =
-  'https://accounts.google.com/AddSession?continue=' + encodeURIComponent(AUTH_URL);
-
-export type AuthSheetMode = 'default' | 'add' | 'google-prep';
-
-function initialUrlFor(mode: AuthSheetMode): string {
-  return mode === 'google-prep' ? GOOGLE_ADD_SESSION_URL : AUTH_URL;
-}
 
 /**
  * Rewrite a Google OAuth authorization URL to force the account chooser.
@@ -107,17 +83,6 @@ function isAuthNavigationAllowed(url: string): boolean {
   return AUTH_NAV_ALLOW_RE.test(url);
 }
 
-/** document-start stale-token removal for add-account modes — origin-scoped
- * to chat.z.ai so Google pages are untouched. Without this, a /auth load with
- * the PREVIOUS account's localStorage token bounces straight back to that
- * account and the sheet "captures" it instead of the new one. The NEW token
- * written during the OAuth callback lands AFTER document start, and the
- * native #token= URL interceptor catches it regardless. */
-const CLEAR_STALE_TOKEN_JS = `
-  try { if (location.hostname === 'chat.z.ai') localStorage.removeItem('token'); } catch (e) {}
-  true;
-`;
-
 // RN-side redaction (review 4-a A2): OAuth-callback URLs carry #token=<JWT>;
 // logging them raw put the credential into OS/Metro logs.
 function redactUrl(url: string): string {
@@ -147,8 +112,7 @@ interface AuthSessionResponse {
  * "guest-…@guest.com"). Interception Methods 1–3 can capture that write and
  * the exchange would resolve a role:'guest' SessionUser — a "successful"
  * guest sign-in nobody asked for. Every capture path guards with this.
- * (12-G9 port from the desktop app; emitAccountCaptured already dropped
- * guests — the gap was the ACTIVE-token write path below.)
+ * (12-G9 port from the desktop app.)
  */
 function isGuestAuthSession(session: AuthSessionResponse): boolean {
   if (session.role === 'guest') return true;
@@ -200,54 +164,25 @@ function base64UrlDecode(data: string): string {
 
 export interface AuthBottomSheetRef extends BottomSheetMethods {}
 
-/** 39-2 (multi-account): profile of a freshly-exchanged z.ai account. */
-export interface CapturedAccountProfile {
-  userId: string;
-  email: string;
-  name: string;
-  avatar: string;
-}
-
 export const AuthBottomSheet = forwardRef<
   AuthBottomSheetRef,
   {
     onClose: (success: boolean) => void;
-    /** Presentation mode (see the MULTI-ACCOUNT MODES doc above):
-     * 'default' = plain sign-in; 'add' = clean add-account (stale z.ai
-     * web-session token scrubbed at document start); 'google-prep' = starts
-     * at Google's AddSession page so the OTHER Google account enters the
-     * jar before the z.ai OAuth hop (whose chooser we force). */
-    mode?: AuthSheetMode;
-    /** 39-2: OPTIONAL multi-account hook — fired after a successful
-     * long-lived-token exchange with the account profile + token. When
-     * absent (login.tsx / signup.tsx), behavior is byte-identical to the
-     * pre-39-2 flow. NOT fired on the short-lived-hash-token fallback. */
-    onAccountCaptured?: (
-      profile: CapturedAccountProfile,
-      token: string,
-    ) => void;
   }
->(({ onClose, onAccountCaptured, mode = 'default' }, ref) => {
+>(({ onClose }, ref) => {
   const sheetRef = useRef<BottomSheetMethods>(null);
   const scheme = resolveScheme(useColorScheme());
   const c = theme(scheme);
   const hasClosed = useRef(false);
-  // Mode-driven source: google-prep starts at Google's AddSession page, the
-  // others at /auth. Reset on every present() so a sheet re-open never
-  // resumes the previous presentation's token URL.
-  const [src, setSrc] = useState(() => initialUrlFor(mode));
+  // Source URL — always the real /auth page. Reset on every present() so a
+  // sheet re-open never resumes the previous presentation's token URL.
+  const [src, setSrc] = useState(AUTH_URL);
 
   useImperativeHandle(ref, () => ({
     present: () => {
-      debugLog('present() called (mode=' + mode + ')');
+      debugLog('present() called');
       hasClosed.current = false;
-      // NOTE: no cookie/storage statics — react-native-webview 13.x removed
-      // them, and the real breakage vector is client-side anyway: the z.ai
-      // web app gates /auth on its localStorage token, which
-      // CLEAR_STALE_TOKEN_JS (injected before content loads in add modes)
-      // scrubs. Google cookies are intentionally KEPT — the chooser must
-      // list every Google session already in the jar.
-      setSrc(initialUrlFor(mode));
+      setSrc(AUTH_URL);
       sheetRef.current?.present();
     },
     close: () => { debugLog('close() called'); sheetRef.current?.close(); },
@@ -257,7 +192,7 @@ export const AuthBottomSheet = forwardRef<
     snapToIndex: (i: number) => sheetRef.current?.snapToIndex(i),
     snapToPosition: (p: string | number) => sheetRef.current?.snapToPosition(p),
     forceClose: () => sheetRef.current?.forceClose(),
-  }), [mode]);
+  }));
 
   // JS injected into the WebView — intercepts the token + sends debug logs
   const INJECTED_JS = `
@@ -359,27 +294,6 @@ export const AuthBottomSheet = forwardRef<
     })();
   `;
 
-  /** 39-2: shared capture call — only invoked by parents that passed the
-   * prop; guards guests and sessions without a usable id. */
-  const emitAccountCaptured = useCallback(
-    (session: { id?: unknown; email?: unknown; name?: unknown; profile_image_url?: unknown; role?: unknown }, token: string) => {
-      if (!onAccountCaptured) return;
-      if (typeof session.id !== 'string' || !session.id) return;
-      if (session.role === 'guest') return; // guests never enter the index
-      try {
-        onAccountCaptured({
-          userId: session.id,
-          email: typeof session.email === 'string' ? session.email : '',
-          name: typeof session.name === 'string' ? session.name : '',
-          avatar: typeof session.profile_image_url === 'string' ? session.profile_image_url : '',
-        }, token);
-      } catch (captureErr) {
-        debugLog('onAccountCaptured error: ' + (captureErr instanceof Error ? captureErr.message : String(captureErr)));
-      }
-    },
-    [onAccountCaptured],
-  );
-
   const handleMessage = useCallback(
     async (event: { nativeEvent: { data: string } }) => {
       try {
@@ -425,9 +339,6 @@ export const AuthBottomSheet = forwardRef<
               await SecureStore.setItemAsync('auth_method', 'email');
               debugLog('Long-lived token stored in SecureStore');
 
-              // 39-2: optional multi-account capture (no-op when prop absent)
-              emitAccountCaptured(session, session.token);
-
               // Close the sheet (only once)
               if (!hasClosed.current) {
                 hasClosed.current = true;
@@ -463,7 +374,7 @@ export const AuthBottomSheet = forwardRef<
         debugLog('handleMessage ERROR: ' + (err instanceof Error ? err.message : String(err)));
       }
     },
-    [onClose, emitAccountCaptured],
+    [onClose],
   );
 
   // Log all navigation events + intercept token from URL natively
@@ -517,9 +428,6 @@ export const AuthBottomSheet = forwardRef<
               await SecureStore.setItemAsync('auth_method', 'email');
               debugLog('Long-lived token stored in SecureStore');
 
-              // 39-2: optional multi-account capture (no-op when prop absent)
-              emitAccountCaptured(session, session.token);
-
               if (!hasClosed.current) {
                 hasClosed.current = true;
                 debugLog('Closing bottom sheet...');
@@ -545,7 +453,7 @@ export const AuthBottomSheet = forwardRef<
 
       return true;
     },
-    [onClose, emitAccountCaptured],
+    [onClose],
   );
 
   return (
@@ -565,19 +473,13 @@ export const AuthBottomSheet = forwardRef<
       backgroundStyle={{ backgroundColor: c.overlay }}
     >
       <BottomSheetView style={{ flex: 1 }}>
-        {/* Header — copy follows the sheet mode (add-account prep guidance) */}
+        {/* Header */}
         <View style={{ paddingHorizontal: 20, paddingTop: 4, paddingBottom: 8 }}>
           <Text style={{ color: c.foreground, fontSize: 16, fontWeight: '700' }}>
-            {mode === 'google-prep'
-              ? 'Add your Google account first'
-              : mode === 'add'
-                ? 'Add a z.ai account'
-                : 'Sign in to Zynx'}
+            Sign in to Zynx
           </Text>
           <Text style={{ color: c.muted, fontSize: 12, marginTop: 2 }}>
-            {mode === 'google-prep'
-              ? 'Sign in with the OTHER Google account, then pick it on the chooser — swipe down to cancel'
-              : 'Swipe down to cancel'}
+            Swipe down to cancel
           </Text>
         </View>
 
@@ -588,9 +490,6 @@ export const AuthBottomSheet = forwardRef<
             onMessage={handleMessage}
             onShouldStartLoadWithRequest={handleNavigation}
             injectedJavaScript={INJECTED_JS}
-            injectedJavaScriptBeforeContentLoaded={
-              mode !== 'default' ? CLEAR_STALE_TOKEN_JS : undefined
-            }
             style={{ flex: 1, backgroundColor: c.background }}
             javaScriptEnabled
             domStorageEnabled

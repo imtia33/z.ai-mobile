@@ -4,8 +4,7 @@
  * (components/settings/SettingsScreen.tsx) inside the standard safe-area
  * container; the back button pops back to the chat (router.back()).
  *
- * `?tab=` deep-link (e.g. /(chat)/settings?tab=accounts from the drawer's
- * user menu "Add account" entry) pre-selects the pane; the screen validates
+ * `?tab=` deep-link pre-selects the pane; the screen validates
  * the id and falls back to 'profile'.
  */
 import { SettingsScreen, type TabId } from '@/components/settings/SettingsScreen';

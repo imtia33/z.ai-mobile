@@ -189,9 +189,6 @@ interface ChatHistoryDrawerProps {
    * closes the drawer first, then pushes the route (round 11: settings is
    * a REAL screen, not a sheet; the user bar lives in this footer). */
   onOpenSettings?: () => void;
-  /** Deep-link to Settings › Accounts — the user menu's "Add account" and
-   *  stale-account rows route here (Google-prep dialog + re-auth live there). */
-  onOpenAccounts?: () => void;
   /** [round 45] Fires when a chat is renamed from a row — called AFTER the
    *  server accepted the new title, with (chatId, nextTitle). The host
    *  updates the open chat's header if the renamed chat is the active one
@@ -222,7 +219,7 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
   // mode/onModeChange/modeLocked are intentionally NOT destructured — they
   // are deprecated no-ops kept in the interface for host compile compat
   // (round-12 parity; see the props contract in the file header).
-  ({ onOpenChat, onNewChat, activeChatId, onOpenSettings, onOpenAccounts, onChatRenamed }, ref) => {
+  ({ onOpenChat, onNewChat, activeChatId, onOpenSettings, onChatRenamed }, ref) => {
     const colorScheme = useColorScheme();
     const scheme = resolveScheme(colorScheme);
     const c = theme(scheme);
@@ -915,7 +912,6 @@ export const ChatHistoryDrawer = forwardRef<ChatHistoryDrawerRef, ChatHistoryDra
                   ROOT, below this drawer's RN Modal on Android). */}
               <DrawerUserBar
                 onOpenSettings={onOpenSettings ?? (() => {})}
-                onOpenAccounts={onOpenAccounts}
                 onCloseDrawer={() => requestClose()}
               />
             </View>

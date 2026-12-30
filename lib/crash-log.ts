@@ -22,8 +22,8 @@
  *   · expo-file-system NEW API (File/Directory/Paths — SDK 54+; the legacy
  *     writeAsStringAsync API no longer exists in SDK 57).
  *   · No secrets: crash reports carry error text + stacks + app/os version
- *     only. License material (keys, leases, device secrets) is NEVER written
- *     here.
+ *     only. Credential material (keys, tokens, device secrets) is NEVER
+ *     written here.
  */
 
 import { Directory, File, Paths } from 'expo-file-system';

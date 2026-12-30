@@ -26,24 +26,16 @@
  *     replaced by a second panel state — same "confirm before sign out"
  *     contract), then session signOut() + router.replace('/').
  *
- * ACCOUNTS SECTION (user directive, multi-account round): the popup lists
- * every registered z.ai account (lib/accounts.ts) between the identity block
- * and the menu items — tapping a row calls switchAccount() (token swap, no
- * re-login) and closes the drawer; the ACTIVE row carries a check chip and a
- * "Add account" row deep-links to Settings › Accounts where the Google-prep
- * add-account dialog lives. Stale (expired-token) rows offer re-login.
- *
  * Visuals reuse the header chip language: avatar tile + name + chevron,
  * depth-2 popup card, danger-red sign out. Every string sits in <Text>
  * (RULES.md §6); touch targets ≥44pt.
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Linking, Pressable, ScrollView, Text, View } from 'react-native';
+import { Image, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Switch } from 'heroui-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
-import { listAccounts, getAccountToken, type AccountProfile } from '@/lib/accounts';
 import { resolveAvatarSource } from '@/lib/avatar';
 import { showErrorToast, showToast } from '@/lib/toast';
 import { useSession } from '@/lib/session';
@@ -74,11 +66,7 @@ import {
 interface Props {
   /** Opens the settings sheet — the screen closes the drawer first. */
   onOpenSettings: () => void;
-  /** Deep-link to Settings › Accounts (add-account + re-auth live there).
-   * Falls back to onOpenSettings when absent. */
-  onOpenAccounts?: () => void;
-  /** Closes the drawer (after a successful switch — the drawer list behind
-   * belongs to the PREVIOUS account until its next present()). */
+  /** Closes the drawer. */
   onCloseDrawer?: () => void;
 }
 
@@ -142,9 +130,9 @@ function MenuItem({
   );
 }
 
-export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }: Props) {
+export function DrawerUserBar({ onOpenSettings, onCloseDrawer }: Props) {
   const router = useRouter();
-  const { user, token, signOut, switchAccount } = useSession();
+  const { user, token, signOut } = useSession();
   // The theme context IS the effective scheme (Appearance override applied
   // at the root) — the popup repaints with the switch flip automatically.
   const { isDark, setPref } = useAppTheme();
@@ -152,13 +140,6 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  // Registered accounts (multi-account) — loaded when the popup opens and
-  // re-loaded when the active user changes (a switch swaps the check chip).
-  const [accounts, setAccounts] = useState<AccountProfile[]>([]);
-  // Per-account stored JWTs — a relative-path account avatar can only be
-  // fetched with THAT account's token (files are per-user server-side).
-  const [accountTokens, setAccountTokens] = useState<Record<string, string | null>>({});
-  const [switchingId, setSwitchingId] = useState<string | null>(null);
   // [W73] Usage-remaining snapshot (the web sidebar's user-menu widget —
   // Windows W69/W73 parity): loaded when the popup opens; all failures
   // degrade to null rows (the section simply hides, the web's pattern).
@@ -203,27 +184,6 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
     };
   }, [menuOpen, user]);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    let cancelled = false;
-    listAccounts()
-      .then(async (list) => {
-        if (cancelled) return;
-        setAccounts(list);
-        const tokens: Record<string, string | null> = {};
-        await Promise.all(
-          list.map(async (a) => {
-            tokens[a.userId] = await getAccountToken(a.userId).catch(() => null);
-          }),
-        );
-        if (!cancelled) setAccountTokens(tokens);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [menuOpen, user?.id]);
-
   // Token-anchored role colors (was isDark hex/rgba ternaries) — see the
   // note at useAppTheme: the theme context IS the effective scheme.
   const c = theme(isDark ? 'dark' : 'light');
@@ -261,58 +221,6 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
   const handleSignOutPress = useCallback(() => {
     setConfirming(true); // inline confirm — second tap never signs out directly
   }, []);
-
-  // Seamless switch (user directive): tap a row → token swap, no re-login.
-  // The drawer closes on success — its list still belongs to the previous
-  // account until the next present(). Stale rows route to re-auth instead.
-  const handleSwitchAccount = useCallback(
-    async (account: AccountProfile) => {
-      if (switchingId) return;
-      if (user && account.userId === user.id) {
-        closeMenu();
-        return;
-      }
-      if (account.staleAt) {
-        closeMenu();
-        if (onOpenAccounts) {
-          Alert.alert(
-            'Re-login required',
-            `${account.name || 'This account'} needs to sign in again.`,
-            [{ text: 'Cancel' }, { text: 'Open Settings', onPress: onOpenAccounts }],
-          );
-        } else {
-          Alert.alert('Re-login required', `${account.name || 'This account'} needs to sign in again.`);
-        }
-        return;
-      }
-      setSwitchingId(account.userId);
-      try {
-        const session = await switchAccount(account.userId);
-        if (session) {
-          closeMenu();
-          onCloseDrawer?.();
-          showToast({ variant: 'success', label: `Switched to ${session.name || account.name}` });
-        } else {
-          showToast({
-            variant: 'warning',
-            label: `Could not switch to ${account.name}`,
-            description: 'Re-login required for this account.',
-          });
-        }
-      } catch (err) {
-        showErrorToast(err, `Could not switch to ${account.name}`);
-      } finally {
-        setSwitchingId(null);
-      }
-    },
-    [switchingId, user, switchAccount, closeMenu, onCloseDrawer, onOpenAccounts],
-  );
-
-  const handleAddAccountPress = useCallback(() => {
-    closeMenu();
-    if (onOpenAccounts) onOpenAccounts();
-    else onOpenSettings();
-  }, [closeMenu, onOpenAccounts, onOpenSettings]);
 
   const handleConfirmSignOut = useCallback(async () => {
     if (signingOut) return;
@@ -358,38 +266,6 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
         <Icon name="account-circle-outline" size={size * 0.68} color={accentColor} />
       </View>
     );
-
-  /** Mini avatar for account rows — the same authenticated rule as the
-   *  identity avatar, but with THAT account's stored JWT (files are
-   *  per-user server-side, so the active token cannot fetch them). */
-  const renderAccountAvatar = (account: AccountProfile, size: number) => {
-    const accountAvatarSource = resolveAvatarSource(
-      account.avatar,
-      accountTokens[account.userId] ?? null,
-    );
-    return accountAvatarSource ? (
-      <Image
-        source={accountAvatarSource}
-        alt={`${account.name || 'Account'} avatar`}
-        style={{ width: size, height: size, borderRadius: size / 2 }}
-      />
-    ) : (
-      <View
-        style={{
-          width: size,
-          height: size,
-          borderRadius: size / 2,
-          backgroundColor: c.surfaceSecondary,
-          alignItems: 'center',
-          justifyContent: 'center',
-        }}
-      >
-        <Text style={{ fontSize: size * 0.42, fontWeight: '700', color: mutedColor }}>
-          {(account.name || 'A').charAt(0).toUpperCase()}
-        </Text>
-      </View>
-    );
-  };
 
   /** HeroUI Menu.Item anatomy — rendered via the module-scope MenuItem
    *  (see top of file); the palette is threaded so it stays scheme-aware. */
@@ -585,97 +461,6 @@ export function DrawerUserBar({ onOpenSettings, onOpenAccounts, onCloseDrawer }:
                       )}
                     </View>
                   ) : null}
-                  {accounts.length > 0 ? (
-                    <Text
-                      style={{
-                        fontSize: 11,
-                        fontWeight: '700',
-                        color: mutedColor,
-                        letterSpacing: 0.6,
-                        paddingLeft: 14,
-                        paddingTop: 10,
-                        paddingBottom: 2,
-                      }}
-                    >
-                      ACCOUNTS
-                    </Text>
-                  ) : null}
-                  {accounts.map((account) => {
-                    const isActive = !!user && account.userId === user.id;
-                    return (
-                      <Pressable
-                        key={account.userId}
-                        onPress={() => void handleSwitchAccount(account)}
-                        disabled={switchingId === account.userId}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Switch to ${account.name || 'account'}`}
-                        style={({ pressed }) => ({
-                          flexDirection: 'row',
-                          alignItems: 'center',
-                          gap: 12,
-                          minHeight: 48,
-                          paddingHorizontal: 14,
-                          paddingVertical: 8,
-                          opacity:
-                            switchingId === account.userId ? 0.5 : pressed ? 0.55 : 1,
-                        })}
-                      >
-                        {renderAccountAvatar(account, 30)}
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text
-                            numberOfLines={1}
-                            style={{
-                              fontSize: 14,
-                              fontWeight: '500',
-                              color: account.staleAt ? mutedColor : textColor,
-                            }}
-                          >
-                            {account.name || 'Account'}
-                          </Text>
-                          <Text numberOfLines={1} style={{ fontSize: 11, color: mutedColor, marginTop: 1 }}>
-                            {account.staleAt ? 'Re-login required' : account.email || account.userId}
-                          </Text>
-                        </View>
-                        {switchingId === account.userId ? (
-                          <ActivityIndicator size="small" color={accentColor} />
-                        ) : isActive ? (
-                          <Icon name="check-circle" size={18} color={accentColor} />
-                        ) : null}
-                      </Pressable>
-                    );
-                  })}
-                  {/* Add account — deep-links to Settings › Accounts where
-                      the Google-prep add-account dialog lives. */}
-                  <Pressable
-                    onPress={handleAddAccountPress}
-                    accessibilityRole="button"
-                    accessibilityLabel="Add account"
-                    style={({ pressed }) => ({
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      gap: 12,
-                      minHeight: 48,
-                      paddingHorizontal: 14,
-                      paddingVertical: 8,
-                      opacity: pressed ? 0.55 : 1,
-                    })}
-                  >
-                    <View
-                      style={{
-                        width: 30,
-                        height: 30,
-                        borderRadius: 15,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        backgroundColor: c.surfaceSecondary,
-                      }}
-                    >
-                      <Icon name="account-plus-outline" size={16} color={accentColor} />
-                    </View>
-                    <Text style={{ fontSize: 14, fontWeight: '500', color: accentColor }}>
-                      Add account
-                    </Text>
-                  </Pressable>
                 </ScrollView>
               </View>
               <View style={{ height: 1, backgroundColor: separatorColor }} />

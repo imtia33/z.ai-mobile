@@ -31,14 +31,6 @@
  *   About     → app version, charter statement, R1–R12 research refs.
  */
 import { useAppTheme, type ThemePref } from '@/lib/theme';
-// FX-5 — device licensing (Settings → License pane: status, server URL,
-// manage/rebind entry). Read-only surface over lib/license.ts.
-import {
-  getLicenseSummary,
-  isLicenseEnforced,
-  recheck as recheckLicense,
-  type LicenseSummary,
-} from '@/lib/license';
 import {
     BottomSheetModal,
     BottomSheetView,
@@ -71,11 +63,9 @@ import {
 } from 'react-native';
 import Icon from 'react-native-vector-icons/MaterialCommunityIcons';
 
-import { AuthBottomSheet, type AuthBottomSheetRef, type AuthSheetMode, type CapturedAccountProfile } from '@/components/AuthWebView';
 import { WorkspaceDashboardBody } from '@/components/workbench/WorkspaceDashboard';
 import { alpha, resolveScheme, theme, type ColorPalette } from '@/constants/tokens';
 import { useFontPrefs, resolveFontFamily, type FontOption } from '@/lib/font-prefs';
-import { listAccounts, getAccountToken, removeAccount, saveAccount, type AccountProfile } from '@/lib/accounts';
 import { resolveAvatarSource } from '@/lib/avatar';
 import type { AuthMethod, SessionUser } from '@/lib/api';
 import { api } from '@/lib/api';
@@ -110,7 +100,7 @@ type Palette = ReturnType<typeof makePalette>;
 
 // ─── Tabs config (mirrors core/constants.tsx TAB_LABELS/DESCRIPTIONS/ICONS) ─
 
-export type TabId = 'profile' | 'accounts' | 'appearance' | 'models' | 'workspace' | 'license' | 'data' | 'about';
+export type TabId = 'profile' | 'appearance' | 'models' | 'workspace' | 'data' | 'about';
 
 interface TabDef {
   id: TabId;
@@ -121,11 +111,9 @@ interface TabDef {
 
 const TABS: TabDef[] = [
   { id: 'profile', label: 'Profile', description: 'Session identity and sign-out', icon: 'account-circle-outline' },
-  { id: 'accounts', label: 'Accounts', description: 'Switch without re-login', icon: 'account-multiple-outline' },
   { id: 'appearance', label: 'Appearance', description: 'Theme preference', icon: 'theme-light-dark' },
   { id: 'models', label: 'Models', description: 'Platform catalog + capability chips', icon: 'cube-outline' },
   { id: 'workspace', label: 'Workspace', description: 'Agent workspaces and quota', icon: 'server' },
-  { id: 'license', label: 'License', description: 'Device activation', icon: 'lock-outline' },
   { id: 'data', label: 'Data', description: 'Chat export', icon: 'database-outline' },
   { id: 'about', label: 'About', description: 'Version and platform', icon: 'information-outline' },
 ];
@@ -603,169 +591,6 @@ function WorkspacePane({ t }: { t: Palette }) {
   );
 }
 
-// ─── License pane (FX-5 — desktop license-window parity) ──
-
-/** Status label for the summary card (desktop status-pill vocabulary). */
-function licenseStatusLabel(s: LicenseSummary | null): { label: string; degradedNote?: string } {
-  if (!s) return { label: '—' };
-  if (s.mode === 'ACTIVATED') {
-    return {
-      label: s.degraded ? 'Activated (reconnect soon)' : 'Activated',
-      // [WAVE66-UI] server notes can carry lease-window internals — the
-      // friendly reconnect hint is all the user needs.
-      degradedNote: s.degraded ? 'Reconnect to the internet to keep your license active.' : undefined,
-    };
-  }
-  // [WAVE66-UI] raw reason codes (REVOKED / OFFLINE_EXPIRED / …) and the
-  // server's window copy are not shown to users — one friendly line.
-  if (s.mode === 'BRICKED') return { label: 'This device is locked. Contact support.' };
-  if (s.mode === 'NEEDS_ACTIVATION') return { label: 'Not activated', degradedNote: s.message };
-  return { label: 'Unknown' };
-}
-
-function formatLeaseEpoch(epochS: number): string {
-  try {
-    const d = new Date(epochS * 1000);
-    const p = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
-  } catch {
-    return String(epochS);
-  }
-}
-
-function LicensePane({ t }: { t: Palette }) {
-  const router = useRouter();
-  const [summary, setSummary] = useState<LicenseSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [checking, setChecking] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      setSummary(await getLicenseSummary());
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    // queueMicrotask: same react-hooks/set-state-in-effect deferral as the
-    // Models pane — load() sets `loading` synchronously before its await.
-    queueMicrotask(() => void load());
-  }, [load]);
-
-  const handleCheckAgain = async () => {
-    setChecking(true);
-    setNotice(null);
-    try {
-      const gate = await recheckLicense();
-      setNotice(
-        gate.mode === 'ACTIVATED'
-          ? 'License verified with the server.'
-          : gate.mode === 'BRICKED'
-            ? 'This device is locked. Contact support.'
-            : (gate.message ?? 'This installation cannot be used right now.'),
-      );
-    } catch {
-      setNotice('Could not reach the license server.');
-    } finally {
-      setChecking(false);
-      void load();
-    }
-  };
-
-  const status = licenseStatusLabel(summary);
-  const enforced = isLicenseEnforced();
-
-  return (
-    <>
-      <SectionCard title="Device license" icon="lock-outline" t={t}>
-        {loading ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8 }}>
-            <ActivityIndicator size="small" color={t.primary} />
-            <Text style={{ fontSize: 14, color: t.muted, marginLeft: 10 }}>Reading activation state…</Text>
-          </View>
-        ) : (
-          <>
-            <SettingsRow
-              label="Status"
-              description={status.degradedNote ?? 'Keeps your license active'}
-              control={
-                <Text
-                  style={{
-                    fontSize: 13,
-                    fontWeight: '600',
-                    color: summary?.mode === 'ACTIVATED' ? t.success : t.danger,
-                    maxWidth: 170,
-                  }}
-                  numberOfLines={1}
-                >
-                  {status.label}
-                </Text>
-              }
-              t={t}
-            />
-            <SettingsRow
-              label="License key"
-              description="Last 4 of the activated key"
-              control={<ValueText value={summary?.licenseKeyTail ? `•••• ${summary.licenseKeyTail}` : '—'} t={t} />}
-              t={t}
-            />
-            <SettingsRow
-              label="Valid until"
-              description="Renews automatically while you use the app"
-              control={<ValueText value={summary?.exp ? formatLeaseEpoch(summary.exp) : '—'} t={t} />}
-              t={t}
-            />
-            <SettingsRow
-              label="Seat"
-              description="One license = one Windows PC + one phone"
-              control={<ValueText value="PC + phone" t={t} />}
-              last
-              t={t}
-            />
-          </>
-        )}
-        {!enforced ? (
-          <Text style={{ fontSize: 12, color: t.muted, lineHeight: 17, marginTop: 4 }}>
-            Licensing is not enforced in this build.
-          </Text>
-        ) : null}
-      </SectionCard>
-
-      <SectionCard title="Manage" icon="open-in-new" t={t}>
-        <SettingsRow
-          label="Check again"
-          description="Check your license status now"
-          onPress={() => void handleCheckAgain()}
-          control={checking ? <ActivityIndicator size="small" color={t.primary} /> : <Icon name="refresh" size={20} color={t.primary} />}
-          t={t}
-        />
-        <SettingsRow
-          label="Manage / re-activate"
-          description="Re-enter the key, paste a rebind code, or view the activation screen"
-          last
-          onPress={() => router.push('/license')}
-          control={<Icon name="chevron-right" size={20} color={t.muted} />}
-          t={t}
-        />
-        {notice ? (
-          <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19, marginTop: 10 }}>{notice}</Text>
-        ) : null}
-      </SectionCard>
-
-      <SectionCard title="How licensing works" icon="information-outline" t={t}>
-        <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
-          Keep the app connected to the internet so your license stays active. Reinstalling the app on
-          this same phone re-activates automatically; moving to a new phone needs a rebind code from
-          the administrator.
-        </Text>
-      </SectionCard>
-    </>
-  );
-}
-
 // ─── Data pane (R3 §5.1 export shape) ────────────────────────────────────────
 
 function DataPane({ t }: { t: Palette }) {
@@ -856,383 +681,18 @@ function AboutPane({ t }: { t: Palette }) {
   );
 }
 
-// ─── Accounts pane (39-2 multi-account switcher) ─────────────────────────────
-// Row anatomy mirrors SettingsRow (minHeight/padding/border + press dim);
-// the sheet is the SAME AuthBottomSheet the auth screens mount (R1 flow).
-
-function AccountRow({
-  account,
-  isActive,
-  switching,
-  removeArmed,
-  onSwitchPress,
-  onRemovePress,
-  last,
-  token,
-  t,
-}: {
-  account: AccountProfile;
-  isActive: boolean;
-  switching: boolean;
-  removeArmed: boolean;
-  onSwitchPress: () => void;
-  onRemovePress: () => void;
-  last: boolean;
-  /** That account's stored JWT — relative-path avatars are per-user
-   *  server-side and can only load with their own token. */
-  token?: string | null;
-  t: Palette;
-}) {
-  return (
-    <Pressable
-      onPress={onSwitchPress}
-      disabled={switching}
-      style={({ pressed }) => ({
-        flexDirection: 'row',
-        alignItems: 'center',
-        minHeight: 56,
-        paddingVertical: 10,
-        borderBottomWidth: last ? 0 : 1,
-        borderBottomColor: t.border,
-        opacity: pressed && !switching ? 0.55 : 1,
-      })}
-    >
-      <Avatar uri={account.avatar || undefined} name={account.name} size={38} token={token} t={t} />
-      <View style={{ flex: 1, marginLeft: 12 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-          <Text
-            numberOfLines={1}
-            style={{
-              fontSize: 15,
-              fontWeight: '600',
-              color: account.staleAt ? t.muted : t.text,
-              flexShrink: 1,
-            }}
-          >
-            {account.name || 'Account'}
-          </Text>
-          {isActive ? (
-            <View
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                marginLeft: 6,
-                paddingHorizontal: 6,
-                height: 18,
-                borderRadius: 6,
-                backgroundColor: t.primarySoft,
-              }}
-            >
-              <Icon name="check" size={11} color={t.primary} />
-              <Text style={{ fontSize: 10, fontWeight: '700', color: t.primary, marginLeft: 2 }}>Active</Text>
-            </View>
-          ) : null}
-        </View>
-        <Text numberOfLines={1} style={{ fontSize: 13, color: t.muted, marginTop: 2 }}>
-          {account.email || account.userId}
-        </Text>
-        {account.staleAt ? (
-          <Text numberOfLines={1} style={{ fontSize: 12, color: t.danger, marginTop: 2 }}>
-            Re-login required — tap to sign in again
-          </Text>
-        ) : isActive ? (
-          <Text numberOfLines={1} style={{ fontSize: 12, color: t.muted, marginTop: 2 }}>
-            Sign out from Profile first to remove
-          </Text>
-        ) : null}
-      </View>
-      {switching ? (
-        <ActivityIndicator size="small" color={t.primary} style={{ marginLeft: 8 }} />
-      ) : isActive ? (
-        <Icon name="check-circle" size={22} color={t.primary} style={{ marginLeft: 8 }} />
-      ) : null}
-      {!isActive ? (
-        <Pressable
-          onPress={onRemovePress}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          style={({ pressed }) => ({
-            minWidth: 36,
-            height: 36,
-            alignItems: 'center',
-            justifyContent: 'center',
-            marginLeft: 4,
-            opacity: pressed ? 0.55 : 1,
-          })}
-        >
-          {removeArmed ? (
-            <Text style={{ fontSize: 11, fontWeight: '700', color: t.danger }}>Remove?</Text>
-          ) : (
-            <Icon name="trash-can-outline" size={18} color={t.muted} />
-          )}
-        </Pressable>
-      ) : (
-        <Icon name="lock-outline" size={16} color={t.muted} style={{ marginLeft: 10, opacity: 0.5 }} />
-      )}
-    </Pressable>
-  );
-}
-
-function AccountsPane({
-  t,
-  epoch,
-  activeUser,
-  onSwitch,
-}: {
-  t: Palette;
-  /** sessionEpoch — reload the list after any login/logout/switch. */
-  epoch: number;
-  activeUser: SessionUser | null;
-  onSwitch: (userId: string) => Promise<SessionUser | null>;
-}) {
-  const [accounts, setAccounts] = useState<AccountProfile[]>([]);
-  // Per-account stored JWTs — relative-path avatars load with their own
-  // account's token (files are per-user server-side).
-  const [accountTokens, setAccountTokens] = useState<Record<string, string | null>>({});
-  const [loading, setLoading] = useState(true);
-  const [switchingId, setSwitchingId] = useState<string | null>(null);
-  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
-  // AuthBottomSheet presentation mode — 'default' for same-account re-auth,
-  // 'add' / 'google-prep' for the Add-account dialog paths (AuthWebView docs).
-  const [authMode, setAuthMode] = useState<AuthSheetMode>('default');
-  const removeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const authRef = useRef<AuthBottomSheetRef>(null);
-
-  const reload = useCallback(async () => {
-    setLoading(true);
-    try {
-      const list = await listAccounts();
-      setAccounts(list);
-      const tokens: Record<string, string | null> = {};
-      await Promise.all(
-        list.map(async (a) => {
-          tokens[a.userId] = await getAccountToken(a.userId).catch(() => null);
-        }),
-      );
-      setAccountTokens(tokens);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    // queueMicrotask: same react-hooks/set-state-in-effect deferral as the
-    // Models pane — reload() sets `loading` synchronously before its await.
-    queueMicrotask(() => void reload());
-  }, [reload, epoch]);
-
-  useEffect(() => {
-    return () => {
-      if (removeTimer.current) clearTimeout(removeTimer.current);
-    };
-  }, []);
-
-  const isGuestActive = !!activeUser && activeUser.role === 'guest';
-
-  const sorted = useMemo(
-    () => [...accounts].sort((a, b) => (a.lastUsedAt < b.lastUsedAt ? 1 : -1)),
-    [accounts],
-  );
-
-  const handleSwitch = async (account: AccountProfile) => {
-    if (switchingId) return;
-    if (activeUser && account.userId === activeUser.id) return;
-    setSwitchingId(account.userId);
-    try {
-      const session = await onSwitch(account.userId);
-      if (session) {
-        showToast({ variant: 'success', label: `Switched to ${session.name || account.name}` });
-      } else {
-        showToast({
-          variant: 'warning',
-          label: `Could not switch to ${account.name}`,
-          description: 'Re-login required for this account.',
-        });
-      }
-    } catch (err) {
-      showErrorToast(err, `Could not switch to ${account.name}`);
-    } finally {
-      setSwitchingId(null);
-      void reload();
-    }
-  };
-
-  // Two-tap confirm (no window.confirm on RN): first tap arms, second tap
-  // within 4 s removes. The ACTIVE account's slot is never removable —
-  // its token is the one currently powering the app (sign out first).
-  const handleRemove = (account: AccountProfile) => {
-    if (activeUser && account.userId === activeUser.id) return;
-    if (confirmRemoveId === account.userId) {
-      if (removeTimer.current) clearTimeout(removeTimer.current);
-      setConfirmRemoveId(null);
-      void (async () => {
-        try {
-          await removeAccount(account.userId);
-          showToast({ label: `Removed ${account.name || 'account'}` });
-        } catch (err) {
-          showErrorToast(err, 'Could not remove account');
-        } finally {
-          void reload();
-        }
-      })();
-    } else {
-      setConfirmRemoveId(account.userId);
-      if (removeTimer.current) clearTimeout(removeTimer.current);
-      removeTimer.current = setTimeout(() => {
-        setConfirmRemoveId((cur) => (cur === account.userId ? null : cur));
-      }, 4000);
-    }
-  };
-
-  // AuthBottomSheet capture (Add account / stale re-auth): register the
-  // exchanged account, then switch the active session to it.
-  const handleAccountCaptured = async (profile: CapturedAccountProfile, token: string) => {
-    try {
-      await saveAccount(
-        {
-          userId: profile.userId,
-          email: profile.email,
-          name: profile.name,
-          avatar: profile.avatar,
-          authMethod: 'email',
-        },
-        token,
-      );
-      const session = await onSwitch(profile.userId);
-      if (session) {
-        showToast({ variant: 'success', label: `Switched to ${session.name || profile.name}` });
-      } else {
-        showToast({
-          variant: 'warning',
-          label: 'Account added',
-          description: 'Sign-in saved, but the session could not be validated yet.',
-        });
-      }
-    } catch (err) {
-      showErrorToast(err, 'Account saved, but switching failed');
-    } finally {
-      void reload();
-    }
-  };
-
-  return (
-    <>
-      <SectionCard title="Accounts" icon="account-multiple-outline" t={t}>
-        {isGuestActive ? (
-          <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19, marginBottom: 8 }}>
-            You are browsing as a guest. Sign-ins you add below are kept on this device so you can
-            switch accounts without logging in again.
-          </Text>
-        ) : null}
-
-        {loading ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 10 }}>
-            <ActivityIndicator size="small" color={t.primary} />
-            <Text style={{ fontSize: 14, color: t.muted, marginLeft: 10 }}>Loading saved accounts…</Text>
-          </View>
-        ) : sorted.length === 0 ? (
-          <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19, paddingVertical: 4 }}>
-            No saved accounts yet. Use “Add account” below — the sign-in is stored on this device
-            and switching is instant.
-          </Text>
-        ) : (
-          sorted.map((account, i) => (
-            <AccountRow
-              key={account.userId}
-              account={account}
-              isActive={!!activeUser && account.userId === activeUser.id}
-              switching={switchingId === account.userId}
-              removeArmed={confirmRemoveId === account.userId}
-              token={accountTokens[account.userId] ?? null}
-              onSwitchPress={() => {
-                if (switchingId) return;
-                if (activeUser && account.userId === activeUser.id) return;
-                if (account.staleAt) {
-                  // Dead token → re-auth via the z.ai sign-in sheet; the
-                  // capture handler upserts (clearing staleness) + switches.
-                  // SAME-account re-auth: keep the web session (mode default).
-                  setAuthMode('default');
-                  authRef.current?.present();
-                  return;
-                }
-                void handleSwitch(account);
-              }}
-              onRemovePress={() => handleRemove(account)}
-              last={false}
-              t={t}
-            />
-          ))
-        )}
-
-        <SettingsRow
-          label="Add account"
-          description="Asks whether Google sign-in is used — Google needs its account added to the built-in browser first."
-          last
-          onPress={() => {
-            // Add-account decision dialog (user directive): the built-in
-            // browser keeps its own Google cookie jar. When Google only sees
-            // ONE session, its OAuth auto-picks that account — so a Google
-            // sign-in must add the OTHER Google account to the jar first
-            // (google-prep). Email/password can go straight to /auth.
-            Alert.alert(
-              'Add account — signing in with Google?',
-              'The built-in browser keeps its own Google sessions. If it only has one, Google auto-picks it. For Google sign-in, add the other Google account to the browser first — the account chooser then lets you pick.',
-              [
-                { text: 'Cancel', style: 'cancel' },
-                {
-                  text: 'No — email/password',
-                  onPress: () => {
-                    setAuthMode('add');
-                    authRef.current?.present();
-                  },
-                },
-                {
-                  text: 'Yes — with Google',
-                  onPress: () => {
-                    setAuthMode('google-prep');
-                    authRef.current?.present();
-                  },
-                },
-              ],
-            );
-          }}
-          control={<Icon name="plus-circle-outline" size={22} color={t.primary} />}
-          t={t}
-        />
-      </SectionCard>
-
-      <SectionCard title="How switching works" icon="information-outline" t={t}>
-        <Text style={{ fontSize: 13, color: t.muted, lineHeight: 19 }}>
-          Each account’s session token is stored securely on this device. Switching rewrites the
-          active token — no password re-entry, and the other account stays signed in on the server.
-          Removing an account only forgets it here; it does not sign that account out of z.ai.
-        </Text>
-      </SectionCard>
-
-      <AuthBottomSheet
-        ref={authRef}
-        mode={authMode}
-        onClose={() => {
-          void reload();
-        }}
-        onAccountCaptured={(profile, token) => void handleAccountCaptured(profile, token)}
-      />
-    </>
-  );
-}
-
 // ─── Screen (ControlPanel anatomy: header + tabs list + content pane) ────────
 
 interface SettingsScreenProps {
   /** Sheet mode: closes the sheet instead of router.back(). */
   onClose?: () => void;
-  /** Pre-selected pane (e.g. 'accounts' from the user menu's add/switch
-   * entries). Invalid ids fall back to 'profile'. */
+  /** Pre-selected pane. Invalid ids fall back to 'profile'. */
   initialTab?: TabId;
 }
 
 export function SettingsScreen({ onClose, initialTab }: SettingsScreenProps) {
   const router = useRouter();
-  const { user, token, authMethod, signOut, sessionEpoch, switchAccount } = useSession();
+  const { user, token, authMethod, signOut } = useSession();
   // The theme context IS the effective scheme (Appearance override applied at
   // the root) — same source DrawerUserBar reads.
   const { isDark } = useAppTheme();
@@ -1250,16 +710,12 @@ export function SettingsScreen({ onClose, initialTab }: SettingsScreenProps) {
     switch (activeTab) {
       case 'profile':
         return <ProfilePane t={t} user={user} authMethod={authMethod} token={token} onSignOut={signOut} />;
-      case 'accounts':
-        return <AccountsPane t={t} epoch={sessionEpoch} activeUser={user} onSwitch={switchAccount} />;
       case 'appearance':
         return <AppearancePane t={t} />;
       case 'models':
         return <ModelsPane t={t} />;
       case 'workspace':
         return <WorkspacePane t={t} />;
-      case 'license':
-        return <LicensePane t={t} />;
       case 'data':
         return <DataPane t={t} />;
       case 'about':

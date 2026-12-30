@@ -24,14 +24,17 @@ import { FontPrefsProvider, useFontPrefs } from '@/lib/font-prefs';
 import { ToastHost, sanitizeDisplayedErrorText } from '@/lib/toast';
 import { WorkspaceLimitHost } from '@/components/workbench/limit-modal';
 import { theme } from '@/constants/tokens';
-// FX-5 — device licensing (port of desktop electron/license.cjs):
-// the gate sits ABOVE SessionProvider so an unlicensed phone boots NO product
-// services (session restore, chat API, polling all stay cold — desktop
-// main.cjs:1042-1055), and a licensed phone gets the mid-session heartbeat
-// + brick sweep + crash-recovery boundary.
-import { useLicenseGate, isLicenseEnforced, getAppVersion } from '@/lib/license';
-import { LicenseScreen } from '@/app/license';
+import Constants from 'expo-constants';
 import { formatRecentCrashesForCopy, persistCrash } from '@/lib/crash-log';
+
+/** App version for the crash report payload. */
+function getAppVersion(): string {
+  try {
+    return Constants.expoConfig?.version ?? 'dev';
+  } catch {
+    return 'dev';
+  }
+}
 
 SplashScreen.preventAutoHideAsync();
 
@@ -62,14 +65,12 @@ const navLight = {
  * useAppTheme() lives below it (RootShell) — a component cannot consume a
  * context it renders itself.
  *
- * FX-5: LicenseGate wraps SessionProvider — until the gate opens, the whole
- * product tree (session, theme consumers, router stack) stays unmounted.
  */
 export default function RootLayout() {
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
       <SafeAreaProvider>
-        <LicenseGate>
+        <ProductCrashBoundary>
           <SessionProvider>
             <AppThemeProvider>
               {/* [round 45] font prefs — app font + markdown font (two
@@ -80,48 +81,13 @@ export default function RootLayout() {
               </FontPrefsProvider>
             </AppThemeProvider>
           </SessionProvider>
-        </LicenseGate>
+        </ProductCrashBoundary>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
 }
 
-// ─── FX-5: root license gate (desktop main.cjs:1042-1055 THE GATE) ───────────
-
-/**
- * LicenseGate — decides what renders at the app root.
- *
- *   checking        → keep the splash (nothing else may flash);
- *   open            → product tree, wrapped in the crash-recovery boundary
- *                     (dev-bypass when unenforced, exactly like desktop's
- *                     ZAI_LICENSE_ENFORCE=1 dev gate);
- *   locked          → ONLY the license screen (activation or brick). No
- *                     SessionProvider, no router stack, no crash boundary —
- *                     brick mode must keep working even when the product UI
- *                     is what crashed.
- *
- * Mid-session brick (heartbeat/watchdog deny): the gate flips to `locked`,
- * which unmounts the ENTIRE product tree in one render — the RN analog of
- * desktop's licenseBrickHandler (open the license window FIRST, then
- * destroy() every product window, main.cjs:893-900).
- */
-function LicenseGate({ children }: { children: ReactNode }) {
-  const { status, recheck, activate } = useLicenseGate();
-
-  if (status.phase === 'checking') {
-    // Startup ping in flight (or storage read) — splash stays up; a dark
-    // placeholder keeps the window background correct if the splash lags.
-    return <View style={{ flex: 1, backgroundColor: '#060607' }} />;
-  }
-
-  if (status.phase === 'open') {
-    return <LicenseCrashBoundary>{children}</LicenseCrashBoundary>;
-  }
-
-  return <LicenseScreen controller={{ status, recheck, activate }} />;
-}
-
-// ─── FX-5: crash-recovery boundary (desktop commit 761d7de, RN-adapted) ──────
+// ─── crash-recovery boundary ──────────────────────────────────────────────────
 
 interface CrashBoundaryState {
   error: Error | null;
@@ -151,15 +117,12 @@ function crashScreenMessage(error: Error | null): string {
 }
 
 /**
- * Root ErrorBoundary for the licensed product tree. Render errors are
+ * Root ErrorBoundary for the product tree. Render errors are
  * persisted on-device (lib/crash-log.ts — the repo root carries REAL phone
  * crash logs, this failure class is live for the owner), then a recovery
  * screen offers: Reload (remount) and Copy crash details (expo-clipboard).
- *
- * Deliberately OUTSIDE the crash risk it guards, and deliberately NOT around
- * the license screen — brick/activation mode must survive a product crash.
  */
-class LicenseCrashBoundary extends Component<{ children: ReactNode }, CrashBoundaryState> {
+class ProductCrashBoundary extends Component<{ children: ReactNode }, CrashBoundaryState> {
   state: CrashBoundaryState = { error: null, reloadCount: 0, reportSaved: false, copying: false };
 
   static getDerivedStateFromError(error: Error): Partial<CrashBoundaryState> {
@@ -317,14 +280,6 @@ function RootShell() {
     }
   }, [fontsLoaded, fontError]);
 
-  // FX-5: dev-bypass note — when licensing is not enforced the splash is
-  // hidden by this shell; when the gate locks, LicenseScreen hides it itself.
-  useEffect(() => {
-    if (!isLicenseEnforced()) {
-      SplashScreen.hideAsync().catch(() => {});
-    }
-  }, []);
-
   // If fonts still loading and no error, show nothing (splash still visible)
   if (!fontsLoaded || (!fontsReady && !fontError)) {
     return null;
@@ -364,10 +319,6 @@ function RootShell() {
               <Stack.Screen name="index" />
               <Stack.Screen name="(auth)" />
               <Stack.Screen name="(chat)" />
-              {/* FX-5 — /license manage route (Settings → manage/rebind entry).
-                  Reachable only while licensed: the gate keeps the router
-                  stack cold until activation succeeds. */}
-              <Stack.Screen name="license" />
             </Stack>
           </View>
         </ThemeProvider>

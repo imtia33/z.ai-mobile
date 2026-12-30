@@ -1,87 +1,32 @@
 /**
- * Session provider — manages auth state + token persistence.
+ * Session provider — manages auth state + token persistence (single account).
  * Comprehensive debug logging for every step.
  *
- * Round 39-2 (multi-account):
- *   - `switchAccount(userId)` swaps the ACTIVE 'token'/'auth_method' storage
- *     keys to a registered account's saved JWT (no server signout — the other
- *     account's server session stays alive so switching back is free), then
- *     re-validates via GET /api/v1/auths/ and swaps the context state.
- *   - `sessionEpoch` increments on every login/logout/account-switch so
- *     per-account UI state (chat transcript, drafts, …) can reset itself.
- *   - Every successful non-guest session resolution (boot/refresh/signIn*)
- *     registers the account in lib/accounts.ts; failed validations mark it
- *     stale instead of deleting it (profile survives for re-login).
+ *   - `sessionEpoch` increments on every login/logout so per-account UI
+ *     state (chat transcript, drafts, …) can reset itself.
  *
  * 12-G9 logic sweep:
- *   - ERA GUARD: every identity transition (signOut / signInWithToken /
- *     switchAccount) bumps `eraRef`. Async boot/refresh resolutions capture
- *     the era at start and gate ALL state/storage writes on it — a session
- *     resolution that was in flight when the user signed out can no longer
- *     resurrect a half-authed state (previously a late refresh() re-applied
- *     user+token to context AND storage after signOut had cleared them).
- *   - SINGLE-FLIGHT: concurrent boot() calls (StrictMode/re-effect
- *     double-mount, refresh→boot delegation) share one in-flight promise —
- *     one network validation, one epoch bump. refresh() is deduped the same
- *     way; signOut drops the in-flight boot so its re-boot re-reads
- *     post-signout storage.
- *   - TRANSIENT vs DEAD: boot() previously classified EVERY getSession
- *     error as a dead token — an offline/timeout boot logged the user out
- *     and marked the account stale (a phone on a flaky network was force-
- *     logged-out on every cold start). Now only 401/403 (definitive
- *     rejection) clear credentials; transient failures keep the stored
- *     token for the next boot/refresh and surface `sessionError`
- *     (additive context field).
- *   - signInWithToken validated the session BEFORE applying it (a null
- *     getSession response previously crashed on `session.token`) and starts
+ *   - ERA GUARD: every identity transition (signOut / signInWithToken)
+ *     bumps `eraRef`. Async boot/refresh resolutions capture the era at
+ *     start and gate ALL state/storage writes on it — a session resolution
+ *     that was in flight when the user signed out can no longer resurrect
+ *     a half-authed state.
+ *   - SINGLE-FLIGHT: concurrent boot() calls share one in-flight promise —
+ *     one network validation, one epoch bump.
+ *   - TRANSIENT vs DEAD: only 401/403 (definitive rejection) clear
+ *     credentials; transient failures keep the stored token for the next
+ *     boot/refresh and surface `sessionError`.
+ *   - signInWithToken validated the session BEFORE applying it and starts
  *     a clean identity era (clearJar + invalidateCaptchaTokenCache).
- *   - signOut() now clears the cookie jar + captcha cache too — the signed-
- *     out account's `token` cookie/WAF cookies previously kept flowing into
- *     the next session's requests (switchAccount did this; signOut didn't).
- *     Same hygiene extended to boot's 401/403 branch (dead token's jar
- *     entries) and switchAccount's failure path (failed target's jar
- *     entries left behind after the previous credentials were restored).
- *   - switchAccount's failure path restores context state when there is no
- *     previous token to restore (storage/context must agree — no half-auth).
- *   - Context value is memoized (useCallback methods + useMemo value) so
- *     consumers with `refresh`/`signOut` in effect deps stop re-running on
- *     every provider render.
+ *   - signOut() clears the cookie jar + captcha cache too.
+ *   - Context value is memoized (useCallback methods + useMemo value).
  *
  * W77 (token_v2 rotating sessions — the "sessions not persisting" fix):
- *   - z.ai flipped the web-session v2 issuers ON (live /api/config:
- *     token_v2_issue_enabled) — the web sign-in the AuthWebView captures now
- *     issues SHORT-LIVED rotating JWTs (the web client itself refreshes them
- *     ~2 min before expiry). A stored-once JWT therefore expires while the
- *     app is closed and the next boot's validation 401s — the reported
- *     "everything gets deleted when I close the app".
- *   - Fix: boot(), refresh() and switchAccount() FIRST attempt a best-effort
- *     POST /api/v1/auths/refresh (api.refreshSession — RN fetch with the
- *     web's exact CSRF/Origin headers) and store the rotated token BEFORE
- *     validation. ANY refresh failure is non-fatal (409 = legacy/guest token,
- *     401/403 = expired, transport) — the UNCHANGED getSession() validation
- *     below stays the sole life/death authority: a failed refresh can never
- *     log the user out, only validation decides.
- *
- * W78 (token_v2 × multi-account — the "account switching is not working"
- * fix): W77's rotations only ever touched the ACTIVE credential, so a
- * DORMANT registry account's saved JWT expired while another account (or a
- * guest) was signed in — switchAccount loaded an expired token, validation
- * 401'd, the row was marked stale, and the UI blocks stale rows entirely
- * (a dead end with no recovery). Three changes:
- *   - rotateRegisteredAccounts (lib/accounts.ts) fires on every successful
- *     boot/refresh/switch — a throttled sweep that keeps every dormant
- *     slot's rotating credential alive and re-arms rows whose stale flag
- *     was set by a failure the credential actually survived.
- *   - switchAccount rotates the TARGET's own saved token (refreshSession
- *     now takes an explicit credential) and persists the rotated
- *     generation into its slot IMMEDIATELY — the previous flow validated
- *     first and only wrote the slot via captureAccount at the end, so a
- *     mid-switch failure orphaned the just-minted generation (the slot
- *     kept the expired JWT that could no longer refresh).
- *   - switchAccount marks the target stale ONLY on definitive 401/403
- *     rejection; transient failures restore the previous credentials and
- *     leave the row fresh for a retry (W77 flagged rows on ANY error —
- *     one offline moment permanently blocked a healthy account).
+ *   - The web issues SHORT-LIVED rotating JWTs; a stored-once JWT expires
+ *     while the app is closed. Fix: boot() and refresh() FIRST attempt a
+ *     best-effort POST /api/v1/auths/refresh and store the rotated token
+ *     BEFORE validation. ANY refresh failure is non-fatal — the UNCHANGED
+ *     getSession() validation stays the sole life/death authority.
  */
 
 import {
@@ -95,15 +40,6 @@ import {
     type ReactNode,
 } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
-import {
-    getAccount,
-    getAccountToken,
-    markAccountStale,
-    rotateRegisteredAccounts,
-    saveAccount,
-    saveAccountToken,
-    touchLastUsed,
-} from './accounts';
 import { api, set401Recovery, type AuthMethod, type SessionUser } from './api';
 import { classifyAuthFailure } from './auth-failure';
 import {
@@ -141,22 +77,11 @@ type SessionContextValue = {
    * existing consumers are unaffected. */
   sessionError: string | null;
   signInWithToken: (token: string, method?: AuthMethod) => Promise<void>;
-  /** Switch the ACTIVE session to a registered account (lib/accounts.ts).
-   * Resolves with the new SessionUser, or null when validation failed (the
-   * previous credentials are restored; the target is marked stale). */
-  switchAccount: (userId: string) => Promise<SessionUser | null>;
   signOut: () => Promise<void>;
   refresh: () => Promise<void>;
 };
 
 const SessionContext = createContext<SessionContextValue | null>(null);
-
-/** Auth-rejection statuses — the ONLY failures that mean "stored token is
- * dead". Anything else (offline, timeout, 5xx, DNS) is transient. */
-function isAuthRejection(err: unknown): boolean {
-  const status = (err as { status?: number } | null)?.status;
-  return status === 401 || status === 403;
-}
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
@@ -167,7 +92,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [sessionError, setSessionError] = useState<string | null>(null);
 
   /**
-   * Identity-era generation. Bumped by signOut/signInWithToken/switchAccount
+   * Identity-era generation. Bumped by signOut/signInWithToken
    * BEFORE they mutate anything; every async resolution captures the era at
    * start and refuses to apply once it moved on. This is what makes a
    * concurrent 401-refresh + signOut race resolve to a CLEAN signed-out
@@ -202,7 +127,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // keeps working"). See lib/session-keepalive.ts for the full contract.
   useEffect(() => {
     // [W82] The W81 guard here captured the era ONCE at mount and rejected
-    // every rotation once it moved — but signInWithToken/switchAccount/
+    // every rotation once it moved — but signInWithToken/
     // signOut ALL bump the era (they are identity transitions, not
     // anomalies), so after the FIRST sign-in the keepalive silently
     // discarded EVERY rotation while the server superseded the stored
@@ -245,23 +170,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         // Mirror the session provider's state so in-flight readers see the
         // rotated credential without waiting for the next validation.
         setToken(newToken);
-        // [W83] ACTIVE-SLOT SYNC — the rotation must ALSO land in the ACTIVE
-        // user's registry slot. The W78 dormant sweep deliberately SKIPS the
-        // active account (its credential is this keepalive's job), but the
-        // keepalive only ever wrote the ACTIVE storage key: after hours of
-        // runtime the slot still held the boot-era generation while the
-        // server superseded it at every mint. A later switch back to this
-        // account loaded the superseded slot token, its refresh 409'd, and
-        // the switch auto-reverted to the previous account (the "account
-        // switching is not working" report — the slot, not the switch code,
-        // was the failure). Keeping active key == slot at every generation
-        // makes switch-back read a live credential by construction.
-        // Best-effort and failure-tolerant: slot bookkeeping must never
-        // break the rotation write itself.
-        const slotId = mintedId || activeId;
-        if (slotId) {
-          await saveAccountToken(slotId, newToken).catch(() => {});
-        }
         void expiresIn;
         return true;
       },
@@ -299,30 +207,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       sub.remove();
       set401Recovery(null);
     };
-  }, []);
-
-  /**
-   * 39-2: register a validated session in the accounts index (idempotent —
-   * lib/accounts.ts skips writes when nothing changed). Guests are excluded;
-   * failures are logged and swallowed (index bookkeeping must never break
-   * the session flow).
-   */
-  const captureAccount = useCallback(async (session: SessionUser, method: AuthMethod) => {
-    try {
-      if (method === 'guest' || session.role === 'guest') return;
-      await saveAccount(
-        {
-          userId: session.id,
-          email: session.email,
-          name: session.name,
-          avatar: session.profile_image_url,
-          authMethod: method,
-        },
-        session.token,
-      );
-    } catch (err) {
-      log('captureAccount() failed (non-fatal):', err instanceof Error ? err.message : String(err));
-    }
   }, []);
 
   /**
@@ -490,8 +374,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
               log('boot: stored real-user credential DOWNGRADED to guest — absorbing mint');
               await api.storeToken(session.token);
               if (stale()) return;
-              await markAccountStale(storedUserId).catch(() => {});
-              if (stale()) return;
               clearJar(); // the dead account's cookies must not ride the guest mint
               invalidateCaptchaTokenCache();
               setSessionError(
@@ -520,14 +402,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             sessionKeepalive.poke('boot-validated');
             const method = downgrade ? 'guest' : session.role === 'guest' ? 'guest' : 'email';
             setAuthMethodState(method);
-            if (!downgrade) {
-              // 39-2: keep the accounts index in sync (upsert is write-free
-              // when unchanged; guests are never registered).
-              await captureAccount(session, method);
-              // W78: keep dormant registry slots rotated too (throttled,
-              // best-effort, never touches the active credential).
-              rotateRegisteredAccounts().catch(() => {});
-            }
             log(`boot() DONE — authenticated as ${method} (role=${session.role}${downgrade ? ', downgraded' : ''})`);
             return;
           } else {
@@ -632,8 +506,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
                   sessionKeepalive.poke('boot-validated');
                   const method = retrySession.role === 'guest' ? 'guest' : 'email';
                   setAuthMethodState(method);
-                  await captureAccount(retrySession, method);
-                  rotateRegisteredAccounts().catch(() => {});
                   return;
                 }
                 log('boot: re-validation returned no token');
@@ -652,11 +524,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
               }
             }
             log('getSession() REJECTED (server verdict — wiping):', err instanceof Error ? err.message : String(err));
-            const failedUserId = extractUserIdFromToken(storedToken);
-            if (failedUserId) {
-              await markAccountStale(failedUserId).catch(() => {});
-              if (stale()) return;
-            }
             log('Clearing stored token + auth_method...');
             await api.storeToken(null);
             if (stale()) return;
@@ -718,7 +585,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         setIsLoading(false);
       }
     }
-  }, [bumpEpoch, captureAccount]);
+  }, [bumpEpoch]);
 
   /** Single-flight boot — re-effect double-mounts, refresh→boot delegation
    * and any concurrent callers share one validation run. */
@@ -734,7 +601,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // W81: the keepalive's onExpired routes through THIS provider's boot (the
   // dead-token classification + clean re-login routing live there). Captured
   // once: boot is a STABLE useCallback (its whole dep chain — runBoot →
-  // [bumpEpoch, captureAccount] — is stable), so the mount-time closure
+  // [bumpEpoch] — is stable), so the mount-time closure
   // remains the current boot for the provider's lifetime.
   const runBootRef = useRef(boot);
 
@@ -770,224 +637,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // keepalive's timer arms from the first rotation after validation).
     sessionKeepalive.clearSession();
     sessionKeepalive.poke('sign-in');
-    // 39-2: register non-guest logins in the accounts index.
-    await captureAccount(session, method);
-    if (method !== 'guest') {
-      await touchLastUsed(session.id).catch(() => {});
-    }
     bumpEpoch();
     log('signInWithToken() DONE');
-  }, [bumpEpoch, captureAccount]);
+  }, [bumpEpoch]);
 
   const signInWithToken = useCallback(
     (newToken: string, method?: AuthMethod) => runSignInWithToken(newToken, method),
     [runSignInWithToken],
   );
 
-  /**
-   * 39-2: switch the ACTIVE session to a registered account without any
-   * login interaction. Sequence:
-   *   1. load the account profile + saved JWT from lib/accounts
-   *   2. save the current ACTIVE credentials (restore-on-failure)
-   *   3. overwrite 'token' / 'auth_method' with the target account's
-   *   4. clearJar() + invalidateCaptchaTokenCache() — the previous account's
-   *      session cookies and cached captcha JWT must not leak
-   *   5. GET /api/v1/auths/ validates the new credentials server-side
-   *   6. swap context state + bump sessionEpoch
-   * NO server signout is called — the previous account's server session
-   * stays alive so switching back needs no re-login. On validation failure
-   * the target is marked stale and the previous credentials are restored.
-   */
-  const switchAccount = useCallback(async (targetUserId: string): Promise<SessionUser | null> => {
-    log('switchAccount() — target:', targetUserId);
 
-    const account = await getAccount(targetUserId);
-    if (!account) {
-      log('switchAccount() — account not found in index');
-      throw new Error('Account not found on this device.');
-    }
-
-    // Already active — nothing to do (idempotent for double-taps).
-    if (user && user.id === targetUserId && token) {
-      log('switchAccount() — target already active');
-      return user;
-    }
-
-    // Remember the ACTIVE credentials so a failed switch can restore them.
-    const prevToken = await api.getToken();
-    const prevMethod = await api.getAuthMethod();
-
-    // Swap keys, then validate server-side.
-    const storedToken = await getAccountToken(targetUserId);
-    if (!storedToken) {
-      log('switchAccount() — no stored token for account');
-      await markAccountStale(targetUserId).catch(() => {});
-      throw new Error('Saved sign-in is missing — re-login required.');
-    }
-
-    // W79: POISONED-SLOT GUARD — the saved credential must BELONG to the
-    // target. The pre-W79 refresh channel rode the native cookie store
-    // shared with the auth WebView, so a switch's rotation could mint the
-    // CURRENT account's token and W78 persisted it into the target's slot
-    // unchecked (cross-wired: A's slot holding B's credential — the
-    // "auto-switches back / never actually switched" report). A slot whose
-    // JWT resolves to another user id is poison: never ENTER the switch
-    // with it (validation would resolve the WRONG identity and the flow
-    // would re-poison the active credential) — route the row to re-login.
-    // Best-effort: an unreadable payload can't be verified and falls
-    // through (the identity guard at validation below still catches it).
-    const slotOwnerId = extractUserIdFromToken(storedToken);
-    if (slotOwnerId && slotOwnerId !== targetUserId) {
-      log(`switchAccount() — POISONED SLOT: target=${targetUserId} slot owner=${slotOwnerId}`);
-      await markAccountStale(targetUserId).catch(() => {});
-      throw new Error('Saved sign-in belongs to a different account — re-login required.');
-    }
-
-    // Identity transition — in-flight boot/refresh resolutions for the
-    // previous account are void from here on.
-    eraRef.current += 1;
-    const era = eraRef.current;
-    const stale = () => eraRef.current !== era;
-
-    // Overwrite the ACTIVE storage keys ('token' / 'auth_method') — every
-    // existing reader picks the new account up automatically.
-    await api.storeToken(storedToken);
-    await api.storeAuthMethod(account.authMethod);
-    clearJar();                    // drop previous account's session/WAF cookies
-    invalidateCaptchaTokenCache(); // captcha WebViews must inject the NEW JWT
-
-    // W77+W78: the target's saved JWT is a rotating token_v2 credential that
-    // likely expired while dormant — best-effort refresh BEFORE validation.
-    // W78: the refresh presents the TARGET's own saved token (refreshSession
-    // takes an explicit credential), and the rotated generation is persisted
-    // into the target's slot IMMEDIATELY (the old flow only wrote the slot
-    // via captureAccount after a successful validation — a mid-switch
-    // failure orphaned the fresh generation and left the slot holding the
-    // expired JWT that could no longer refresh). Non-fatal by contract: a
-    // failure falls through to the normal getSession() below, which decides
-    // life/death exactly as before.
-    // W79: OWNERSHIP CHECK — the pre-W79 refresh channel rode the native
-    // cookie store (the last auth-WebView sign-in's session), so the mint
-    // could come back minted for the CURRENT account; persisting it would
-    // cross-wire the target's slot AND silently revert the switch
-    // (validation would resolve the WRONG identity and "succeed"). A mint
-    // that does not belong to the target is DISCARDED whole (active key
-    // never gets it); the rotation is what's wrong, not the stored
-    // credential — the unchanged validation below stays the sole
-    // life/death authority.
-    try {
-      const refreshed = await api.refreshSession(storedToken);
-      if (!stale() && refreshed?.token) {
-        const mintedId = extractUserIdFromToken(refreshed.token);
-        if (mintedId && mintedId !== targetUserId) {
-          log(`switchAccount: rotation DISCARDED — minted for ${mintedId}, target is ${targetUserId} (cookie-shadowed refresh)`);
-        } else {
-          log('switchAccount: target token rotated');
-          await api.storeToken(refreshed.token);          // ACTIVE key
-          await saveAccountToken(targetUserId, refreshed.token); // target slot — NOW
-          // [W86] the server proved the target's protocol on its own
-          // credential: record it for the slot AND the active marker (the
-          // web's SS() marker write), clearing any declined marker.
-          await writeActiveMode('token_v2');
-          await clearUpgradeDeclined(targetUserId);
-          await noteSlotMode(targetUserId, 'token_v2', refreshed.expiresIn);
-          // W81: the switch's rotation is the new identity's first — arm
-          // the keepalive for the TARGET's credential immediately.
-          sessionKeepalive.note(refreshed.token, refreshed.expiresIn);
-        }
-      }
-    } catch {
-      /* non-fatal — validation decides */
-    }
-
-    try {
-      const session = await api.getSession();
-      if (stale()) return null; // a newer transition (sign-out/sign-in) owns the state now
-      if (!session || !session.token || session.role === 'guest') {
-        // [W82] A guest mint here is the gateway's DOWNGRADE (live-probed:
-        // dead credentials never 401 — they get a fresh guest mint). That is
-        // DEFINITIVE evidence the target's saved credential died while
-        // dormant; stale-mark the row so the Accounts pane offers re-login
-        // instead of leaving a permanently-failing "fresh" row.
-        if (session && session.token && session.role === 'guest') {
-          await markAccountStale(targetUserId).catch(() => {});
-        }
-        throw new Error('This account needs to sign in again.');
-      }
-      // W79: IDENTITY GUARD — the validated session must BE the target.
-      // The pre-W79 cookie-shadowed refresh could mint the CURRENT
-      // account's token mid-switch, and the flow would then "succeed" with
-      // the wrong identity — the reported silent revert ("it auto-switches
-      // to the current account" / "I don't think it switched in the first
-      // place"). Any mismatch is a FAILED switch (restore, no stale-mark —
-      // the credential may be fine; the channel was wrong), never an
-      // applied one — a wrong-identity success is the one unrecoverable
-      // outcome (it re-poisons BOTH credentials).
-      if (session.id !== targetUserId) {
-        log(`switchAccount() — IDENTITY MISMATCH: validated ${session.id}, target ${targetUserId}`);
-        throw new Error(`Validated session belongs to ${session.name || 'another account'} — switch aborted.`);
-      }
-      await touchLastUsed(targetUserId).catch(() => {});
-      setUser(session);
-      setToken(session.token);
-      setAuthMethodState(account.authMethod);
-      setSessionError(null);
-      // [W86] the validated switch resolves the TARGET's real session: if
-      // the rotation above was skipped/unavailable, adopt the slot's
-      // recorded mode as the ACTIVE marker so request decoration stays
-      // truthful for the (possibly legacy) target credential.
-      if ((await readActiveMode()) === 'unknown') {
-        const slotRec = await readSlotMode(targetUserId);
-        if (slotRec.mode !== 'unknown') await writeActiveMode(slotRec.mode);
-      }
-      // W81: expiry-learning on the switch's validation too (parity with
-      // boot — covers the offline-rotation-fell-through path).
-      sessionKeepalive.poke('switch-validated');
-      // Persist the validated session (rotated token + stale-flag clear —
-      // no-op when fresh) and keep the OTHER dormant slots rotated too.
-      await captureAccount(session, account.authMethod);
-      rotateRegisteredAccounts().catch(() => {});
-      bumpEpoch();
-      log('switchAccount() DONE — now:', session.name);
-      return session;
-    } catch (err) {
-      log('switchAccount() FAILED:', err instanceof Error ? err.message : String(err));
-      if (stale()) throw err; // superseded — the newer transition owns storage/state
-      // W78: mark the target stale ONLY on definitive rejection — a
-      // transient failure (offline/timeout/5xx) is no evidence the saved
-      // credential died; W77 flagged rows on ANY error, permanently
-      // blocking healthy accounts behind the UI's stale gate.
-      if (isAuthRejection(err)) {
-        await markAccountStale(targetUserId).catch(() => {});
-      }
-      if (prevToken) {
-        await api.storeToken(prevToken);
-        await api.storeAuthMethod(prevMethod);
-      } else {
-        // No previous session to restore: clear BOTH storage and context —
-        // leaving the old user object in context while storage holds no
-        // token is exactly the half-authed state this sweep exists to kill
-        // (requests read storage, the gate reads context).
-        await api.storeToken(null);
-        await api.storeAuthMethod(null);
-        setUser(null);
-        setToken(null);
-        setAuthMethodState(null);
-      }
-      // W78: a transient failure must not strand the ACTIVE key on the
-      // (unvalidated) rotated generation — restore prevToken above already
-      // handles the active key; the target SLOT keeps the rotated token
-      // (it was minted for that account and stays usable on retry — the
-      // ownership check happened at mint time).
-      // The jar was wiped at switch start and refilled by the FAILED target's
-      // responses — the restored session must not inherit them (repro:
-      // A→B switch, B's WAF cookies land, validation fails → A's requests
-      // would ride B's cookie context). Repopulates lazily from A's responses.
-      clearJar();
-      invalidateCaptchaTokenCache(); // lazily re-resolves to the restored token
-      throw err;
-    }
-  }, [user, token, bumpEpoch, captureAccount]);
 
   const runSignOut = useCallback(async () => {
     log('signOut()');
@@ -998,13 +657,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const stale = () => eraRef.current !== era;
     try { await api.signout(); } catch { log('signout() API call failed (ignored)'); }
     if (stale()) return; // a sign-in began while signout was on the wire — it owns storage now
-    // 39-2: the server session was just destroyed — the accounts-index entry
-    // for this account now holds a dead token. Mark it stale (entry kept) so
-    // the Accounts pane shows "Re-login required" instead of failing later.
-    if (user && user.role !== 'guest') {
-      await markAccountStale(user.id).catch(() => {});
-      if (stale()) return;
-    }
     await api.storeToken(null);
     await api.storeAuthMethod(null);
     // [W86] the web's vm(): the mode marker goes WITH the credential (never
@@ -1012,8 +664,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // the next session's requests with the dead protocol).
     await clearActiveMode();
     // The signed-out account's `token` cookie + WAF cookies (and its cached
-    // captcha JWT) must not leak into the next session's requests — same
-    // hygiene switchAccount already had, signOut was missing it.
+    // captcha JWT) must not leak into the next session's requests.
     clearJar();
     invalidateCaptchaTokenCache();
     // W81: the keepalive dies with the identity — no rotation, no timer,
@@ -1090,8 +741,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           log('refresh: real-user credential DOWNGRADED to guest — absorbing mint');
           await api.storeToken(session.token);
           if (stale()) return;
-          await markAccountStale(prevUserId).catch(() => {});
-          if (stale()) return;
           clearJar();
           invalidateCaptchaTokenCache();
         }
@@ -1104,15 +753,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           : null);
         // W81: expiry-learning on the auth-sheet close path too.
         sessionKeepalive.poke('refresh-validated');
-        // 39-2: this is where the AuthBottomSheet flow (login/signup →
-        // onClose → refresh) lands — capture the freshly-validated account
-        // into the index. Idempotent; no-op for guests and unchanged state.
-        if (!downgrade) {
-          await captureAccount(session, method);
-          // W78: keep dormant registry slots rotated too (throttled,
-          // best-effort, never touches the active credential).
-          rotateRegisteredAccounts().catch(() => {});
-        }
         log('refresh() DONE — session updated');
       } else {
         log('refresh() — no session in response, re-booting...');
@@ -1126,7 +766,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       log('refresh() — re-booting...');
       await boot();
     }
-  }, [boot, captureAccount]);
+  }, [boot]);
 
   /** Single-flight refresh — concurrent 401-driven/AuthBottomSheet-onClose
    * refreshes share one validation; an in-flight boot subsumes it. */
@@ -1153,10 +793,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     sessionEpoch,
     sessionError,
     signInWithToken,
-    switchAccount,
     signOut,
     refresh,
-  }), [user, token, authMethod, isLoading, sessionEpoch, sessionError, signInWithToken, switchAccount, signOut, refresh]);
+  }), [user, token, authMethod, isLoading, sessionEpoch, sessionError, signInWithToken, signOut, refresh]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

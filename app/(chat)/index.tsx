@@ -3198,8 +3198,8 @@ export default function ChatScreen() {
     void applyModelPreference('agent');
   }, [detachStream, applyMessages, applyModelPreference, armListReveal, setPagedToTopSync, persistBeforeClear]);
 
-  // Task 39-3 (39-2 wiring): sessionEpoch bumps on boot/signIn/signOut/
-  // switchAccount. The FIRST epoch after mount is the baseline — any LATER
+  // Task 39-3 (39-2 wiring): sessionEpoch bumps on boot/signIn/signOut.
+  // The FIRST epoch after mount is the baseline — any LATER
   // change means the identity changed under this screen, so reset it to a
   // fresh state (the same resets handleNewChat does, plus closing the
   // drawer and dropping any captcha-parked turn — a parked turn must never
@@ -6267,10 +6267,6 @@ export default function ChatScreen() {
         onOpenSettings={() => {
           historyDrawerRef.current?.close();
           router.push('/(chat)/settings');
-        }}
-        onOpenAccounts={() => {
-          historyDrawerRef.current?.close();
-          router.push('/(chat)/settings?tab=accounts');
         }}
       />
 

@@ -296,10 +296,8 @@ export interface SessionRefreshResult {
  * authority). Best-effort by contract: ANY failure throws with `status`
  * attached — callers treat refresh failure as NON-fatal.
  *
- * [W78] The optional tokenArg rotates a SPECIFIC stored credential — a
- * dormant registry account's slot token (lib/accounts.ts
- * rotateRegisteredAccounts) or switchAccount's target — instead of reading
- * the ACTIVE key; the storage read remains the default for the W77
+ * The optional tokenArg rotates a SPECIFIC stored credential instead of
+ * reading the ACTIVE key; the storage read remains the default for the
  * boot/refresh paths.
  *
  * [W80] The channel is a MATCHED PAIR: the same credential goes out as the

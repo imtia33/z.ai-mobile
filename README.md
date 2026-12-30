@@ -1,56 +1,55 @@
-# Welcome to your Expo app 👋
+# Z.ai Mobile (Zynx)
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+An unofficial mobile client for [chat.z.ai](https://chat.z.ai) — an
+Expo / React Native app with JWT auth (email + Aliyun captcha, guest
+accounts), SSE chat streaming with rich assistant blocks, agent mode with
+a live workspace panel, chat history, and settings. Signed in with a
+single z.ai account at a time; all traffic goes straight to the z.ai APIs
+from the client (no server of our own).
 
-## Get started
+> Repository: <https://github.com/imtia33/z.ai-mobile>
+> Sibling desktop port: <https://github.com/imtia33/Z.ai.Windows>
 
-1. Install dependencies
+## ⚠️ Disclaimer — read this first
 
-   ```bash
-   npm install
-   ```
+**This is an UNOFFICIAL, community-made client app. It is not affiliated
+with, endorsed by, or supported by z.ai.** It is provided **as is**, without
+warranty of any kind, under the [MIT License](LICENSE).
 
-2. Start the app
+- Use of this software is entirely at your own risk. The developers are
+  **not responsible** for how it is used.
+- **Anyone who uses this app (or a fork of it) to abuse z.ai services,
+  circumvent rate limits or quotas, or violate the z.ai terms of service
+  does so under their own responsibility — not the developers'.**
+- Respect the z.ai service: one account per person, fair use, and the
+  platform's terms. Accounts that abuse the service may be suspended or
+  banned by z.ai at their discretion.
+- Forks of this repository carry the same disclaimer: the original
+  developers are not responsible for forked versions or their use.
 
-   ```bash
-   npx expo start
-   ```
-
-In the output, you'll find options to open the app in a
-
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
-
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
-
-## Get a fresh project
-
-When you're ready, run:
+## Getting started
 
 ```bash
-npm run reset-project
+npm install          # install dependencies (patch-package runs on postinstall)
+npx expo start       # start Metro; then press a (Android) / i (iOS) / w (web)
 ```
 
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
+- **Android**: `npm run android` (or scan the QR from `expo start` with the
+  Expo Go app on a physical device).
+- **iOS**: `npm run ios`.
+- **Web**: `npm run web` — the same codebase runs as a static web app.
 
-### Other setup steps
+This project uses [file-based routing](https://docs.expo.dev/router/introduction/)
+(see the `app/` directory). `npm run typecheck` runs TypeScript,
+`npm run lint` runs ESLint.
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+## Building a release binary
 
-## Learn more
+Use [EAS Build](https://docs.expo.dev/build/introduction/) (see `eas.json`)
+or a local `expo prebuild` + Xcode/Android Studio run. No environment
+variables or server are needed — the app talks to `https://chat.z.ai`
+directly.
 
-To learn more about developing your project with Expo, look at the following resources:
+## License
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+Released under the [MIT License](LICENSE).

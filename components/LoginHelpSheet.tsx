@@ -8,7 +8,6 @@
  *   4. Returning to app after verification
  *   5. Automatic closure of the login portal
  *   6. Troubleshooting / app restart if portal doesn't close
- *   7. Multiple accounts and in-app account switching
  *
  * Per Rule 4.5: uses @expo/ui BottomSheetModal, NEVER HeroUI bottom sheet.
  */

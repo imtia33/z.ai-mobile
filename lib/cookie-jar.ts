@@ -272,7 +272,7 @@ export function hasCookies(): boolean {
   return jar.size > 0;
 }
 
-/** Wipe every tracked cookie (round 39-2 multi-account): used on account
+/** Wipe every tracked cookie: used on identity
  * switch so the PREVIOUS account's session/WAF cookies — including the
  * `token` cookie bound to its JWT — never leak into the next account's
  * requests. The jar repopulates lazily from the new session's responses. */
