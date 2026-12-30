@@ -21,8 +21,7 @@ warranty of any kind, under the [MIT License](LICENSE).
 - **Anyone who uses this app (or a fork of it) to abuse z.ai services,
   circumvent rate limits or quotas, or violate the z.ai terms of service
   does so under their own responsibility — not the developers'.**
-- Respect the z.ai service: one account per person, fair use, and the
-  platform's terms. Accounts that abuse the service may be suspended or
+- Respect the z.ai service:  Accounts that abuse the service may be suspended or
   banned by z.ai at their discretion.
 - Forks of this repository carry the same disclaimer: the original
   developers are not responsible for forked versions or their use.
